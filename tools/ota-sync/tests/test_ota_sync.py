@@ -127,9 +127,58 @@ class SelectionTest(unittest.TestCase):
             "ota-keep-20240101abc.zip",
         )
 
+    def test_final_basename_strips_temp(self) -> None:
+        self.assertEqual(
+            detect.final_basename(
+                "/data/vivo-updater/com.bbk.updater/OTAPackage/abc.zip.temp"
+            ),
+            "abc.zip",
+        )
+        self.assertEqual(
+            detect.final_basename("ota-keep-abc.zip.temp"), "abc.zip"
+        )
+        self.assertEqual(detect.final_basename(None), "ota.zip")
+
+    def test_path_candidates_include_temp(self) -> None:
+        candidates = detect.path_candidates(
+            {
+                "_data": "/data/vivo-updater/com.bbk.updater/OTAPackage/abc.zip",
+                "actual_path": (
+                    "/data/vivo-updater/com.bbk.updater/OTAPackage/abc.zip.temp"
+                ),
+            },
+            {"fullFilePath": "/data/vivo-updater/com.bbk.updater/OTAPackage/abc.zip"},
+        )
+        self.assertEqual(
+            candidates,
+            [
+                "/data/vivo-updater/com.bbk.updater/OTAPackage/abc.zip.temp",
+                "/data/vivo-updater/com.bbk.updater/OTAPackage/abc.zip",
+            ],
+        )
+
     def test_parse_size_is_reused(self) -> None:
         self.assertEqual(parse_size("5284163108"), 5_284_163_108)
         self.assertEqual(parse_size("5GiB"), 5 * 1024 ** 3)
+
+
+class PrefsTest(unittest.TestCase):
+    def test_element_text_and_attribute(self) -> None:
+        raw = (
+            b'<?xml version="1.0" encoding="utf-8" standalone="yes" ?>\n'
+            b"<map>\n"
+            b'  <string name="download_info">{"fileName":"abc.zip"}</string>\n'
+            b'  <string name="legacy" value="x" />\n'
+            b'  <int name="n" value="3" />\n'
+            b"</map>\n"
+        )
+        values = detect.parse_pref_values(raw)
+        self.assertEqual(values["download_info"], '{"fileName":"abc.zip"}')
+        self.assertEqual(values["legacy"], "x")
+        self.assertEqual(values["n"], "3")
+
+    def test_broken_xml_is_ignored(self) -> None:
+        self.assertEqual(detect.parse_pref_values(b"<map><string"), {})
 
 
 class DatabaseTest(unittest.TestCase):
