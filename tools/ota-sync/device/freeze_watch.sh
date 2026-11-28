@@ -9,16 +9,35 @@
 # 注意：设备 mksh 的 $(( )) 与 [ ] 是 32 位有符号，5 GB 级数字会溢出；
 #       此处大数一律交给 awk。
 #
-# 用法: freeze_watch.sh FILE TOTAL MARK LOG PACKAGE
+# 用法: freeze_watch.sh FILE TOTAL MARK LOG PACKAGE [CLEAN] [DONE]
 F="$1"
 TOTAL="$2"
 MARK="$3"
 LOG="$4"
 PKG="$5"
+CLEAN="$6"
+DONE="$7"
 
 [ -n "$F" ] && [ -n "$TOTAL" ] && [ -n "$MARK" ] || exit 2
 rm -f "$MARK"
 : > "$LOG"
+
+frozen=0
+cleanup() {
+  # Only clean up after the host has verified the package.  An early freeze
+  # has no DONE marker, and must not delete the rescue links.
+  [ "$frozen" = 1 ] || return 0
+  [ -f "$MARK" ] || return 0
+  [ -n "$DONE" ] && [ -f "$DONE" ] || return 0
+  if [ -n "$CLEAN" ] && [ -f "$CLEAN" ]; then
+    while IFS= read -r p; do
+      [ -n "$p" ] && rm -f "$p"
+    done < "$CLEAN"
+    rm -f "$CLEAN"
+  fi
+  frozen=0
+}
+trap 'cleanup; exit 0' TERM INT HUP
 
 gt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a > b) }'; }
 ge() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a >= b) }'; }
@@ -93,8 +112,30 @@ while :; do
     for p in $pids; do
       kill -STOP "$p" 2>/dev/null
     done
+    frozen=1
     echo "$reason $(date +%s) size=$s alloc=$alloc" > "$MARK"
-    exit 0
+
+    # Stay alive until the host stops us or the updater is resumed, so the
+    # "no" answer can still trigger cleanup later.
+    while :; do
+      sleep 5
+      resumed=0
+      for p in $pids; do
+        if [ ! -d "/proc/$p" ]; then
+          resumed=1
+          break
+        fi
+        st=$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)
+        case "$st" in
+        T | t) ;;
+        *) resumed=1; break ;;
+        esac
+      done
+      if [ "$resumed" = 1 ]; then
+        cleanup
+        exit 0
+      fi
+    done
   fi
 
   prev=$rb

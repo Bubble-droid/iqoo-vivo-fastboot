@@ -77,6 +77,7 @@ chunk = total // count + 1
 3. **断点续传**：本机 `.part` 文件 + `.part.state.json` 记录每段已拷位置；中断后重跑会接着传。所有设备端读取都走保命硬链接，避免下载完成后原路径消失。
 4. **三重校验**：本机 MD5 对比设备 MD5（设备端 `md5sum`），再对比服务器 MD5 / SHA-256（新版本没有 MD5 时自动改用 SHA-256），最后做 ZIP CRC 校验；不一致会自动全量重拷一次。
 5. **块级探测**：每段只信任“已确认写完”的 64 KiB 块，正在写的边界块留给下一轮，避免把零填充当成数据。
+6. **善后清理**：校验通过后可立即恢复更新器并删除保命链接、看门狗文件、设备端脚本与断点临时文件；选择暂不升级时，看门狗在停止或更新器恢复时按清单自清理。
 
 > `--no-keep` 可跳过上述硬链接，只保留看门狗与断点。此时若更新器删除原文件，数据将无法恢复；仅在排查链接问题时使用。
 
@@ -100,20 +101,28 @@ chunk = total // count + 1
 | `--dump-db` | 打印数据库结构与最新一行 |
 | `--no-watch` | 不启动设备端看门狗（仍在完成时尝试冻结） |
 | `--no-freeze` | 完全不冻结更新器（调试用） |
-| `--yes` | 不等待回车，立即开始同步 |
+| `--yes` | 不等待回车，立即开始同步；完成后自动继续升级并清理 |
 
 ## 完成之后
 
-工具结束时更新器处于 `SIGSTOP` 冻结状态，OTA 文件仍在设备上。若还想让手机自己升级：
+校验通过后，工具会询问：
 
-```bash
-adb shell 'for p in $(pidof com.bbk.updater) $(pidof com.bbk.updater:remote); do kill -CONT $p; done'
+```text
+更新器仍处于冻结状态；是否继续升级？ [y/N]
 ```
 
-若不打算升级，直接删除设备上的保命链接即可：
+- `y`：恢复更新器（`kill -CONT`），立即清理本次任务的保命链接、看门狗文件、断点临时文件与设备端脚本；`~/Downloads` 中的 zip 保留。
+- `n`：保持冻结。设备端看门狗继续驻留；当你恢复更新器或手动停止看门狗时，它按清单自动清理保命链接与临时文件。工具会同时打印手动恢复与触发清理的命令。
+- `--yes` 等同回答 `y`。
+
+OTA 原始文件不会被删除；是否升级、何时升级仍由你决定。紧急情况下仍可手动恢复或清理：
 
 ```bash
-adb shell 'rm -f /data/vivo-updater/.ota-keep/ota-keep-*.zip /data/vivo-updater/*/.ota-keep/ota-keep-*.zip /data/local/tmp/ota-keep-*.zip /data/local/ota-keep-*.zip'
+# 恢复更新器
+adb shell 'for p in $(pidof com.bbk.updater) $(pidof com.bbk.updater:remote); do kill -CONT $p; done'
+
+# 手动清理本工具留下的链接
+adb shell 'rm -f /data/vivo-updater/.ota-keep/ota-keep-*.zip /data/vivo-updater/*/.ota-keep/ota-keep-*.zip /data/vivo-updater/*/OTAPackage/.ota-keep/ota-keep-*.zip /data/local/tmp/ota-keep-*.zip /data/local/ota-keep-*.zip'
 ```
 
 > 不要删除正在下载的原始文件，除非确认已不再需要。

@@ -46,6 +46,28 @@ def quote(text: str) -> str:
     return shlex.quote(str(text))
 
 
+def confirm(prompt: str, default: bool = False) -> bool:
+    """Ask a yes/no question, like ``confirm`` in scripts/bash/common.sh."""
+    if not sys.stdin.isatty():
+        log.info(
+            f"{prompt}（非交互，默认{'继续' if default else '保持冻结'}）"
+        )
+        return default
+    hint = " [Y/n] " if default else " [y/N] "
+    while True:
+        try:
+            answer = input(prompt + hint).strip().lower()
+        except EOFError:
+            return default
+        if not answer:
+            return default
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("n", "no"):
+            return False
+        print("请输入 y 或 n。")
+
+
 def safe_bound(segment: Segment, first_empty_block: int) -> int:
     """Highest offset that is certainly written, from a block probe result.
 
@@ -122,6 +144,8 @@ class SyncSession:
         self.mark = f"{WORK_DIR}/{stem}.frozen"
         self.watch_pid = f"{WORK_DIR}/{stem}.watch.pid"
         self.watch_log = f"{WORK_DIR}/{stem}.watch.log"
+        self.clean_path = f"{WORK_DIR}/{stem}.cleanup"
+        self.done_path = f"{WORK_DIR}/{stem}.done"
 
         self.use_watch = not getattr(args, "no_watch", False) and not getattr(
             args, "no_freeze", False
@@ -402,14 +426,22 @@ class SyncSession:
     def start_watchdog(self) -> None:
         if not self.use_watch:
             return
+        # Cancel any older watchdog before stopping it: its trap only cleans
+        # up after the host has written DONE, so re-arming cannot delete the
+        # links the new run is about to use.
+        self.adb.shell(f"rm -f {quote(self.mark)}", timeout=20)
         self.stop_watchdog()
         self.adb.shell(
-            f"rm -f {quote(self.mark)} {quote(self.watch_log)}", timeout=20
+            f"rm -f {quote(self.watch_log)} {quote(self.clean_path)} "
+            f"{quote(self.done_path)}",
+            timeout=20,
         )
+        self.write_clean_manifest()
         script = f"{WORK_DIR}/freeze_watch.sh"
         command = (
             f"nohup sh {quote(script)} {quote(self.keep_path)} {self.total} "
             f"{quote(self.mark)} {quote(self.watch_log)} {quote(self.package)} "
+            f"{quote(self.clean_path)} {quote(self.done_path)} "
             f">/dev/null 2>&1 & echo $! > {quote(self.watch_pid)}"
         )
         self.adb.shell(command, timeout=30)
@@ -419,6 +451,63 @@ class SyncSession:
             log.info(f"设备端冻结看门狗已启动（pid {pid}）")
         else:
             log.warn("看门狗未能确认启动；硬链接仍会保护文件")
+
+    def cleanup_paths(self) -> list[str]:
+        """Device-side files this run may have created and should remove."""
+        paths: list[str] = []
+        for path in (self.keep_path, self.backup_path):
+            if path and path != self.source_path:
+                paths.append(path)
+        for candidate in keep_candidates(self.detection.remote_path, self.name):
+            if candidate != self.source_path:
+                paths.append(candidate)
+        paths.extend(
+            [
+                self.mark,
+                self.watch_pid,
+                self.watch_log,
+                self.clean_path,
+                self.done_path,
+            ]
+        )
+
+        seen: set[str] = set()
+        result: list[str] = []
+        for path in paths:
+            if path and path not in seen:
+                seen.add(path)
+                result.append(path)
+        return result
+
+    def write_clean_manifest(self) -> None:
+        """Tell the watchdog what to remove if it stops after a "no" answer."""
+        if not self.use_watch:
+            return
+        paths = self.cleanup_paths()
+        args = " ".join(quote(path) for path in paths)
+        self.adb.shell(
+            f"printf '%s\\n' {args} > {quote(self.clean_path)}", timeout=20
+        )
+
+    def cleanup(self) -> None:
+        """Remove rescue links and scratch files; the OTA package stays."""
+        paths = self.cleanup_paths()
+        try:
+            if paths:
+                self.adb.shell(
+                    "rm -f " + " ".join(quote(path) for path in paths),
+                    timeout=60,
+                )
+            self.adb.shell(
+                f"rm -f {quote(WORK_DIR + '/probe_bounds.sh')} "
+                f"{quote(WORK_DIR + '/freeze_watch.sh')}",
+                timeout=30,
+            )
+        except AdbError as exc:
+            log.warn(f"设备端清理未完成：{exc}")
+        self.state_path.unlink(missing_ok=True)
+        self.part.unlink(missing_ok=True)
+        log.info("已清理保命链接、看门狗文件与断点临时文件")
 
     def stop_watchdog(self) -> None:
         try:
@@ -880,14 +969,57 @@ class SyncSession:
         self.part.rename(self.dest)
         self.state_path.unlink(missing_ok=True)
         log.info(f"完成：{self.dest}（{self.dest.stat().st_size:,} 字节）")
+        if self.use_watch:
+            # The watchdog may only delete the rescue links after the host has
+            # verified the package; an early freeze must never clean up.
+            try:
+                self.adb.shell(
+                    f"printf 'ok\\n' > {quote(self.done_path)}", timeout=20
+                )
+            except AdbError as exc:
+                log.warn(f"写入完成标记失败：{exc}")
         if self.freeze_on_complete:
-            log.info(
-                "更新器仍处于冻结状态；如需继续升级：\n"
-                f"  adb -s {self.adb.serial} shell "
-                "'for p in $(pidof "
-                + (self.package or "com.bbk.updater")
-                + ") $(pidof "
-                + (self.package or "com.bbk.updater")
-                + ":remote); do kill -CONT $p; done'"
+            resume = bool(getattr(self.args, "yes", False)) or confirm(
+                "更新器仍处于冻结状态；是否继续升级？", default=False
             )
+            if resume:
+                self.thaw()
+                self.stop_watchdog()
+                self.cleanup()
+                log.info("已恢复更新器；本次任务的保命链接与临时文件已清理")
+            elif self.use_watch:
+                pkg = self.package or "com.bbk.updater"
+                log.info(
+                    "保持冻结；看门狗停止（恢复更新器或手动结束）时"
+                    "会自动清理保命链接与临时文件"
+                )
+                log.info("手动恢复更新器：")
+                log.info(
+                    f"  adb -s {self.adb.serial} shell "
+                    f"'for p in $(pidof {pkg}) $(pidof {pkg}:remote); "
+                    "do kill -CONT $p; done'"
+                )
+                log.info("手动触发看门狗自清理（停止看门狗）：")
+                log.info(
+                    f"  adb -s {self.adb.serial} shell "
+                    f"'kill $(cat {self.watch_pid})'"
+                )
+            else:
+                pkg = self.package or "com.bbk.updater"
+                log.info("保持冻结；未运行看门狗，保命链接与临时文件需手动清理")
+                log.info("手动恢复更新器：")
+                log.info(
+                    f"  adb -s {self.adb.serial} shell "
+                    f"'for p in $(pidof {pkg}) $(pidof {pkg}:remote); "
+                    "do kill -CONT $p; done'"
+                )
+                log.info("手动清理保命链接与临时文件：")
+                log.info(
+                    f"  adb -s {self.adb.serial} shell 'rm -f "
+                    + " ".join(quote(path) for path in self.cleanup_paths())
+                    + "'"
+                )
+        else:
+            self.cleanup()
+            log.info("已清理本次任务的保命链接与临时文件")
         return True

@@ -355,6 +355,64 @@ class KeepFallbackTest(unittest.TestCase):
             self.assertEqual(session.keep_path, "/data/ota/x.zip")
 
 
+class CleanupTest(unittest.TestCase):
+    class _Adb:
+        def __init__(self) -> None:
+            self.commands: list[str] = []
+
+        def shell(self, command: str, timeout: float = 120) -> str:
+            self.commands.append(command)
+            return ""
+
+    def _session(self, temp_dir: str):
+        detection = detect.Detection(
+            remote_path="/data/vivo-updater/com.bbk.updater/OTAPackage/x.zip",
+            total=1000,
+            segments=[detect.Segment(0, 1000)],
+            package="com.bbk.updater",
+        )
+        args = argparse.Namespace(
+            dest=temp_dir,
+            keep=None,
+            no_keep=False,
+            no_watch=True,
+            no_freeze=True,
+            yes=True,
+        )
+        return SyncSession(self._Adb(), detection, args)
+
+    def test_paths_exclude_source_and_are_unique(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = self._session(temp_dir)
+            session.keep_path = (
+                "/data/vivo-updater/com.bbk.updater/OTAPackage/.ota-keep/"
+                "ota-keep-x.zip"
+            )
+            session.backup_path = (
+                "/data/vivo-updater/com.bbk.updater/.ota-keep/ota-keep-x.zip"
+            )
+            paths = session.cleanup_paths()
+            self.assertIn(session.keep_path, paths)
+            self.assertIn(session.backup_path, paths)
+            self.assertIn(session.mark, paths)
+            self.assertIn(session.clean_path, paths)
+            self.assertIn(session.done_path, paths)
+            self.assertNotIn(session.source_path, paths)
+            self.assertEqual(len(paths), len(set(paths)))
+
+    def test_cleanup_removes_local_scratch(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = self._session(temp_dir)
+            session.part.write_bytes(b"x")
+            session.state_path.write_text("{}")
+            session.cleanup()
+            self.assertFalse(session.part.exists())
+            self.assertFalse(session.state_path.exists())
+            self.assertTrue(
+                any("rm -f" in command for command in session.adb.commands)
+            )
+
+
 class CatchUpTest(unittest.TestCase):
     class _Adb:
         def __init__(self, stat: RemoteStat) -> None:
