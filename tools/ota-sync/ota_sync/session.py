@@ -10,6 +10,7 @@ the updater from deleting the file or rebooting into recovery.
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -22,7 +23,7 @@ from typing import Optional
 from common.util import fmt_size, md5_file, sha256_file
 
 from . import log
-from .adb import Adb, AdbError
+from .adb import Adb, AdbError, RemoteStat
 from .detect import (
     Detection,
     Segment,
@@ -55,6 +56,45 @@ def safe_bound(segment: Segment, first_empty_block: int) -> int:
     return max(segment.start, min(safe, segment.end))
 
 
+def keep_candidates(
+    source: Optional[str], name: str, explicit: Optional[str] = None
+) -> list[str]:
+    """Places to try for the rescue hard link, nearest to the source first.
+
+    Some devices put the OTA tree and ``/data/local`` on different f2fs
+    encryption domains, so ``link()`` across them fails with EXDEV even though
+    ``stat`` reports the same filesystem.  Staying inside the source's own
+    directory tree avoids that.
+    """
+    if explicit:
+        return [explicit]
+
+    keep_name = keep_basename(name)
+    candidates: list[str] = []
+    source_dir = posixpath.dirname(source or "")
+
+    if source_dir:
+        candidates.append(f"{source_dir}/.ota-keep/{keep_name}")
+        parent = posixpath.dirname(source_dir)
+        for _ in range(3):
+            if parent in ("", "/", "/data"):
+                break
+            candidates.append(f"{parent}/.ota-keep/{keep_name}")
+            parent = posixpath.dirname(parent)
+        candidates.append(f"{source_dir}/{keep_name}")
+
+    candidates.append(f"/data/local/tmp/{keep_name}")
+    candidates.append(f"/data/local/{keep_name}")
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for candidate in candidates:
+        if candidate not in seen:
+            seen.add(candidate)
+            result.append(candidate)
+    return result
+
+
 class SyncSession:
     def __init__(self, adb: Adb, detection: Detection, args):
         self.adb = adb
@@ -73,8 +113,10 @@ class SyncSession:
         self.total = detection.total
         self.segments: list[Segment] = detection.segments
         self.package = detection.package
-        self.keep_path = args.keep or f"/data/local/tmp/{keep_basename(self.name)}"
-        self.backup_path = f"/data/local/{keep_basename(self.name)}"
+        self.keep_path = args.keep or keep_candidates(
+            detection.remote_path, self.name
+        )[0]
+        self.backup_path = ""
         self.source_path = detection.remote_path or self.keep_path
 
         stem = self.name.rsplit(".", 1)[0]
@@ -145,47 +187,98 @@ class SyncSession:
             timeout=30,
         )
 
+    def _try_link(
+        self, source: str, candidate: str, inode: int
+    ) -> Optional[RemoteStat]:
+        directory = posixpath.dirname(candidate)
+        if directory:
+            try:
+                self.adb.shell(f"mkdir -p {quote(directory)}", timeout=30)
+            except AdbError:
+                pass
+        try:
+            self.adb.shell(
+                f"ln -f {quote(source)} {quote(candidate)}", timeout=30
+            )
+        except AdbError:
+            return None
+        stat = self.adb.stat(candidate)
+        if stat is not None and stat.inode == inode:
+            return stat
+        return None
+
     def ensure_links(self) -> int:
         source = self.detection.remote_path
         source_stat = self.adb.stat(source) if source else None
-        keep_stat = self.adb.stat(self.keep_path)
 
         if source_stat is not None:
-            if source == self.keep_path:
-                keep_stat = source_stat
-            elif keep_stat is None or keep_stat.inode != source_stat.inode:
-                try:
-                    self.adb.shell(
-                        f"ln -f {quote(source)} {quote(self.keep_path)}",
-                        timeout=30,
-                    )
-                except AdbError as exc:
-                    raise RuntimeError(
-                        "无法建立硬链接；请确认源文件与 /data/local/tmp "
-                        f"在同一文件系统（{exc}）"
-                    ) from exc
-                keep_stat = self.adb.stat(self.keep_path)
-            if keep_stat is None:
-                raise RuntimeError(f"硬链接建立失败：{self.keep_path}")
             self.source_path = source
+            if os.path.basename(source or "").startswith("ota-keep-"):
+                self.keep_path = source
+                log.info(f"沿用已有保命链接：{source}")
+                return source_stat.inode
+
+            keep_path: Optional[str] = None
+            keep_stat: Optional[RemoteStat] = None
+            tried: list[str] = []
+
+            for candidate in keep_candidates(
+                source, self.name, getattr(self.args, "keep", None)
+            ):
+                if candidate == source:
+                    keep_path, keep_stat = source, source_stat
+                    break
+                stat = self._try_link(source, candidate, source_stat.inode)
+                if stat is not None:
+                    keep_path, keep_stat = candidate, stat
+                    break
+                tried.append(candidate)
+
+            if keep_stat is None or keep_path is None:
+                log.warn(
+                    "无法建立硬链接，将只依赖看门狗与原始文件；"
+                    "请勿在同步期间让更新器完成校验或重启。已尝试："
+                    + "、".join(tried)
+                )
+                return source_stat.inode
+
+            self.keep_path = keep_path
+            if not keep_path.startswith("/data/local/"):
+                log.info(f"保命链接位于源文件同文件系统：{keep_path}")
         else:
+            keep_stat = None
+            for candidate in keep_candidates(
+                self.detection.remote_path,
+                self.name,
+                getattr(self.args, "keep", None),
+            ):
+                stat = self.adb.stat(candidate)
+                if stat is not None:
+                    self.keep_path = candidate
+                    keep_stat = stat
+                    break
             if keep_stat is None:
                 raise RuntimeError(
-                    "OTA 文件尚未生成。请先在手机上开始下载，"
-                    "等有进度后暂停，再重新运行本工具。"
+                    "OTA 文件尚未生成，也未找到保命硬链接。"
+                    "请先在手机上开始下载，等有进度后暂停，再重新运行本工具。"
                 )
             log.info(f"源文件已不存在，改用硬链接：{self.keep_path}")
             self.source_path = self.keep_path
 
-        try:
-            backup_stat = self.adb.stat(self.backup_path)
-            if backup_stat is None or backup_stat.inode != keep_stat.inode:
-                self.adb.shell(
-                    f"ln -f {quote(self.keep_path)} {quote(self.backup_path)}",
-                    timeout=30,
-                )
-        except AdbError as exc:
-            log.warn(f"第二硬链接建立失败（不影响主流程）：{exc}")
+        for candidate in keep_candidates(
+            self.detection.remote_path,
+            self.name,
+            getattr(self.args, "keep", None),
+        ):
+            if candidate == self.keep_path:
+                continue
+            stat = self._try_link(self.keep_path, candidate, keep_stat.inode)
+            if stat is not None:
+                self.backup_path = candidate
+                log.info(f"第二保命链接：{candidate}")
+                break
+        if not self.backup_path:
+            log.warn("未能建立第二硬链接（不影响主流程）")
 
         log.info(
             f"硬链接就绪：{self.source_path} -> inode {keep_stat.inode}，"

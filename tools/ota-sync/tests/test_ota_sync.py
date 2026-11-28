@@ -17,7 +17,11 @@ for path in (str(TOOL_DIR), str(REPO_ROOT)):
 
 from common.util import parse_size  # noqa: E402
 from ota_sync import detect  # noqa: E402
-from ota_sync.session import SyncSession, safe_bound  # noqa: E402
+from ota_sync.session import (  # noqa: E402
+    SyncSession,
+    keep_candidates,
+    safe_bound,
+)
 from ota_sync.state import SyncState, load_state, save_state  # noqa: E402
 
 
@@ -209,6 +213,41 @@ class SafeBoundTest(unittest.TestCase):
     def test_clamped_to_segment_end(self) -> None:
         segment = detect.Segment(0, 1000)
         self.assertEqual(safe_bound(segment, 99), 1000)
+
+
+class KeepCandidatesTest(unittest.TestCase):
+    def test_prefers_source_tree(self) -> None:
+        source = (
+            "/data/vivo-updater/com.bbk.updater/OTAPackage/"
+            "20231016abc.zip"
+        )
+        candidates = keep_candidates(source, "20231016abc.zip")
+        self.assertEqual(
+            candidates[0],
+            "/data/vivo-updater/com.bbk.updater/OTAPackage/"
+            ".ota-keep/ota-keep-20231016abc.zip",
+        )
+        self.assertIn(
+            "/data/vivo-updater/.ota-keep/ota-keep-20231016abc.zip",
+            candidates,
+        )
+        self.assertIn(
+            "/data/local/tmp/ota-keep-20231016abc.zip", candidates
+        )
+        self.assertEqual(len(candidates), len(set(candidates)))
+
+    def test_explicit_path_wins(self) -> None:
+        self.assertEqual(
+            keep_candidates("x", "x.zip", "/custom/keep.zip"),
+            ["/custom/keep.zip"],
+        )
+
+    def test_no_source_uses_local_dirs(self) -> None:
+        candidates = keep_candidates(None, "x.zip")
+        self.assertEqual(
+            candidates,
+            ["/data/local/tmp/ota-keep-x.zip", "/data/local/ota-keep-x.zip"],
+        )
 
 
 class StateTest(unittest.TestCase):
