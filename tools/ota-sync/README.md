@@ -118,6 +118,15 @@ adb shell 'rm -f /data/vivo-updater/.ota-keep/ota-keep-*.zip /data/vivo-updater/
 
 > 不要删除正在下载的原始文件，除非确认已不再需要。
 
+## 兼容性
+
+| 环境 | OTA 文件 | `shared_prefs` | 处理 |
+| --- | --- | --- | --- |
+| 旧版（Android 12 等） | `<名>.zip`，一次性预分配 | `value="…"` 属性 | 原有逻辑不变 |
+| 新版（Android 14 / 更新器 3.1.13+） | `<名>.zip.temp`，随末段增长 | `<string name="…">…</string>` 元素文本 | 自动识别并去 `.temp` |
+
+无法建立硬链接时（如跨加密域 `EXDEV`），自动回退到原始文件路径，只依赖看门狗与断点文件；`--no-keep` 亦走此路径。
+
 ## 实现说明
 
 - `ota_sync/adb.py`：只用 `adb` 命令行，USB / 无线一致；自动探测 `su`（KernelSU、Magisk、常见路径）。

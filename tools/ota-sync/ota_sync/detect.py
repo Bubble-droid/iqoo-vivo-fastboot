@@ -550,6 +550,24 @@ def find_ota_file(
         if picked:
             return picked
 
+    # Older layouts may keep the package deeper under /data/vivo-updater.
+    try:
+        out = adb.shell(
+            "find /data/vivo-updater -maxdepth 4 -type f "
+            "\\( -name '*.zip' -o -name '*.temp' \\) 2>/dev/null",
+            timeout=60,
+        )
+    except AdbError:
+        out = ""
+    files = [
+        path
+        for path in (line.strip() for line in out.splitlines())
+        if path and not os.path.basename(path).startswith("ota-keep-")
+    ]
+    picked = _pick_ota_file(adb, files, stem)
+    if picked:
+        return picked
+
     # Last resort: keep links, including the ones this tool created.
     try:
         out = adb.shell(
@@ -573,8 +591,8 @@ def path_candidates(
     """Likely download paths, including the updater's ``.temp`` file."""
     paths: list[str] = []
     for value in (
-        db_row.get("actual_path"),
         db_row.get("_data"),
+        db_row.get("actual_path"),
         remote.get("fullFilePath"),
     ):
         if not value:
