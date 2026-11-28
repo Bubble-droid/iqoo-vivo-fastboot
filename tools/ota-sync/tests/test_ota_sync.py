@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import sqlite3
 import sys
 import tempfile
@@ -17,6 +19,7 @@ for path in (str(TOOL_DIR), str(REPO_ROOT)):
 
 from common.util import parse_size  # noqa: E402
 from ota_sync import detect  # noqa: E402
+from ota_sync.cli import make_parser  # noqa: E402
 from ota_sync.session import (  # noqa: E402
     SyncSession,
     keep_candidates,
@@ -248,6 +251,18 @@ class KeepCandidatesTest(unittest.TestCase):
             candidates,
             ["/data/local/tmp/ota-keep-x.zip", "/data/local/ota-keep-x.zip"],
         )
+
+
+class CliTest(unittest.TestCase):
+    def test_no_keep_flag(self) -> None:
+        args = make_parser().parse_args(["--no-keep"])
+        self.assertTrue(args.no_keep)
+        self.assertIsNone(args.keep)
+
+    def test_keep_conflicts_with_no_keep(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                make_parser().parse_args(["--keep", "/x", "--no-keep"])
 
 
 class StateTest(unittest.TestCase):

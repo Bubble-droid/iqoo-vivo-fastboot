@@ -113,6 +113,7 @@ class SyncSession:
         self.total = detection.total
         self.segments: list[Segment] = detection.segments
         self.package = detection.package
+        self.no_keep = bool(getattr(args, "no_keep", False))
         self.keep_path = args.keep or keep_candidates(
             detection.remote_path, self.name
         )[0]
@@ -210,6 +211,20 @@ class SyncSession:
     def ensure_links(self) -> int:
         source = self.detection.remote_path
         source_stat = self.adb.stat(source) if source else None
+
+        if self.no_keep:
+            if source_stat is None:
+                raise RuntimeError(
+                    "OTA 文件尚未生成；--no-keep 模式下没有硬链接可续用。"
+                    "请先在手机上开始下载，等有进度后暂停，再重新运行本工具。"
+                )
+            self.source_path = source
+            self.keep_path = source
+            log.info(
+                "已按 --no-keep 跳过硬链接；仅依赖看门狗与原始文件，"
+                "同步期间请勿让更新器完成校验或重启。"
+            )
+            return source_stat.inode
 
         if source_stat is not None:
             self.source_path = source
@@ -572,8 +587,15 @@ class SyncSession:
         if already_complete:
             log.info("文件已完整（尺寸与 ZIP 尾部均正确），直接进入校验")
         else:
-            log.info("已就绪：硬链接、断点文件与看门狗均已建立。")
-            log.info(f"  设备端保命链接：{self.keep_path}")
+            log.info(
+                "已就绪：断点文件与看门狗均已建立。"
+                if self.no_keep
+                else "已就绪：硬链接、断点文件与看门狗均已建立。"
+            )
+            if self.no_keep:
+                log.info(f"  设备端文件　　：{self.source_path}")
+            else:
+                log.info(f"  设备端保命链接：{self.keep_path}")
             log.info(f"  本机断点文件　：{self.part}")
             if not getattr(self.args, "yes", False) and sys.stdin.isatty():
                 try:
