@@ -70,7 +70,7 @@ chunk = total // count + 1
 
 ## 安全机制
 
-1. **硬链接**：在 `/data/local/tmp/ota-keep-<文件名>` 和 `/data/local/ota-keep-<文件名>` 各建一个硬链接。OTA 流程不格式化 `/data`，即使更新器删掉原路径，inode 仍在。
+1. **硬链接**：自动在源文件同文件系统的目录建链，优先 `<OTA 目录>/.ota-keep/ota-keep-<文件名>`，再逐级向上（如 `/data/vivo-updater/.ota-keep/`），最后才试 `/data/local/tmp`、`/data/local`。部分机型把 OTA 目录与 `/data/local` 放在不同 f2fs 加密域，跨目录 `link()` 会返回 `EXDEV`，因此不能写死 `/data/local/tmp`。OTA 流程不格式化 `/data`，即使更新器删掉原路径，inode 仍在。
 2. **设备端看门狗**：`device/freeze_watch.sh` 轮询更新器的读取突发与文件分配量；判定下载完成/开始整包校验时，立即对所有更新器进程 `kill -STOP`，并写标记文件。
 3. **断点续传**：本机 `.part` 文件 + `.part.state.json` 记录每段已拷位置；中断后重跑会接着传。
 4. **三重校验**：本机 MD5 对比设备 MD5（设备端 `md5sum`），再对比服务器 MD5 / SHA-256，最后做 ZIP CRC 校验；不一致会自动全量重拷一次。
@@ -108,7 +108,7 @@ adb shell 'for p in $(pidof com.bbk.updater) $(pidof com.bbk.updater:remote); do
 若不打算升级，直接删除设备上的保命链接即可：
 
 ```bash
-adb shell 'rm -f /data/local/tmp/ota-keep-*.zip /data/local/ota-keep-*.zip'
+adb shell 'rm -f /data/vivo-updater/.ota-keep/ota-keep-*.zip /data/vivo-updater/*/.ota-keep/ota-keep-*.zip /data/local/tmp/ota-keep-*.zip /data/local/ota-keep-*.zip'
 ```
 
 > 不要删除正在下载的原始文件，除非确认已不再需要。

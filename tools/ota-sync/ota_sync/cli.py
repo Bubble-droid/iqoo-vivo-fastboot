@@ -57,7 +57,10 @@ def make_parser() -> argparse.ArgumentParser:
         default=str(Path.home() / "Downloads"),
         help="本机输出目录（默认 ~/Downloads）",
     )
-    parser.add_argument("--keep", help="设备端保命硬链接路径")
+    parser.add_argument(
+        "--keep",
+        help="设备端保命硬链接路径（默认自动选择源文件同文件系统目录）",
+    )
     parser.add_argument(
         "--no-watch",
         action="store_true",
