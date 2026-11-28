@@ -20,7 +20,7 @@ for path in (str(TOOL_DIR), str(REPO_ROOT)):
 
 from common.util import parse_size  # noqa: E402
 from ota_sync import detect  # noqa: E402
-from ota_sync.adb import RemoteStat  # noqa: E402
+from ota_sync.adb import AdbError, RemoteStat  # noqa: E402
 from ota_sync.cli import make_parser  # noqa: E402
 from ota_sync.session import (  # noqa: E402
     SyncSession,
@@ -152,8 +152,8 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(
             candidates,
             [
-                "/data/vivo-updater/com.bbk.updater/OTAPackage/abc.zip.temp",
                 "/data/vivo-updater/com.bbk.updater/OTAPackage/abc.zip",
+                "/data/vivo-updater/com.bbk.updater/OTAPackage/abc.zip.temp",
             ],
         )
 
@@ -314,6 +314,45 @@ class CliTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
                 make_parser().parse_args(["--keep", "/x", "--no-keep"])
+
+
+class KeepFallbackTest(unittest.TestCase):
+    """Old systems may refuse ``link()``; reads must fall back to the source."""
+
+    class _Adb:
+        def __init__(self) -> None:
+            self.commands: list[str] = []
+
+        def stat(self, path: str):
+            if path == "/data/ota/x.zip":
+                return RemoteStat(size=1000, allocated=1000, inode=9)
+            return None
+
+        def shell(self, command: str, timeout: float = 120) -> str:
+            self.commands.append(command)
+            if command.startswith("ln -f"):
+                raise AdbError("link failed: EXDEV")
+            return ""
+
+    def test_link_failure_keeps_source_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            detection = detect.Detection(
+                remote_path="/data/ota/x.zip",
+                total=1000,
+                segments=[detect.Segment(0, 1000)],
+                package="com.bbk.updater",
+            )
+            args = argparse.Namespace(
+                dest=temp_dir,
+                keep=None,
+                no_keep=False,
+                no_watch=True,
+                no_freeze=True,
+                yes=True,
+            )
+            session = SyncSession(self._Adb(), detection, args)
+            self.assertEqual(session.ensure_links(), 9)
+            self.assertEqual(session.keep_path, "/data/ota/x.zip")
 
 
 class CatchUpTest(unittest.TestCase):

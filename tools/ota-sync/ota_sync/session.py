@@ -254,6 +254,8 @@ class SyncSession:
                     "请勿在同步期间让更新器完成校验或重启。已尝试："
                     + "、".join(tried)
                 )
+                # Reads and the watchdog must use a path that actually exists.
+                self.keep_path = source
                 return source_stat.inode
 
             self.keep_path = keep_path
