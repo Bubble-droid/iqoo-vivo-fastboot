@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import shlex
 import sqlite3
@@ -226,6 +227,21 @@ def keep_basename(basename: str) -> str:
     return "ota-keep-" + basename
 
 
+def final_basename(name: Optional[str]) -> str:
+    """Name to use for the finished package on the host.
+
+    Newer updaters download into ``<name>.zip.temp`` while the database keeps
+    reporting ``<name>.zip``.  The rescue hard link and the final file should
+    both use the plain ``.zip`` name.
+    """
+    base = os.path.basename(str(name or "ota.zip"))
+    if base.startswith("ota-keep-"):
+        base = base[len("ota-keep-") :]
+    if base.endswith(".temp"):
+        base = base[: -len(".temp")]
+    return base or "ota.zip"
+
+
 # ---------------------------------------------------------------------------
 # SQLite download record
 # ---------------------------------------------------------------------------
@@ -342,21 +358,36 @@ def copy_and_analyze_db(
 # ---------------------------------------------------------------------------
 
 
+def parse_pref_values(raw: bytes) -> dict[str, str]:
+    """Read SharedPreferences entries from either attribute or element text.
+
+    Older updaters stored JSON in ``value="..."``; the Android 14/15 updater
+    writes ``<string name="download_info">{...}</string>`` instead.
+    """
+    values: dict[str, str] = {}
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return values
+    for node in root.iter():
+        key = node.get("name")
+        if key is None:
+            continue
+        value = node.get("value")
+        if value is None and node.text is not None:
+            value = node.text
+        if value is not None:
+            values[key] = value
+    return values
+
+
 def read_pref_json(adb: Adb, package: str) -> tuple[dict[str, Any], dict[str, Any]]:
     base = f"/data/user_de/0/{package}/shared_prefs"
     values: dict[str, str] = {}
     for name in ("remote.xml", "update_info.xml"):
         raw = adb.read_file_optional(f"{base}/{name}")
-        if not raw:
-            continue
-        try:
-            root = ET.fromstring(raw)
-        except ET.ParseError:
-            continue
-        for node in root.iter():
-            key = node.get("name")
-            if key is not None and node.get("value") is not None:
-                values[key] = node.get("value") or ""
+        if raw:
+            values.update(parse_pref_values(raw))
 
     remote: dict[str, Any] = {}
     update: dict[str, Any] = {}
@@ -472,45 +503,113 @@ def find_ota_file(
         return explicit
 
     intended: Optional[str] = None
-    for candidate in (db_row.get("_data"), remote.get("fullFilePath")):
-        if not candidate:
-            continue
-        if adb.exists(str(candidate)):
-            return str(candidate)
+    for candidate in path_candidates(db_row, remote):
+        if adb.exists(candidate):
+            return candidate
         if intended is None:
-            intended = str(candidate)
+            intended = candidate
+
+    # Name from the database, used to ignore stale keep links from older OTAs.
+    stem = ""
+    for value in (db_row.get("_data"), remote.get("fileName")):
+        if value:
+            stem = _path_key(value)
+            break
 
     roots: list[str] = []
     if package:
         roots.append(f"/data/vivo-updater/{package}/OTAPackage")
-    roots.append("/data/vivo-updater")
+    for value in (
+        db_row.get("_data"),
+        db_row.get("actual_path"),
+        remote.get("fullFilePath"),
+    ):
+        if value:
+            directory = posixpath.dirname(str(value))
+            if directory and directory not in roots:
+                roots.append(directory)
+    if not roots:
+        roots.append("/data/vivo-updater")
 
     for root in roots:
         try:
             out = adb.shell(
-                f"find {shlex.quote(root)} -maxdepth 4 -type f "
-                "-name '*.zip' 2>/dev/null",
+                f"find {shlex.quote(root)} -maxdepth 1 -type f 2>/dev/null",
                 timeout=60,
             )
         except AdbError:
             continue
-        files = [line.strip() for line in out.splitlines() if line.strip()]
-        if files:
-            return _newest_file(adb, files)
+        files = [
+            path
+            for path in (line.strip() for line in out.splitlines())
+            if path
+            and not os.path.basename(path).startswith("ota-keep-")
+            and path.endswith((".zip", ".zip.temp", ".temp"))
+        ]
+        picked = _pick_ota_file(adb, files, stem)
+        if picked:
+            return picked
 
+    # Last resort: keep links, including the ones this tool created.
     try:
         out = adb.shell(
-            "find /data/local/tmp /data/local -maxdepth 1 -type f "
-            "-name 'ota-keep-*.zip' 2>/dev/null",
+            "find /data/local/tmp /data/local /data/vivo-updater -maxdepth 4 "
+            "-type f -name 'ota-keep-*.zip*' 2>/dev/null",
             timeout=60,
         )
     except AdbError:
         out = ""
     files = [line.strip() for line in out.splitlines() if line.strip()]
-    if files:
-        return _newest_file(adb, files)
+    picked = _pick_ota_file(adb, files, stem)
+    if picked:
+        return picked
 
     return intended
+
+
+def path_candidates(
+    db_row: dict[str, Any], remote: dict[str, Any]
+) -> list[str]:
+    """Likely download paths, including the updater's ``.temp`` file."""
+    paths: list[str] = []
+    for value in (
+        db_row.get("actual_path"),
+        db_row.get("_data"),
+        remote.get("fullFilePath"),
+    ):
+        if not value:
+            continue
+        text = str(value)
+        paths.append(text)
+        if not text.endswith(".temp"):
+            paths.append(text + ".temp")
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for path in paths:
+        if path not in seen:
+            seen.add(path)
+            result.append(path)
+    return result
+
+
+def _path_key(path: Any) -> str:
+    name = os.path.basename(str(path))
+    if name.startswith("ota-keep-"):
+        name = name[len("ota-keep-") :]
+    if name.endswith(".temp"):
+        name = name[: -len(".temp")]
+    return name
+
+
+def _pick_ota_file(adb: Adb, files: list[str], stem: str) -> str:
+    if stem:
+        files = [
+            path for path in files if _path_key(path) == stem
+        ]
+    if not files:
+        return ""
+    return _newest_file(adb, files)
 
 
 def _newest_file(adb: Adb, files: list[str]) -> str:

@@ -30,6 +30,7 @@ from .detect import (
     cleanup_db_temp,
     copy_and_analyze_db,
     describe_status,
+    final_basename,
     keep_basename,
 )
 from .state import SyncState, load_state, save_state
@@ -101,10 +102,7 @@ class SyncSession:
         self.detection = detection
         self.args = args
 
-        basename = os.path.basename(detection.remote_path or "ota.zip")
-        if basename.startswith("ota-keep-"):
-            basename = basename[len("ota-keep-") :]
-        self.name = basename
+        self.name = final_basename(detection.remote_path or "ota.zip")
         self.dest_dir = Path(args.dest).expanduser()
         self.dest = self.dest_dir / self.name
         self.part = self.dest_dir / (self.name + ".part")
@@ -408,7 +406,7 @@ class SyncSession:
         )
         script = f"{WORK_DIR}/freeze_watch.sh"
         command = (
-            f"nohup sh {quote(script)} {quote(self.source_path)} {self.total} "
+            f"nohup sh {quote(script)} {quote(self.keep_path)} {self.total} "
             f"{quote(self.mark)} {quote(self.watch_log)} {quote(self.package)} "
             f">/dev/null 2>&1 & echo $! > {quote(self.watch_pid)}"
         )
@@ -486,7 +484,7 @@ class SyncSession:
 
         command = (
             f"sh {quote(WORK_DIR + '/probe_bounds.sh')} "
-            f"{quote(self.source_path)} "
+            f"{quote(self.keep_path)} "
             + " ".join(quote(spec) for spec in specs)
         )
         out = self.adb.shell(command, timeout=300)
@@ -501,7 +499,7 @@ class SyncSession:
 
     def copy_range(self, handle, offset: int, length: int) -> int:
         command = (
-            f"dd if={quote(self.source_path)} bs=1048576 "
+            f"dd if={quote(self.keep_path)} bs=1048576 "
             f"iflag=skip_bytes,count_bytes skip={offset} count={length} "
             "2>/dev/null"
         )
@@ -549,12 +547,12 @@ class SyncSession:
             log.info(f"段 {index} 完成：{start:,}..{end:,}")
 
     def zip_tail_ok(self) -> bool:
-        stat = self.adb.stat(self.source_path)
+        stat = self.adb.stat(self.keep_path)
         if stat is None or stat.size < 128 * 1024:
             return False
         try:
             tail = self.adb.exec_out(
-                f"dd if={quote(self.source_path)} bs=131072 "
+                f"dd if={quote(self.keep_path)} bs=131072 "
                 f"iflag=skip_bytes,count_bytes skip={stat.size - 131072} "
                 "count=131072 2>/dev/null",
                 timeout=60,
@@ -589,7 +587,7 @@ class SyncSession:
         log.info("设备端计算 MD5（约数十秒）…")
         try:
             out = self.adb.shell(
-                f"md5sum {quote(self.source_path)}", timeout=900
+                f"md5sum {quote(self.keep_path)}", timeout=900
             )
         except AdbError as exc:
             log.warn(f"设备端 MD5 失败：{exc}")
@@ -639,7 +637,7 @@ class SyncSession:
         state = self.state
         self._last_bytes = sum(state.copied) - sum(start for start, _ in segments)
 
-        stat = self.adb.stat(self.source_path)
+        stat = self.adb.stat(self.keep_path)
         already_complete = (
             bool(stat and stat.size >= self.total) and self.zip_tail_ok()
         )
@@ -706,7 +704,7 @@ class SyncSession:
             while True:
                 marker = self.marker()
                 if marker:
-                    stat = self.adb.stat(self.source_path)
+                    stat = self.adb.stat(self.keep_path)
                     if (
                         stat is not None
                         and stat.size >= self.total

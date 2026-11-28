@@ -1,16 +1,16 @@
 # ota-sync — 在更新器下载时抢救完整 OTA 包
 
-vivo / iQOO 的系统更新器下载完整包时，会先建一个**预分配（稀疏）文件**，再把文件切成若干段并行写入。下载完成后更新器会校验、重启进 Recovery 并删除安装包——等它“下完再拷”往往就来不及了。
+vivo / iQOO 的系统更新器下载完整包时，会把文件切成若干段并行写入；有的版本先建一个**预分配（稀疏）文件**，Android 14 / 更新器 3.1.13 起则先写 `<包名>.zip.temp`，并随着最后一段的推进逐步扩展文件。下载完成后更新器会校验、重启进 Recovery 并删除安装包——等它“下完再拷”往往就来不及了。
 
 本工具利用这段窗口：
 
 ```text
 手机开始下载 → 有进度后暂停 → 主机运行本工具
-    → 自动探测路径 / 数据库 / 总大小 / 分段数 / 服务器 MD5
+    → 自动探测路径 / 数据库 / 总大小 / 分段数 / 服务器摘要
     → 建立硬链接与断点文件 → 同步手机端已有进度 → 提示“就绪”
     → 手机继续下载 → 主机增量同步 → 完成瞬间冻结更新器
     → 设备 MD5 + 服务器 MD5/SHA-256 + ZIP CRC 校验
-    → 输出到 ~/Downloads
+    → 输出到 ~/Downloads（自动去掉 .temp 后缀）
 ```
 
 得到的 zip 可直接用仓库根目录的 [`ota2fastboot`](../../README.md) 转成线刷包。
@@ -52,12 +52,12 @@ ANDROID_SERIAL=343183322000105 ./tools/ota-sync/ota-sync
 | 项目 | 来源（按优先级） |
 | --- | --- |
 | 下载数据库 | `--db` → 已知路径 → 在 `/data/user_de`、`/data/data` 下查找 `downloads.db` |
-| OTA 文件 | `--path` → `downloads._data` → `remote.xml` 的 `fullFilePath` → 扫描 `/data/vivo-updater/<包名>/OTAPackage` → 保命硬链接 |
+| OTA 文件 | `--path` → `downloads.actual_path` → `downloads._data` → `remote.xml` 的 `fullFilePath` → 扫描 `/data/vivo-updater/<包名>/OTAPackage`（含 `.zip.temp`）→ 保命硬链接 |
 | 更新器包名 | `--package` → 从数据库路径或 OTA 路径反推 |
 | 总大小 | `--total` → `downloads.total_bytes` → `remote.xml totalBytes` → `update_info.xml fileLength` → HTTP `Content-Length` |
 | 分段数 | `--segments` → `downloads.download_type` → 下载库默认 5（小于 1 MiB 时为 1） |
-| 服务器 MD5 | `--md5` → HTTP `x-kss-meta-md5` → `downloads.check_sum` |
-| 服务器 SHA-256 | `--sha256` → `update_info.xml` 的 `sha256` |
+| 服务器 MD5 | `--md5` → HTTP `x-kss-meta-md5` → `downloads.check_sum`（新版本可能为空） |
+| 服务器 SHA-256 | `--sha256` → `update_info.xml` 的 `sha256`（新版本通常只有这一项） |
 
 分段边界复刻下载库 `com.vivo.ic.dm` 的算法（`download_type` 即并行线程数）：
 
@@ -68,12 +68,14 @@ chunk = total // count + 1
 
 所有值都从设备记录、文件本身或 HTTP 响应读取，没有写死机型、序列号、路径或大小。
 
+`shared_prefs` 同时兼容两种写法：旧版的 `value="..."` 属性，以及 Android 14 起的 `<string name="...">...</string>` 元素文本。新版更新器把数据写进 `.zip.temp`、数据库却仍记 `.zip`，两者都会被识别；保命链接和最终文件统一使用去掉 `.temp` 的 `.zip` 名。
+
 ## 安全机制
 
 1. **硬链接**：自动在源文件同文件系统的目录建链，优先 `<OTA 目录>/.ota-keep/ota-keep-<文件名>`，再逐级向上（如 `/data/vivo-updater/.ota-keep/`），最后才试 `/data/local/tmp`、`/data/local`。部分机型把 OTA 目录与 `/data/local` 放在不同 f2fs 加密域，跨目录 `link()` 会返回 `EXDEV`，因此不能写死 `/data/local/tmp`。OTA 流程不格式化 `/data`，即使更新器删掉原路径，inode 仍在。
-2. **设备端看门狗**：`device/freeze_watch.sh` 轮询更新器的读取突发与文件分配量；判定下载完成/开始整包校验时，立即对所有更新器进程 `kill -STOP`，并写标记文件。
-3. **断点续传**：本机 `.part` 文件 + `.part.state.json` 记录每段已拷位置；中断后重跑会接着传。
-4. **三重校验**：本机 MD5 对比设备 MD5（设备端 `md5sum`），再对比服务器 MD5 / SHA-256，最后做 ZIP CRC 校验；不一致会自动全量重拷一次。
+2. **设备端看门狗**：`device/freeze_watch.sh` 轮询更新器的读取突发与文件分配量；判定下载完成/开始整包校验时，立即对所有更新器进程 `kill -STOP`，并写标记文件。看门狗监视的是保命硬链接，因此更新器把 `.temp` 改名或删除原路径也不影响判断。
+3. **断点续传**：本机 `.part` 文件 + `.part.state.json` 记录每段已拷位置；中断后重跑会接着传。所有设备端读取都走保命硬链接，避免下载完成后原路径消失。
+4. **三重校验**：本机 MD5 对比设备 MD5（设备端 `md5sum`），再对比服务器 MD5 / SHA-256（新版本没有 MD5 时自动改用 SHA-256），最后做 ZIP CRC 校验；不一致会自动全量重拷一次。
 5. **块级探测**：每段只信任“已确认写完”的 64 KiB 块，正在写的边界块留给下一轮，避免把零填充当成数据。
 
 > `--no-keep` 可跳过上述硬链接，只保留看门狗与断点。此时若更新器删除原文件，数据将无法恢复；仅在排查链接问题时使用。
@@ -136,4 +138,4 @@ python3 tools/ota-sync/tests/test_ota_sync.py
 
 覆盖分段布局、探测优先级、数据库解析、断点状态、块边界与 ZIP 校验，不需要连接设备。
 
-实机流程（探测、增量同步、冻结、校验）已在 iQOO 9 Pro（PD2172）上验证。
+实机流程（探测、增量同步、冻结、校验）已在 iQOO 9 Pro（PD2172）上验证，涵盖 Android 12 旧版更新器与 Android 14 / 更新器 3.1.13（`.zip.temp` + SHA-256）两套行为。
