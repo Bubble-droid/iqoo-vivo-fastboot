@@ -151,7 +151,8 @@ class SyncSession:
 
         self.push_scripts()
         self.inode = self.ensure_links()
-        self.ensure_part(self.inode)
+        self.state = self.ensure_part(self.inode)
+        self.catch_up()
         return True
 
     def verify_existing(self, path: Path) -> bool:
@@ -301,7 +302,7 @@ class SyncSession:
         )
         return keep_stat.inode
 
-    def ensure_part(self, inode: int) -> None:
+    def ensure_part(self, inode: int) -> SyncState:
         rebuilt = False
         if self.part.exists():
             try:
@@ -332,6 +333,69 @@ class SyncSession:
             done = sum(state.copied) - sum(start for start, _ in segments)
             log.info(f"从断点续传：{fmt_size(done)} 已在本机")
         save_state(self.state_path, state)
+        return state
+
+    def catch_up(self) -> None:
+        """Copy every byte the phone has physically written so far.
+
+        The user is asked to pause before running the tool, so this is the
+        bulk of the transfer.  Starting it during preparation means the
+        "ready" message is truthful: the host already holds the current
+        progress before the download is resumed.
+        """
+        state = self.state
+        stat = self.adb.stat(self.keep_path)
+        if stat is None:
+            log.warn("未找到 OTA 文件，跳过准备阶段的同步")
+            return
+
+        try:
+            bounds = self.probe_bounds(state.copied)
+        except (AdbError, RuntimeError) as exc:
+            log.warn(f"读取手机端进度失败：{exc}；同步阶段会重试")
+            return
+
+        pending = sum(
+            max(0, bound - copied)
+            for bound, copied in zip(bounds, state.copied)
+        )
+        if pending <= 0:
+            log.info("手机端当前物理进度已全部同步")
+            return
+
+        log.info(f"开始同步手机端当前物理进度（{fmt_size(pending)}）…")
+        self._last_bytes = sum(state.copied) - sum(
+            segment.start for segment in self.segments
+        )
+        self._last_time = time.monotonic()
+
+        with self.part.open("r+b") as handle:
+            for index, segment in enumerate(self.segments):
+                while state.copied[index] < bounds[index]:
+                    length = min(
+                        bounds[index] - state.copied[index], COPY_CHUNK
+                    )
+                    got = self.copy_range(
+                        handle, state.copied[index], length
+                    )
+                    if got <= 0:
+                        log.warn(
+                            f"段 {index} 读取中断；余下部分留到同步阶段"
+                        )
+                        break
+                    state.copied[index] += got
+                    save_state(self.state_path, state)
+                    self.report(state)
+            handle.flush()
+
+        done = sum(state.copied) - sum(
+            segment.start for segment in self.segments
+        )
+        percent = done * 100.0 / self.total if self.total else 0.0
+        log.info(
+            f"当前物理进度已同步：{fmt_size(done)} / "
+            f"{fmt_size(self.total)}（{percent:.1f}%）"
+        )
 
     # -- watchdog ----------------------------------------------------------
 
@@ -567,15 +631,12 @@ class SyncSession:
     # -- main loop ---------------------------------------------------------
 
     def run(self) -> int:
-        if not hasattr(self, "inode"):
+        if not hasattr(self, "inode") or not hasattr(self, "state"):
             self.inode = self.ensure_links()
-            self.ensure_part(self.inode)
+            self.state = self.ensure_part(self.inode)
 
         segments = [(segment.start, segment.end) for segment in self.segments]
-        state = load_state(self.state_path, self.inode, self.total, segments)
-        if state is None:
-            state = SyncState.fresh(self.inode, self.total, segments)
-            save_state(self.state_path, state)
+        state = self.state
         self._last_bytes = sum(state.copied) - sum(start for start, _ in segments)
 
         stat = self.adb.stat(self.source_path)
@@ -588,9 +649,12 @@ class SyncSession:
             log.info("文件已完整（尺寸与 ZIP 尾部均正确），直接进入校验")
         else:
             log.info(
-                "已就绪：断点文件与看门狗均已建立。"
-                if self.no_keep
-                else "已就绪：硬链接、断点文件与看门狗均已建立。"
+                "已就绪：手机端当前进度已同步，"
+                + (
+                    "断点文件与看门狗已建立。"
+                    if self.no_keep
+                    else "硬链接、断点文件与看门狗均已建立。"
+                )
             )
             if self.no_keep:
                 log.info(f"  设备端文件　　：{self.source_path}")
@@ -599,12 +663,14 @@ class SyncSession:
             log.info(f"  本机断点文件　：{self.part}")
             if not getattr(self.args, "yes", False) and sys.stdin.isatty():
                 try:
-                    input("请先在手机上继续下载，然后按回车开始同步…")
+                    input(
+                        "请在手机上继续下载，然后按回车开始跟随同步…"
+                    )
                 except EOFError:
                     pass
             else:
                 log.info(
-                    "请在手机上继续下载；脚本会自动同步，"
+                    "请在手机上继续下载；脚本会跟随同步，"
                     "下载完成时冻结更新器。"
                 )
 

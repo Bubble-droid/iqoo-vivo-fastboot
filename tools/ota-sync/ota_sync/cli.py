@@ -90,7 +90,7 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--prepare-only",
         action="store_true",
-        help="建立硬链接和断点文件后退出，不开始同步",
+        help="建立链接与断点文件，并同步手机端当前进度后退出",
     )
     parser.add_argument(
         "--yes",

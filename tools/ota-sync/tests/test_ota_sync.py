@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import io
 import sqlite3
@@ -19,6 +20,7 @@ for path in (str(TOOL_DIR), str(REPO_ROOT)):
 
 from common.util import parse_size  # noqa: E402
 from ota_sync import detect  # noqa: E402
+from ota_sync.adb import RemoteStat  # noqa: E402
 from ota_sync.cli import make_parser  # noqa: E402
 from ota_sync.session import (  # noqa: E402
     SyncSession,
@@ -263,6 +265,56 @@ class CliTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
                 make_parser().parse_args(["--keep", "/x", "--no-keep"])
+
+
+class CatchUpTest(unittest.TestCase):
+    class _Adb:
+        def __init__(self, stat: RemoteStat) -> None:
+            self._stat = stat
+
+        def stat(self, path: str) -> RemoteStat:
+            return self._stat
+
+    def test_copies_current_physical_progress(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            detection = detect.Detection(
+                remote_path="/data/ota/x.zip",
+                total=1000,
+                segments=[detect.Segment(0, 500), detect.Segment(500, 1000)],
+                package="com.bbk.updater",
+            )
+            args = argparse.Namespace(
+                dest=temp_dir,
+                keep=None,
+                no_keep=False,
+                no_watch=True,
+                no_freeze=True,
+                yes=True,
+            )
+            session = SyncSession(
+                self._Adb(RemoteStat(size=1000, allocated=1000, inode=7)),
+                detection,
+                args,
+            )
+            session.part.write_bytes(b"\0" * 1000)
+            session.state = SyncState.fresh(
+                7, 1000, [(0, 500), (500, 1000)]
+            )
+            session.probe_bounds = lambda copied: [300, 700]
+
+            def fake_copy(handle, offset: int, length: int) -> int:
+                handle.seek(offset)
+                handle.write(b"x" * length)
+                return length
+
+            session.copy_range = fake_copy
+            session.catch_up()
+
+            self.assertEqual(session.state.copied, [300, 700])
+            data = session.part.read_bytes()
+            self.assertEqual(data[:300], b"x" * 300)
+            self.assertEqual(data[300:500], b"\0" * 200)
+            self.assertEqual(data[500:700], b"x" * 200)
 
 
 class StateTest(unittest.TestCase):
