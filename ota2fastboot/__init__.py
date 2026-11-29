@@ -46,7 +46,11 @@ What the converter does:
    ``--device-size`` keeps the build reproducible.  The serial is masked in
    the reports and log unless ``--keep-serial`` is used;
 3. rebuilds every dynamic partition from its transfer list, including split
-   ``.new.dat`` streams and single-file Brotli ``.new.dat.br`` streams;
+   ``.new.dat`` streams and single-file Brotli ``.new.dat.br`` streams.  With
+   ``--gsi`` the ``system`` image is taken from a GSI instead (a directory
+   with ``system.img`` or the image itself); sparse images are expanded, the
+   logical ``system`` partition grows when needed, and the GSI's AVB footer is
+   replaced by one signed with ``--avb-key``;
 4. rebuilds ``vm-bootsys`` (block image that lives outside ``super``) when the
    OTA provides it;
 5. extracts the OEM variant placed in ``super`` so the package repair script can

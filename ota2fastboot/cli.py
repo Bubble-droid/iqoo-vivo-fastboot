@@ -48,6 +48,17 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--gsi",
+        type=Path,
+        help=(
+            "replace the OTA system partition with a GSI: a system.img file "
+            "or a directory containing system.img; sparse images are expanded, "
+            "the logical system partition is grown when needed, and the AVB "
+            "chain is re-signed (requires --avb-key, incompatible with "
+            "--keep-avb)"
+        ),
+    )
+    parser.add_argument(
         "--devcfg-type",
         choices=("auto", "0", "1"),
         default="auto",
