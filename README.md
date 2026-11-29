@@ -83,6 +83,7 @@ unzip -q <full-ota>.zip -d <full-ota>
 - **不支持联发科。** 固件映射、`devcfg` 与分区命名都按高通平台编写。
 - **不自动确定 `super` 大小。** 默认 14 GiB（iQOO 9 / 9 Pro）；其他机型需显式 `--device-size`，或用 `--probe-device` 读取手机。
 - **不保证跨机型、跨版本可开机。** 不同批次的 OEM / VGC 身份、bootloader 与 anti-rollback 状态都可能不同。
+- **GSI 不保证可开机。** `--gsi` 只替换 `system`，`vendor`、`product`、`system_ext`、`odm` 仍来自 OTA；跨 Android 版本或内核基线不足时可能停在 `bpfloader` 或开机动画。
 - **不规避 anti-rollback。** 跨版本降级可能被 bootloader 拒绝。
 - **不自动清空数据。** 刷机脚本只在重启前询问，默认保留；清空会丢失全部应用和文件。
 - **构建端只在 Linux 上验证。** macOS 未验证；Windows 只作为刷机端，不提供构建流程。
@@ -91,6 +92,7 @@ unzip -q <full-ota>.zip -d <full-ota>
 ## 功能
 
 - 重建全部动态分区：`system`、`vendor`、`product`、`system_ext`、`odm`、`vendor_dlkm`
+- `--gsi`：用 GSI 的 `system.img` 替换 OTA 的 `system`，自动展开 sparse、按需放大逻辑分区、重算并重签 AVB；构建时比较 GSI 与 OTA `boot.img` 的内核基线
 - 支持完整 `*.new.dat`、分段 `*.new.dat.1..N` 与 Brotli `*.new.dat.br`
 - 重建 `vm-bootsys` 等 `super` 之外的块镜像（OTA 提供时）
 - 用 `lpmake` 生成与设备 `super` 分区同尺寸的稀疏 `super.img`
@@ -375,6 +377,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 | `--oem NAME\|auto\|none` | 放进 `super` 的 OEM 制式。默认 `auto`：使用 `--probe-device` 报告的 OEM 身份，否则匹配 OTA 机型的 `FULL_SC` 变体 |
 | `--vgc NAME\|auto\|none` | 放进 `super` 的 VGC 变体。默认 `auto`：使用 `--probe-device` 报告的 VGC 身份，否则优先 `V000` |
 | `--device-size SIZE` | 设备 `super` 分区大小。默认 `15032385536`（14 GiB，iQOO 9 / 9 Pro）；`--probe-device` 时改用手机报告值 |
+| `--gsi PATH` | 用 GSI 替换 `system`：`PATH` 可以是 `system.img`，也可以是包含 `system.img` 的目录。自动展开 sparse、按需放大 `system` 逻辑分区、重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
 | `--devcfg-type auto\|0\|1` | 选择 `devcfg` 镜像：`0` 用 `devcfg.mbn`，`1` 用 `devcfg_overlay1.mbn`；`auto` 在探测时读取 `ro.vivo.boot.devcfg_type`，否则按 `0` |
 | `--serial SERIAL` | 配合 `--probe-device` 指定 ADB 设备；默认使用第一个 ADB 设备 |
 | `--keep-serial` | 在报告与日志中保留完整设备序列号；默认只保留后四位 |
@@ -427,9 +430,34 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
     --target-platform windows \
     --platform-tools-dir /path/to/platform-tools
 
+# 用 GSI 替换 system（目录或 system.img 均可）
+./ota2fastboot.py /path/to/<full-ota> \
+    --gsi /path/to/aosp_arm64-exp-...-59a822d9 \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
+
 # 包内保留全部 OEM 修复变体
 ./ota2fastboot.py /path/to/<full-ota> --all-oem
 ```
+
+## 使用 GSI
+
+`--gsi` 把 GSI 的 `system` 放进 `super`，其余动态分区仍来自 OTA：
+
+```bash
+./ota2fastboot.py /path/to/<full-ota> \
+    --gsi /path/to/gsi-directory-or-system.img \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+    --output out/<full-ota>-gsi-fastboot
+```
+
+- **输入形式**：目录（读取其中的 `system.img` 和 `build.prop`）或直接的 `system.img`。`system.img` 可以是 sparse 或 raw；sparse 会自动用 `simg2img` 展开，再复制进构建目录，不会改动原始 GSI。
+- **分区大小**：优先保留 OTA 的 `system` 逻辑分区大小；GSI 需要更多空间时才按 4 KiB 对齐放大，并重新检查 `super` 总容量。GSI 更小时不缩小分区，保持 `super` 布局稳定。
+- **AVB**：GSI 自带的 hashtree / footer 由别的密钥签名，构建会先 `erase_footer`，再按目标分区大小重算 hashtree，并用 `--avb-key` 重签 `system`、`vbmeta_system` 和顶层 `vbmeta`。因此 `--gsi` 不能和 `--keep-avb` 同用。
+- **内核基线**：从 GSI 的 `build.prop` 读取 Android SDK，按 Android 15/16 → 5.10、Android 17+ → 5.15 的基线比较 OTA `boot.img` 的内核版本。设备内核偏低时只打印警告，不阻断出包；这类 GSI 通常会在 `bpfloader` 阶段重启。
+- **不删除 `product` / `system_ext`**：AOSP 与 crDroid 的 GSI 文档只在 `system` 分区空间不足时建议 `delete-logical-partition product`。本机 `super` 为 14 GiB，GSI 约 1.8 GiB，`system` 分区 3.2 GiB，空间充足；`product`、`system_ext`、`odm`、`vendor_dlkm` 仍带设备专用配置，默认保留。只有 `--device-size` 太小、放大 `system` 后仍放不下时，工具才会报错并提示调整容量。
+- **数据**：GSI 与厂商数据/加密状态不兼容时可能无法开机；首次启动前建议清空 `userdata`，刷机脚本会在重启前询问。
+
+参考：AOSP [GSI 刷写要求](https://source.android.com/setup/build/gsi#flashing-gsis) 与 [crDroid GSI Treble README](https://github.com/Doze-off/crdroid_gsi_treble/blob/16.2/README.mkdn)。
 
 ## 设备探测（可选）
 

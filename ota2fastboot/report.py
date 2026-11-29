@@ -9,6 +9,7 @@ from common.util import fmt_size, mask_serial, sha256_file
 
 from .constants import METADATA_SLOTS, SUPER_GROUP
 from .device import DeviceInfo
+from .gsi import GsiInfo
 from .log import Log
 
 # The build log is written while the manifest is generated and is therefore
@@ -67,6 +68,7 @@ def render_package_readme(
     target_platform: str,
     platform_tools_bundled: bool,
     avb_stripped: bool,
+    gsi: GsiInfo | None = None,
 ) -> str:
     version = props.get("post-version", props.get("post-build-incremental", "unknown"))
     device = props.get("pre-device", "unknown")
@@ -245,11 +247,35 @@ def render_package_readme(
         "`*#06#` 为准。"
     )
 
+    if gsi is None:
+        gsi_note = ""
+        gsi_line = ""
+    else:
+        gsi_line = (
+            f"\n- `system` 来源: GSI `{gsi.fingerprint}` "
+            f"(Android {gsi.release})"
+        )
+        gsi_note = (
+            "\n## GSI\n\n"
+            f"本包的 `system` 分区来自 GSI `{gsi.fingerprint}`，"
+            "不是 OTA 原厂 system。\n\n"
+            f"- Android: `{gsi.release}`"
+            f"（SDK `{gsi.sdk if gsi.sdk is not None else 'unknown'}`）\n"
+            "- 构建时已按需展开 sparse 镜像，并按 `super` 目标尺寸重算 "
+            "AVB hashtree，再用包内密钥重签整条校验链。\n"
+            "- 其余动态分区（`vendor`、`product`、`system_ext`、`odm`、"
+            "`vendor_dlkm`）仍来自 OTA。本机 `super` 空间足够，默认不删除 "
+            "`product` / `system_ext`：它们带有设备专用配置，删除后可能影响"
+            "相机、显示、基带等厂商功能。\n"
+            "- GSI 与厂商分区版本不匹配时可能无法开机；首次启动前建议清空 "
+            "`userdata`。\n"
+        )
+
     return f"""# {device} Fastboot 刷机包
 
 - 来源 OTA: `{package.name}`
 - 版本: `{version}`
-- 目标机型匹配: `{model_regex or 'unknown'}`
+- 目标机型匹配: `{model_regex or 'unknown'}`{gsi_line}
 - 默认 OEM 制式: {oem_text}
 - 默认 VGC 变体: `{vgc_name}`
 - `super` 分区大小: {device_size} bytes ({fmt_size(device_size)})
@@ -290,7 +316,7 @@ def render_package_readme(
 写入中断可能只能靠 EDL 恢复。没有 EDL 手段时不要使用。
 
 {alias_note}
-
+{gsi_note}
 {avb_note}{nv_note}{resign_note}
 
 ## OEM 与 VGC
@@ -343,6 +369,8 @@ def render_build_md(
     oem_variant_count: int = 0,
     avb_stripped: bool = False,
     avb_patch: dict | None = None,
+    gsi: GsiInfo | None = None,
+    gsi_kernel: dict | None = None,
 ) -> str:
     del log  # kept for call-site symmetry with the other builders
     lines = [
@@ -429,6 +457,31 @@ def render_build_md(
     ]
     for name in sorted(super_parts):
         lines.append(f"| `{name}` | {super_parts[name]} |")
+
+    if gsi is not None:
+        kernel = gsi_kernel or {}
+        lines += [
+            "",
+            "## GSI",
+            "",
+            f"Source: `{gsi.source.name}` / `{gsi.image.name}`.",
+            f"Fingerprint: `{gsi.fingerprint}`.",
+            f"Android: `{gsi.release}` (SDK `{gsi.sdk if gsi.sdk is not None else 'unknown'}`).",
+            f"Image: {'sparse' if gsi.sparse else 'raw'}, "
+            f"{gsi.filesystem or 'unknown'}, {fmt_size(gsi.data_size)} data.",
+            "",
+            "| item | value |",
+            "|------|-------|",
+            f"| required kernel | `{kernel.get('required') or 'unknown'}` |",
+            f"| OTA boot kernel | `{kernel.get('firmware') or 'unknown'}` |",
+            f"| kernel compatible | `{kernel.get('compatible')}` |",
+            "",
+            "The GSI replaces the OTA `system` image. `vendor`, `product`,",
+            "`system_ext`, `odm` and `vendor_dlkm` stay from the OTA; they are",
+            "not deleted by default because the device-specific configuration",
+            "still matters and this `super` has enough room.",
+            "",
+        ]
 
     lines += ["", "## AVB / verity / force-encryption", ""]
     if avb_stripped:

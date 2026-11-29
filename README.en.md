@@ -83,6 +83,7 @@ All five must hold before the package is a good fit for this tool.
 - **No MediaTek support.** The firmware map, `devcfg` handling and partition names are Qualcomm-specific.
 - **It does not determine the `super` size automatically.** The default is 14 GiB (iQOO 9 / 9 Pro); other devices need an explicit `--device-size` or `--probe-device`.
 - **Booting is not guaranteed across models or versions.** OEM / VGC identity, bootloader and anti-rollback state may differ between batches.
+- **A GSI is not guaranteed to boot.** `--gsi` only replaces `system`; `vendor`, `product`, `system_ext` and `odm` still come from the OTA. A cross-version GSI or an insufficient kernel baseline may stop at `bpfloader` or the boot animation.
 - **Anti-rollback is not bypassed.** A bootloader downgrade may be refused.
 - **Data is not wiped automatically.** The flash scripts ask before rebooting and keep data by default; wiping removes all apps and files.
 - **The build host is verified on Linux only.** macOS is untested; Windows is a flash-side target with no build workflow.
@@ -91,6 +92,7 @@ All five must hold before the package is a good fit for this tool.
 ## Features
 
 - Rebuilds every dynamic partition: `system`, `vendor`, `product`, `system_ext`, `odm`, `vendor_dlkm`
+- `--gsi` replaces the OTA `system` with a GSI image, expands sparse images, grows the logical partition when needed, recomputes and re-signs AVB, and compares the GSI kernel baseline with the OTA `boot.img`
 - Supports a complete `*.new.dat`, split `*.new.dat.1..N` and Brotli `*.new.dat.br` streams
 - Rebuilds block images outside `super`, such as `vm-bootsys` (when the OTA provides them)
 - Builds a sparse `super.img` with `lpmake` sized to the device `super` partition
@@ -375,6 +377,7 @@ When diagnosing, note that vivo retail builds hide the IMEI from plain `adb shel
 | `--oem NAME\|auto\|none` | OEM variant placed in `super`. Default `auto`: uses the `--probe-device` identity, otherwise a matching `FULL_SC` variant from the OTA |
 | `--vgc NAME\|auto\|none` | VGC variant placed in `super`. Default `auto`: uses the `--probe-device` identity, otherwise `V000` |
 | `--device-size SIZE` | Device `super` partition size. Default `15032385536` (14 GiB, iQOO 9 / 9 Pro); `--probe-device` uses the phone value |
+| `--gsi PATH` | Replace `system` with a GSI: `PATH` is a `system.img` or a directory containing it. Sparse images are expanded, the logical `system` partition grows when needed, and the hashtree / AVB chain is re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
 | `--devcfg-type auto\|0\|1` | `0` packages `devcfg.mbn`, `1` packages `devcfg_overlay1.mbn`; `auto` reads `ro.vivo.boot.devcfg_type` when probing, otherwise uses `0` |
 | `--serial SERIAL` | ADB device serial for `--probe-device`; default is the first ADB device |
 | `--keep-serial` | Keep the full device serial in the reports and log; default keeps only the last four characters |
@@ -427,9 +430,34 @@ Examples:
     --target-platform windows \
     --platform-tools-dir /path/to/platform-tools
 
+# Replace system with a GSI (directory or system.img)
+./ota2fastboot.py /path/to/<full-ota> \
+    --gsi /path/to/aosp_arm64-exp-...-59a822d9 \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
+
 # Keep every OEM repair variant in the package
 ./ota2fastboot.py /path/to/<full-ota> --all-oem
 ```
+
+## Using a GSI
+
+`--gsi` puts the GSI `system` image into `super`; the other dynamic partitions still come from the OTA:
+
+```bash
+./ota2fastboot.py /path/to/<full-ota> \
+    --gsi /path/to/gsi-directory-or-system.img \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+    --output out/<full-ota>-gsi-fastboot
+```
+
+- **Input**: a directory (reads `system.img` and `build.prop`) or a `system.img` file. The image may be sparse or raw; sparse images are expanded with `simg2img` and copied into the build directory, so the source GSI is never modified.
+- **Partition size**: the OTA `system` logical partition size is kept when the GSI fits; it is grown on a 4 KiB boundary only when needed, then the `super` total is checked again. A smaller GSI does not shrink the partition, keeping the `super` layout stable.
+- **AVB**: the GSI's hashtree / footer is signed by another key. The build runs `erase_footer`, recomputes the hashtree for the target partition size, and re-signs `system`, `vbmeta_system` and the top-level `vbmeta` with `--avb-key`. Therefore `--gsi` cannot be used with `--keep-avb`.
+- **Kernel baseline**: the GSI `build.prop` Android SDK is mapped to a baseline (Android 15/16 -> 5.10, Android 17+ -> 5.15) and compared with the OTA `boot.img` kernel. A lower device kernel only prints a warning; such a GSI usually reboots at `bpfloader`.
+- **No `product` / `system_ext` deletion**: the AOSP and crDroid GSI guides only suggest `delete-logical-partition product` when the `system` partition is too small. This device has a 14 GiB `super`, a 3.2 GiB `system` partition and a 1.8 GiB GSI, so there is enough room; `product`, `system_ext`, `odm` and `vendor_dlkm` keep device-specific configuration and are retained by default. The build only fails when `--device-size` is too small even after growing `system`.
+- **Data**: a GSI may not boot with incompatible vendor data or encryption state; wipe `userdata` before the first boot. The flash script asks before rebooting.
+
+References: AOSP [GSI flashing requirements](https://source.android.com/setup/build/gsi#flashing-gsis) and the [crDroid GSI Treble README](https://github.com/Doze-off/crdroid_gsi_treble/blob/16.2/README.mkdn).
 
 ## Probing an ADB device (optional)
 

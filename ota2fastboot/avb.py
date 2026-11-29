@@ -34,6 +34,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from .constants import AVB_FOOTER_MAGIC, AVB_FOOTER_SIZE
 from .errors import ToolError
 from .log import Log
 
@@ -1381,6 +1382,17 @@ def _partition_size(path: Path, sizes: dict[str, int] | None, name: str) -> int:
     return path.stat().st_size
 
 
+def _has_avb_footer(path: Path) -> bool:
+    """Return True when the image ends with an AVB footer."""
+
+    try:
+        with path.open("rb") as stream:
+            stream.seek(-AVB_FOOTER_SIZE, 2)
+            return stream.read(4) == AVB_FOOTER_MAGIC
+    except OSError:
+        return False
+
+
 def _resign_image(
     path: Path, key: Path, log: Log, check_signature: bool = True
 ) -> bool:
@@ -1420,7 +1432,8 @@ def _resign_hash_image(
     """Recompute the hash footer of a boot/dtbo style image."""
 
     log(f"  {path.name}: recomputing hash footer")
-    _avbtool(["erase_footer", "--image", str(path)], log)
+    if _has_avb_footer(path):
+        _avbtool(["erase_footer", "--image", str(path)], log)
     _avbtool(
         [
             "add_hash_footer",
@@ -1449,7 +1462,8 @@ def _resign_hashtree_image(
     """Recompute the dm-verity hashtree of a modified logical partition."""
 
     log(f"  {path.name}: recomputing hashtree")
-    _avbtool(["erase_footer", "--image", str(path)], log)
+    if _has_avb_footer(path):
+        _avbtool(["erase_footer", "--image", str(path)], log)
     _avbtool(
         [
             "add_hashtree_footer",

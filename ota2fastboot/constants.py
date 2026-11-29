@@ -17,3 +17,8 @@ SUPER_GROUP = "qti_dynamic_partitions"
 
 EXT4_MAGIC_OFFSET = 0x438
 EXT4_MAGIC = b"\x53\xef"
+
+# AVB footer: 64 bytes at the end of the image, starting with this magic.
+AVB_FOOTER_MAGIC = b"AVBf"
+AVB_FOOTER_SIZE = 64
+AVB_FOOTER_ORIGINAL_SIZE_OFFSET = 12

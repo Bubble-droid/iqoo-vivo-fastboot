@@ -22,6 +22,13 @@ from .device import (
 )
 from .errors import ToolError
 from .firmware import copy_firmware, firmware_size, write_flash_items
+from .gsi import (
+    GsiInfo,
+    check_kernel,
+    inspect_gsi,
+    prepare_gsi,
+    required_partition_size,
+)
 from .log import Log
 from .ota import TransferList, parse_op_list, read_props
 from .package import check_script_contract, copy_scripts, write_package_env
@@ -54,6 +61,7 @@ class SuperPlan:
     vm_size: int
     device_size: int
     device_size_source: str
+    gsi: GsiInfo | None = None
 
 
 def build(args: argparse.Namespace) -> int:
@@ -84,6 +92,8 @@ def build(args: argparse.Namespace) -> int:
     log.add_redaction(scripts_dir, "<scripts>")
     if getattr(args, "avb_key", None):
         log.add_redaction(str(args.avb_key), "<avb-key>")
+    if getattr(args, "gsi", None):
+        log.add_redaction(str(args.gsi), "<gsi>")
 
     try:
         return _run(args, package, out, display_out, scripts_dir, log)
@@ -172,6 +182,7 @@ def plan_super(
     device_size: int | None,
     device: DeviceInfo | None,
     log: Log,
+    gsi: GsiInfo | None = None,
 ) -> SuperPlan:
     op_list = package / "dynamic_partitions_op_list"
     if not op_list.is_file():
@@ -217,6 +228,24 @@ def plan_super(
     vm_transfer = TransferList(vm_tl) if vm_tl.is_file() else None
     vm_size = vm_transfer.max_block * BLOCK if vm_transfer else 0
 
+    if gsi is not None:
+        if "system" not in sizes:
+            raise ToolError("the OTA has no system partition for --gsi")
+        needed = required_partition_size(gsi)
+        current = sizes["system"]
+        if needed > current:
+            grown = (needed + BLOCK - 1) // BLOCK * BLOCK
+            log(
+                f"  system partition grown for GSI: {fmt_size(current)} -> "
+                f"{fmt_size(grown)}"
+            )
+            sizes["system"] = grown
+        else:
+            log(
+                f"  system partition: keeping OTA size {fmt_size(current)} "
+                f"(GSI needs {fmt_size(needed)})"
+            )
+
     if device_size is None:
         if device and device.super_size:
             device_size = device.super_size
@@ -244,9 +273,15 @@ def plan_super(
 
     total = sum(sizes.values())
     if device_size < total:
+        hint = ""
+        if gsi is not None:
+            hint = (
+                "; the GSI needs a larger system partition, so raise "
+                "--device-size or use an OTA whose super layout leaves room"
+            )
         raise ToolError(
             f"super size {fmt_size(device_size)} is smaller than the dynamic "
-            f"partitions ({fmt_size(total)})"
+            f"partitions ({fmt_size(total)}){hint}"
         )
 
     return SuperPlan(
@@ -261,6 +296,7 @@ def plan_super(
         vm_size=vm_size,
         device_size=device_size,
         device_size_source=device_size_source,
+        gsi=gsi,
     )
 
 
@@ -297,6 +333,15 @@ def extract_partitions(
         else:
             tl = package / f"{name}.transfer.list"
             target = raw_dir / f"{name}.img"
+        if name == "system" and plan.gsi is not None:
+            if not target.is_file():
+                raise ToolError("GSI system image was not prepared")
+            log(
+                f"  {name}: using GSI ({fmt_size(target.stat().st_size)} raw, "
+                f"target {fmt_size(plan.sizes[name])})"
+            )
+            raw_parts[name] = target
+            continue
         if not tl.is_file():
             raise ToolError(f"missing transfer list for {name}: {tl}")
         # The vendor image is modified by the default AVB removal, so a reused
@@ -366,6 +411,8 @@ def assemble_super(
 
     super_path = out_fw / "super.img"
     super_parts: dict = {}
+    if args.reuse_super and not allow_reuse and super_path.is_file():
+        log("  not reusing super.img: a partition image changed in this build")
     if args.reuse_super and allow_reuse and super_path.is_file():
         try:
             candidate = lp_metadata(super_path, log)
@@ -428,6 +475,7 @@ def verify_chain(
     args: argparse.Namespace,
     log: Log,
     oem_vbmeta: Path | None = None,
+    gsi: bool = False,
 ) -> dict[str, bool]:
     log("=== AVB chain verification ===")
     avb_files = {
@@ -461,6 +509,13 @@ def verify_chain(
 
     if args.skip_avb:
         log("  skipped (--skip-avb)")
+        return {}
+
+    if gsi:
+        log(
+            "  skipped: --gsi replaces system, so the OTA chain no longer "
+            "matches; the chain is rebuilt and re-signed below"
+        )
         return {}
 
     if not getattr(args, "keep_avb", False):
@@ -590,6 +645,14 @@ def _package_models(models: list[str], device: DeviceInfo | None) -> list[str]:
     return values
 
 
+def _ota_boot_image(package: Path) -> Path | None:
+    for relative in ("boot.img", "firmware-update/boot.img"):
+        path = package / relative
+        if path.is_file():
+            return path
+    return None
+
+
 def _warn_build_age(
     device: DeviceInfo,
     props: dict[str, str],
@@ -686,6 +749,23 @@ def _run(
         _warn_build_age(device, props, log)
     devcfg_type = _devcfg_type(args, device, log)
 
+    gsi: GsiInfo | None = None
+    gsi_kernel: dict | None = None
+    if args.gsi is not None:
+        if args.no_super:
+            raise ToolError("--gsi needs super.img; drop --no-super")
+        if args.keep_avb:
+            raise ToolError(
+                "--gsi requires AVB re-signing; drop --keep-avb and pass "
+                "--avb-key"
+            )
+        if not args.avb_key:
+            raise ToolError(
+                "--gsi requires --avb-key to re-sign the GSI's AVB footer"
+            )
+        gsi = inspect_gsi(args.gsi, log)
+        gsi_kernel = check_kernel(gsi, _ota_boot_image(package), log)
+
     plan = plan_super(
         package,
         props,
@@ -694,6 +774,7 @@ def _run(
         args.device_size,
         device,
         log,
+        gsi=gsi,
     )
     models = model_candidates(props)
     package_models = _package_models(models, device)
@@ -738,6 +819,13 @@ def _run(
     raw_dir = out / ".raw"
     raw_dir.mkdir(exist_ok=True)
 
+    if gsi is not None:
+        prepare_gsi(gsi, raw_dir / "system.img", log)
+        if gsi_kernel is None or gsi_kernel.get("required") is None:
+            # A sparse image without a sidecar build.prop can only be read
+            # after simg2img has expanded it.
+            gsi_kernel = check_kernel(gsi, _ota_boot_image(package), log)
+
     log("=== copying physical images ===")
     firmware_copied = copy_firmware(package, out_fw, log, devcfg_type)
 
@@ -766,7 +854,13 @@ def _run(
     # Verify the untouched OTA images: the AVB descriptors no longer match
     # once the fstab patches below rewrite boot, vendor_boot and vendor.
     avb_results = verify_chain(
-        out, out_fw, raw_parts, args, log, oem_vbmeta=oem_vbmeta
+        out,
+        out_fw,
+        raw_parts,
+        args,
+        log,
+        oem_vbmeta=oem_vbmeta,
+        gsi=gsi is not None,
     )
 
     avb_stripped = not getattr(args, "keep_avb", False)
@@ -807,6 +901,10 @@ def _run(
             for name, report in avb_patch.items()
             if report and name in raw_parts
         }
+        if gsi is not None:
+            # The GSI's own footer is signed by another key, so system always
+            # needs a fresh hashtree even though its content was not patched.
+            modified.add("system")
         avb_patch["vbmeta"] = resign_chain(
             out_fw,
             raw_parts,
@@ -824,7 +922,7 @@ def _run(
         plan,
         args,
         log,
-        allow_reuse=not bool(avb_patch.get("vendor")),
+        allow_reuse=not bool(avb_patch.get("vendor")) and gsi is None,
     )
 
     write_flash_items(out, firmware_copied, log)
@@ -863,6 +961,7 @@ def _run(
                 target_platform=target_platform,
                 platform_tools_bundled=bool(platform_tools),
                 avb_stripped=avb_stripped,
+                gsi=gsi,
             ),
             encoding="utf-8",
         )
@@ -899,6 +998,8 @@ def _run(
             oem_variant_count=len(packaged_oem),
             avb_stripped=avb_stripped,
             avb_patch=avb_patch,
+            gsi=gsi,
+            gsi_kernel=gsi_kernel,
         ),
         encoding="utf-8",
     )
@@ -923,6 +1024,8 @@ def _run(
         "super_device_size": plan.device_size,
         "super_device_size_source": plan.device_size_source,
         "super_partitions": plan.sizes,
+        "gsi": gsi.to_dict() if gsi else None,
+        "gsi_kernel": gsi_kernel,
         "devcfg_type": devcfg_type,
         "firmware": firmware_copied,
         "oem_variant": plan.oem_name,
