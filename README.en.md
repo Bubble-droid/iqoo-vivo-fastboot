@@ -671,6 +671,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/*.cmd` | Launchers that bypass the execution policy |
 | `tools/` | Standalone helper tools, decoupled from the converter |
 | `tools/ota-sync/` | Rescue a full OTA while the updater is downloading it; ships its own README and tests |
+| `docs/plans/` | Development plans and experiment records (sanitized; some historical artifact paths may be gone) |
 | `out/` | Generated fastboot packages (git ignored) |
 
 Tools under `tools/` are not part of the conversion pipeline; follow each tool's README. `ota-sync`, for example, captures a complete OTA while the phone's updater is still downloading it, and the resulting zip can then be fed to this converter.
