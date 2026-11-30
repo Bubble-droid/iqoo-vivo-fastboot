@@ -513,6 +513,7 @@ overrides/
 - 拒绝绝对路径、`..`、空路径、未知分区、分区根目录的整体删除/替换，以及源文件名中的空白和控制字符。
 - 覆盖已有文件时，普通合并会替换文件内容；覆盖已有目录时递归合并。
 - 同一 inode 的多个覆盖文件保留硬链接关系；符号链接按链接写入。
+- 当 `system` 为 system-as-root GSI 且根目录的 `/product`、`/system_ext` 指向 `/system/product`、`/system/system_ext` 时，逻辑 `product` / `system_ext` 分区不会挂载到这两个路径；此时应覆盖 `system/product`、`system/system_ext`，否则 `product` / `system_ext` 分区的覆盖不会生效。
 - 不支持设备节点、FIFO、socket；遇到会报错。
 - `--resume` 时会禁用 `--reuse-raw`，避免覆盖被重复应用；`--reuse-super` 也会因分区内容变化而失效。
 

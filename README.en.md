@@ -513,6 +513,7 @@ Rules:
 - Absolute paths, `..`, empty paths, unknown partitions, replacing or removing a partition root, and source names containing whitespace or control characters are rejected.
 - A normal merge replaces existing files; existing directories are merged recursively.
 - Hardlinks between override files are preserved; symlinks are written as symlinks.
+- When `system` is a system-as-root GSI whose root redirects `/product` and `/system_ext` to `/system/product` and `/system/system_ext`, the logical `product` and `system_ext` partitions are not mounted at those paths; override `system/product` and `system/system_ext` instead.
 - Device nodes, FIFOs and sockets are rejected.
 - `--resume` disables `--reuse-raw` so overrides are not applied twice; `--reuse-super` is also bypassed because partition content changed.
 
