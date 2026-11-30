@@ -93,6 +93,7 @@ unzip -q <full-ota>.zip -d <full-ota>
 
 - 重建全部动态分区：`system`、`vendor`、`product`、`system_ext`、`odm`、`vendor_dlkm`
 - `--gsi`：用 GSI 的 `system.img` 替换 OTA 的 `system`，自动展开 sparse、按需放大逻辑分区、重算并重签 AVB；构建时比较 GSI 与 OTA `boot.img` 的内核基线
+- `--overrides DIR`：构建期把文件覆盖进动态分区镜像，支持 ext4 与 EROFS，覆盖后重算 hashtree 并重签 AVB
 - 支持完整 `*.new.dat`、分段 `*.new.dat.1..N` 与 Brotli `*.new.dat.br`
 - 重建 `vm-bootsys` 等 `super` 之外的块镜像（OTA 提供时）
 - 用 `lpmake` 生成与设备 `super` 分区同尺寸的稀疏 `super.img`
@@ -378,6 +379,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 | `--vgc NAME\|auto\|none` | 放进 `super` 的 VGC 变体。默认 `auto`：使用 `--probe-device` 报告的 VGC 身份，否则优先 `V000` |
 | `--device-size SIZE` | 设备 `super` 分区大小。默认 `15032385536`（14 GiB，iQOO 9 / 9 Pro）；`--probe-device` 时改用手机报告值 |
 | `--gsi PATH` | 用 GSI 替换 `system`：`PATH` 可以是 `system.img`，也可以是包含 `system.img` 的目录。自动展开 sparse、按需放大 `system` 逻辑分区、重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
+| `--overrides DIR` | 构建期文件覆盖目录：`DIR` 下按 `system/`、`system_ext/`、`product/`、`vendor/`、`vendor_dlkm/`、`odm/` 组织文件；支持 `.replace` / `.remove` 标记和 `remove.txt` / `replace.txt` 清单。修改后的分区会重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb`、`--no-super` 同用 |
 | `--devcfg-type auto\|0\|1` | 选择 `devcfg` 镜像：`0` 用 `devcfg.mbn`，`1` 用 `devcfg_overlay1.mbn`；`auto` 在探测时读取 `ro.vivo.boot.devcfg_type`，否则按 `0` |
 | `--serial SERIAL` | 配合 `--probe-device` 指定 ADB 设备；默认使用第一个 ADB 设备 |
 | `--keep-serial` | 在报告与日志中保留完整设备序列号；默认只保留后四位 |
@@ -435,6 +437,11 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
     --gsi /path/to/aosp_arm64-exp-...-59a822d9 \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
 
+# 构建期覆盖文件，再重签 AVB 和重建 super
+./ota2fastboot.py /path/to/<full-ota> \
+    --overrides ./overrides \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
+
 # 包内保留全部 OEM 修复变体
 ./ota2fastboot.py /path/to/<full-ota> --all-oem
 ```
@@ -458,6 +465,83 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 - **数据**：GSI 与厂商数据/加密状态不兼容时可能无法开机；首次启动前建议清空 `userdata`，刷机脚本会在重启前询问。
 
 参考：AOSP [GSI 刷写要求](https://source.android.com/setup/build/gsi#flashing-gsis) 与 [crDroid GSI Treble README](https://github.com/Doze-off/crdroid_gsi_treble/blob/16.2/README.mkdn)。
+
+## 构建期文件覆盖（--overrides）
+
+`--overrides DIR` 在动态分区镜像生成后、AVB 重签和 `super` 打包前，把 `DIR` 中的文件写入分区镜像。效果类似 Magisk 模块的文件替换，但直接写进镜像并随 AVB 一起签名。
+
+可覆盖的分区：
+
+| 分区 | 本机 A15 文件系统 | 说明 |
+| --- | --- | --- |
+| `system` | OTA 为 EROFS；`--gsi` 后为 ext4 | 两种文件系统都支持 |
+| `system_ext` | EROFS | |
+| `product` | EROFS | |
+| `vendor` | EROFS | 同时会经过现有的 fstab 补丁 |
+| `vendor_dlkm` | EROFS | |
+| `odm` | EROFS | |
+
+不可覆盖：`boot`、`dtbo`、`vendor_boot`、`oem`、`vgc`、bootloader 与其它物理固件分区。这些分区的内容修改仍由现有 fstab / OEM / VGC 逻辑处理，或需要原厂签名。
+
+### 目录结构
+
+```text
+overrides/
+├── remove.txt                 # 可选：要删除的目录，每行 partition/path
+├── replace.txt                # 可选：要整体替换的目录，每行 partition/path
+├── system/
+│   ├── etc/fonts.xml
+│   ├── bin/my-tool
+│   └── fonts/
+│       ├── .replace           # 用本目录整体替换 /fonts
+│       └── Custom.ttf
+├── product/
+│   └── etc/permissions/foo.xml
+├── vendor/
+│   └── etc/.remove            # 删除 /vendor/etc
+├── system_ext/
+├── vendor_dlkm/
+└── odm/
+```
+
+约定：
+
+- `overrides/<partition>/<path>` 对应分区内 `/<path>`；目标目录不存在时自动创建。
+- `.replace` 放在目录内，表示删除目标目录后，用该目录的内容整体替换；目录内不能同时放 `.remove`。
+- `.remove` 放在目录内，表示删除对应的目标目录；该目录内不能有其他文件。
+- `remove.txt` / `replace.txt` 使用 `partition/path`，例如 `system/etc/preload`；空行和 `#` 注释忽略。
+- 拒绝绝对路径、`..`、空路径、未知分区、分区根目录的整体删除/替换，以及源文件名中的空白和控制字符。
+- 覆盖已有文件时，普通合并会替换文件内容；覆盖已有目录时递归合并。
+- 同一 inode 的多个覆盖文件保留硬链接关系；符号链接按链接写入。
+- 不支持设备节点、FIFO、socket；遇到会报错。
+- `--resume` 时会禁用 `--reuse-raw`，避免覆盖被重复应用；`--reuse-super` 也会因分区内容变化而失效。
+
+### 权限与 SELinux
+
+- uid/gid 统一为 `0`。
+- 目录 mode 统一为 `0755`；普通文件按源文件是否可执行设为 `0755` / `0644`；符号链接为 `0777`。
+- 覆盖已有路径优先保留目标原 SELinux 标签；EROFS 还会保留原 `security.capability` 等 xattr。ext4 覆盖已有文件只保留原 SELinux 标签，capability / ACL 不保留。
+- 新路径从镜像内的 `*_file_contexts` 解析标签；解析不到时继承最近父目录的标签，再回退到分区默认标签（`system_file` / `vendor_file`）。
+- 新建可执行文件可能缺少专用 `*_exec` 标签；需要时请在 `file_contexts` 能匹配的路径下放置，或先确认目标策略。
+
+### AVB 与构建
+
+- 覆盖后的分区会并入 `modified`，由 `resign_chain()` 重算 hashtree、重建 `vbmeta_system` 并重签顶层 `vbmeta`。
+- 覆盖前会跳过原 OTA AVB 链验证，因为链已不再匹配；随后按 `--avb-key` 重建。
+- `--overrides` 需要 `--avb-key`，不能与 `--keep-avb` 或 `--no-super` 同用。
+- EROFS 分区采用“解包整树 + 带 xattr 的 PAX tar + `mkfs.erofs` 重建”，需要额外磁盘和时间；重建后数据必须仍能放进原分区，否则构建会报错。
+- `meta/BUILD.md` 与 `meta/build.json` 会记录每个分区的文件、目录、符号链接、删除与替换数量。
+
+示例：
+
+```bash
+python3 -m ota2fastboot /path/to/<full-ota> \
+    --overrides ./overrides \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+    --output out/<full-ota>-override-fastboot
+```
+
+先加 `--dry-run` 检查覆盖计划和分区列表；写入、刷机前请自行确认目标路径和 SELinux 策略。
 
 ## 设备探测（可选）
 
