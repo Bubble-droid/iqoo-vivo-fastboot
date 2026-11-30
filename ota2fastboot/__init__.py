@@ -53,7 +53,9 @@ What the converter does:
    replaced by one signed with ``--avb-key``.  With ``--overrides`` build-time
    files are merged into the supported dynamic partitions (``system``,
    ``system_ext``, ``product``, ``vendor``, ``vendor_dlkm``, ``odm``) on ext4
-   or EROFS before the AVB chain is rebuilt;
+   or EROFS before the AVB chain is rebuilt; system-as-root override paths
+   are mapped to the image layout and logical partitions grow within the
+   free space of ``super`` when the payload needs it;
 4. rebuilds ``vm-bootsys`` (block image that lives outside ``super``) when the
    OTA provides it;
 5. extracts the OEM variant placed in ``super`` so the package repair script can

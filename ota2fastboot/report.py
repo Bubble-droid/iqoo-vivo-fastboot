@@ -505,6 +505,65 @@ def render_build_md(
                     f"{item.get('symlinks', 0)} | {item.get('removed', 0)} | "
                     f"{item.get('replaced', 0)} |"
                 )
+            layout = overrides.get("layout") or {}
+            if layout.get("system_as_root"):
+                lines += [
+                    "",
+                    "The `system` image is system-as-root: paths under",
+                    "`overrides/system/` were placed under the image's `system/`",
+                    "directory. Paths already starting with `system/` were kept",
+                    "as image paths for backward compatibility.",
+                ]
+            redirects = layout.get("redirects") or {}
+            if redirects:
+                mapping = ", ".join(
+                    f"`{source}` -> `system/{source}`"
+                    for source in sorted(redirects)
+                )
+                lines += [
+                    "",
+                    f"Partition redirects: {mapping}. The system image uses",
+                    "root symlinks for these partitions, so their separate",
+                    "logical partitions are not mounted at runtime; overrides",
+                    "for them are written into the `system` image instead.",
+                ]
+            grown = overrides.get("grown") or []
+            if grown:
+                lines += [
+                    "",
+                    "| partition | previous partition | new partition | filesystem data |",
+                    "|-----------|--------------------|---------------|-----------------|",
+                ]
+                for item in grown:
+                    lines.append(
+                        f"| `{item.get('partition', 'unknown')}` | "
+                        f"{fmt_size(item.get('from', 0))} | "
+                        f"{fmt_size(item.get('to', 0))} | "
+                        f"{fmt_size(item.get('fs', 0))} |"
+                    )
+                lines += [
+                    "",
+                    "The filesystem column is the data area after reserving",
+                    "space for the AVB hashtree and footer. A rewritten EROFS",
+                    "image always reports its new filesystem size; ext4 may",
+                    "only use space the partition already declares.",
+                ]
+            if overrides.get("grow") is False:
+                lines += [
+                    "",
+                    "Automatic partition growth was disabled by",
+                    "`--no-grow-overrides`; overrides that do not fit the",
+                    "existing partition make the build fail.",
+                ]
+            else:
+                lines += [
+                    "",
+                    "When the payload does not fit, the logical partition is",
+                    "grown automatically within the free space of `super`,",
+                    "and the new size is used for `lpmake` and AVB. Pass",
+                    "`--no-grow-overrides` to fail instead of growing a",
+                    "partition.",
+                ]
             lines += [
                 "",
                 "New paths inherit the nearest existing SELinux label; overridden",

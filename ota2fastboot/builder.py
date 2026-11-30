@@ -886,8 +886,21 @@ def _run(
             plan.sizes,
             raw_dir,
             log,
+            grow=not getattr(args, "no_grow_overrides", False),
+            device_size=plan.device_size,
         )
         overridden = set(overrides_report.get("partitions", {}))
+        updated_sizes = overrides_report.get("sizes")
+        if updated_sizes:
+            plan.sizes.update(updated_sizes)
+        if overrides_report.get("grown"):
+            log(
+                "super partitions after overrides: "
+                + ", ".join(
+                    f"{name}={fmt_size(size)}"
+                    for name, size in sorted(plan.sizes.items())
+                )
+            )
 
     log("=== filesystem check ===")
     fsck_targets = {

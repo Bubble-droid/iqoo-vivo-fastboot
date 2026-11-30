@@ -29,10 +29,13 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from common.util import avb_hashtree_size, command_missing, fmt_size
+
 from .avb import ErofsImage
-from .constants import EXT4_MAGIC, EXT4_MAGIC_OFFSET
+from .constants import BLOCK, EXT4_MAGIC, EXT4_MAGIC_OFFSET
 from .errors import ToolError
 from .log import Log
+from .super_image import super_metadata_reserve
 
 OVERRIDE_PARTITIONS = (
     "system",
@@ -414,9 +417,16 @@ _TYPE_ALIASES = {
 
 
 class ContextResolver:
-    def __init__(self, texts: list[str], partition: str) -> None:
+    def __init__(
+        self,
+        texts: list[str],
+        partition: str,
+        *,
+        system_as_root: bool = False,
+    ) -> None:
         self.rules: list[_ContextRule] = []
         self.partition = partition
+        self.system_as_root = system_as_root
         for text in texts:
             self._add_text(text)
 
@@ -864,6 +874,19 @@ def _nearest_label(
     return None
 
 
+def _context_path(partition: str, rel: str, system_as_root: bool) -> str:
+    # In a system-as-root image the root already is the runtime /, so an image
+    # path such as ``system/fonts`` is ``/system/fonts``.  In a classic system
+    # image the root is mounted at /system and needs the usual prefix.
+    if (
+        system_as_root
+        and partition == "system"
+        and (rel == "system" or rel.startswith("system/"))
+    ):
+        return f"/{rel}"
+    return f"{PARTITION_MOUNTS[partition]}/{rel}"
+
+
 def _new_label(
     partition: str,
     rel: str,
@@ -873,7 +896,9 @@ def _new_label(
     resolver: ContextResolver | None,
 ) -> str:
     if resolver is not None:
-        value = resolver.lookup(f"{PARTITION_MOUNTS[partition]}/{rel}", kind)
+        value = resolver.lookup(
+            _context_path(partition, rel, resolver.system_as_root), kind
+        )
         if value:
             return value
     value = _nearest_label(rel, metadata, overridden)
@@ -1213,6 +1238,9 @@ def _apply_erofs(
     work: Path,
     resolver: ContextResolver | None,
     log: Log,
+    *,
+    grow: bool = True,
+    device_size: int | None = None,
 ) -> dict:
     log(f"  {partition}: reading EROFS metadata")
     metadata = _collect_erofs_metadata(path, log)
@@ -1270,15 +1298,43 @@ def _apply_erofs(
     _run(["fsck.erofs", "-p", str(new_path)], what=f"fsck.erofs -p {partition}")
     _verify_erofs_output(new_path, overridden, tree, resolver, partition, log)
     new_size = new_path.stat().st_size
-    if sizes and partition in sizes and new_size > sizes[partition]:
-        raise ToolError(
-            f"rebuilt {partition} is {new_size} bytes, larger than the "
-            f"{sizes[partition]}-byte partition"
-        )
+    grown = None
+    if sizes and partition in sizes:
+        required = _min_avb_partition_size(new_size)
+        if required > sizes[partition]:
+            if not grow:
+                raise ToolError(
+                    f"rebuilt {partition} needs {required} bytes, larger than "
+                    f"the {sizes[partition]}-byte partition; rerun without "
+                    "--no-grow-overrides or reduce the override payload"
+                )
+            limit = (
+                _partition_limit(partition, sizes, device_size)
+                if device_size
+                else 0
+            )
+            if not device_size or required > limit:
+                raise ToolError(
+                    f"rebuilt {partition} needs {required} bytes, but super "
+                    f"only allows {limit}; enlarge --device-size or reduce the "
+                    "override payload"
+                )
+            old_size = sizes[partition]
+            sizes[partition] = required
+            grown = {
+                "partition": partition,
+                "from": old_size,
+                "to": required,
+                "fs": new_size,
+            }
+            log(
+                f"  {partition}: partition grown {fmt_size(old_size)} -> "
+                f"{fmt_size(required)} for the rebuilt EROFS image"
+            )
     new_path.replace(path)
     shutil.rmtree(tree, ignore_errors=True)
     tar_path.unlink(missing_ok=True)
-    return {
+    report = {
         "files": sum(1 for item in overridden.values() if item["kind"] == "file"),
         "dirs": sum(1 for item in overridden.values() if item["kind"] == "dir"),
         "symlinks": sum(
@@ -1289,6 +1345,9 @@ def _apply_erofs(
         "rebuilt_size": new_size,
         "fs": "erofs",
     }
+    if grown:
+        report["grown"] = grown
+    return report
 
 
 def _has_footer(path: Path) -> bool:
@@ -1602,7 +1661,9 @@ def _ext4_label(
     resolver: ContextResolver | None,
 ) -> str:
     if resolver is not None:
-        value = resolver.lookup(f"{PARTITION_MOUNTS[partition]}/{rel}", kind)
+        value = resolver.lookup(
+            _context_path(partition, rel, resolver.system_as_root), kind
+        )
         if value:
             return value
     current = resolved_rel.rpartition("/")[0]
@@ -1907,6 +1968,565 @@ def _verify_ext4_output(
 
 
 # ---------------------------------------------------------------------------
+# System-as-root path mapping
+
+
+@dataclass
+class OverrideLayout:
+    """How the logical partitions are exposed by this system image."""
+
+    system_as_root: bool = False
+    redirects: dict[str, str] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+
+
+def _root_entries(
+    path: Path,
+    work: Path,
+    log: Log,
+) -> dict[str, tuple[str, str | None]]:
+    """Return ``name -> (kind, symlink_target)`` for the image root."""
+
+    filesystem = _image_fs(path)
+    if filesystem == "ext4":
+        target = _Ext4Target(path, log, work)
+        entries: dict[str, tuple[str, str | None]] = {}
+        for name, entry in target.list_dir("").items():
+            link = target.readlink(name) if entry.kind == "symlink" else None
+            entries[name] = (entry.kind, link)
+        return entries
+    if filesystem == "erofs":
+        entries = {}
+        with ErofsImage(path) as image:
+            for name, (nid, _file_type) in image.list_directory(
+                image.root_nid
+            ).items():
+                if name in (".", ".."):
+                    continue
+                inode = image.inode(nid)
+                kind = _inode_kind(inode["mode"])
+                link = (
+                    image.read_data(inode).decode("utf-8", "replace")
+                    if kind == "symlink"
+                    else None
+                )
+                entries[name] = (kind, link)
+        return entries
+    raise ToolError(
+        f"unsupported filesystem for layout detection: {filesystem or 'unknown'}"
+    )
+
+
+def _image_has(path: Path, rel: str, work: Path, log: Log) -> bool:
+    filesystem = _image_fs(path)
+    if filesystem == "ext4":
+        target = _Ext4Target(path, log, work)
+        return target.lookup(rel) is not None
+    if filesystem == "erofs":
+        with ErofsImage(path) as image:
+            try:
+                image.find(f"/{rel}")
+            except KeyError:
+                return False
+            return True
+    return False
+
+
+def _image_entry_kind(
+    path: Path,
+    rel: str,
+    work: Path,
+    log: Log,
+) -> str | None:
+    """Return the kind of *rel* without following its final symlink."""
+
+    parent, _, name = rel.rpartition("/")
+    if not name:
+        return None
+    filesystem = _image_fs(path)
+    if filesystem == "ext4":
+        target = _Ext4Target(path, log, work)
+        entry = target.list_dir(parent).get(name)
+        return entry.kind if entry else None
+    if filesystem == "erofs":
+        with ErofsImage(path) as image:
+            try:
+                nid = image.find(f"/{parent}") if parent else image.root_nid
+            except KeyError:
+                return None
+            entry = image.list_directory(nid).get(name)
+            if entry is None:
+                return None
+            return _inode_kind(image.inode(entry[0])["mode"])
+    return None
+
+
+def _link_destination(target: str) -> str:
+    import posixpath
+
+    if target.startswith("/"):
+        return posixpath.normpath(target)
+    return posixpath.normpath(posixpath.join("/", target))
+
+
+def detect_layout(
+    raw_parts: dict[str, Path],
+    work: Path,
+    log: Log,
+) -> OverrideLayout:
+    """Detect system-as-root and partitions that are redirected into it."""
+
+    system = raw_parts.get("system")
+    layout = OverrideLayout()
+    if system is None or not system.is_file():
+        return layout
+
+    filesystem = _image_fs(system)
+    if filesystem not in ("ext4", "erofs"):
+        return layout
+
+    root = _root_entries(system, work, log)
+    system_entry = root.get("system")
+    layout.system_as_root = bool(
+        system_entry
+        and system_entry[0] == "dir"
+        and _image_has(system, "system/build.prop", work, log)
+    )
+    if not layout.system_as_root:
+        return layout
+    layout.notes.append(
+        "system-as-root image: /system overrides are placed under system/"
+    )
+
+    for partition in OVERRIDE_PARTITIONS:
+        if partition == "system":
+            continue
+        entry = root.get(partition)
+        if entry is None or entry[0] != "symlink" or not entry[1]:
+            continue
+        destination = _link_destination(entry[1])
+        expected = f"/system/{partition}"
+        if destination != expected:
+            continue
+        # The target must be a real directory in the system image.  A symlink
+        # there (stock images use one that points back to the separate
+        # partition) means the partition still mounts normally.
+        if (
+            _image_entry_kind(system, f"system/{partition}", work, log)
+            != "dir"
+        ):
+            continue
+        layout.redirects[partition] = f"system/{partition}"
+        layout.notes.append(
+            f"{partition} overrides are redirected into system/{partition}: "
+            f"/{partition} is a symlink and the partition is not mounted"
+        )
+    return layout
+
+
+def _remap_rel(partition: str, rel: str, layout: OverrideLayout) -> str:
+    if partition in layout.redirects:
+        prefix = layout.redirects[partition]
+        return f"{prefix}/{rel}" if rel else prefix
+    if partition == "system" and layout.system_as_root and rel:
+        if rel == "system" or rel.startswith("system/"):
+            return rel
+        return f"system/{rel}"
+    return rel
+
+
+def _clone_file(node: FileNode, rel: str, mapper) -> FileNode:
+    return FileNode(
+        rel=rel,
+        source=node.source,
+        kind=node.kind,
+        mode=node.mode,
+        link_to=mapper(node.link_to) if node.link_to is not None else None,
+    )
+
+
+def _clone_dir(node: DirNode, rel: str, mapper) -> DirNode:
+    clone = DirNode(rel=rel, source=node.source, marker=node.marker)
+    for name, child in node.children.items():
+        child_rel = f"{rel}/{name}" if rel else name
+        if isinstance(child, DirNode):
+            clone.children[name] = _clone_dir(child, child_rel, mapper)
+        else:
+            clone.children[name] = _clone_file(child, child_rel, mapper)
+    return clone
+
+
+def _ensure_dir(root: DirNode, rel: str) -> DirNode:
+    node = root
+    if not rel:
+        return node
+    for part in rel.split("/"):
+        child = node.children.get(part)
+        if child is None:
+            child = DirNode(
+                rel=f"{node.rel}/{part}" if node.rel else part,
+                source=None,
+            )
+            node.children[part] = child
+        elif not isinstance(child, DirNode):
+            raise ToolError(
+                f"override path conflict: /{child.rel} is a file, but "
+                f"/{node.rel or ''} needs a directory"
+            )
+        node = child
+    return node
+
+
+def _merge_dir(dest: DirNode, src: DirNode) -> None:
+    for name, child in src.children.items():
+        existing = dest.children.get(name)
+        if existing is None:
+            dest.children[name] = child
+            continue
+        if not isinstance(existing, DirNode) or not isinstance(child, DirNode):
+            raise ToolError(
+                f"override path conflict at /{child.rel}: two sources target "
+                "the same path"
+            )
+        if (
+            existing.marker
+            and child.marker
+            and existing.marker != child.marker
+        ):
+            raise ToolError(
+                f"override path conflict at /{child.rel}: "
+                f"`.{existing.marker}` and `.{child.marker}`"
+            )
+        existing.marker = existing.marker or child.marker
+        if existing.source is None:
+            existing.source = child.source
+        _merge_dir(existing, child)
+    if src.marker:
+        if dest.marker and dest.marker != src.marker:
+            raise ToolError(
+                f"override path conflict at /{src.rel}: "
+                f"`.{dest.marker}` and `.{src.marker}`"
+            )
+        dest.marker = src.marker
+    if dest.source is None:
+        dest.source = src.source
+
+
+def _insert_child(root: DirNode, target_rel: str, child, mapper) -> None:
+    parent_rel, _, name = target_rel.rpartition("/")
+    parent = _ensure_dir(root, parent_rel)
+    if isinstance(child, DirNode):
+        clone = _clone_dir(child, target_rel, mapper)
+    else:
+        clone = _clone_file(child, target_rel, mapper)
+    existing = parent.children.get(name)
+    if existing is None:
+        parent.children[name] = clone
+        return
+    if isinstance(existing, DirNode) and isinstance(clone, DirNode):
+        _merge_dir(existing, clone)
+        return
+    raise ToolError(
+        f"override path conflict at /{target_rel}: two sources target "
+        "the same path"
+    )
+
+
+def remap_plan(plan: OverridePlan, layout: OverrideLayout) -> OverridePlan:
+    """Rewrite the plan from intuitive source paths to image paths."""
+
+    if not layout.system_as_root and not layout.redirects:
+        return plan
+
+    result = OverridePlan(
+        root=plan.root,
+        partitions={},
+        removals={name: [] for name in OVERRIDE_PARTITIONS},
+        replacements={name: set() for name in OVERRIDE_PARTITIONS},
+    )
+
+    def target_root(partition: str) -> DirNode:
+        node = result.partitions.get(partition)
+        if node is None:
+            node = DirNode(rel="", source=None)
+            result.partitions[partition] = node
+        return node
+
+    for source_partition in OVERRIDE_PARTITIONS:
+        node = plan.partitions.get(source_partition)
+        removals = plan.removals.get(source_partition, ())
+        replacements = plan.replacements.get(source_partition, ())
+        if node is None and not removals and not replacements:
+            continue
+
+        target_partition = (
+            "system" if source_partition in layout.redirects else source_partition
+        )
+        root = target_root(target_partition)
+
+        def mapper(value: str, source: str = source_partition) -> str:
+            return _remap_rel(source, value, layout)
+
+        if node is not None:
+            for child in node.children.values():
+                target_rel = mapper(child.rel)
+                _insert_child(root, target_rel, child, mapper)
+        for rel in removals:
+            result.removals[target_partition].append(mapper(rel))
+        for rel in replacements:
+            result.replacements[target_partition].add(mapper(rel))
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Logical partition growth
+
+
+_CAPACITY_MARGIN = 16 * 1024 * 1024
+
+
+def _align_up(value: int, unit: int = BLOCK) -> int:
+    return ((value + unit - 1) // unit) * unit
+
+
+# avbtool reserves 64 KiB for the vbmeta struct and one block for the footer.
+# It also sizes the hashtree for the whole partition, not only for the data.
+_AVB_METADATA_RESERVE = 64 * 1024 + BLOCK
+
+
+def _avb_overhead(data_size: int) -> int:
+    return avb_hashtree_size(data_size, BLOCK) + _AVB_METADATA_RESERVE
+
+
+def _max_avb_data_size(partition_size: int) -> int:
+    """Largest filesystem image that avbtool accepts for *partition_size*."""
+
+    tree = avb_hashtree_size(partition_size, BLOCK)
+    available = partition_size - tree - _AVB_METADATA_RESERVE
+    return max((available // BLOCK) * BLOCK, 0)
+
+
+def _min_avb_partition_size(data_size: int) -> int:
+    """Smallest partition that holds *data_size* plus its AVB metadata."""
+
+    data_size = _align_up(data_size)
+    size = _align_up(data_size + _avb_overhead(data_size))
+    while _max_avb_data_size(size) < data_size:
+        size = _align_up(size + BLOCK)
+    return size
+
+
+def _partition_limit(
+    name: str,
+    sizes: dict[str, int],
+    device_size: int,
+) -> int:
+    reserved = super_metadata_reserve()
+    other = sum(size for part, size in sizes.items() if part != name)
+    return max(device_size - reserved - other, 0)
+
+
+def _required_ext4_blocks(node: DirNode | None, block_size: int) -> int:
+    if node is None:
+        return 0
+    blocks = 0
+    stack = list(node.children.values())
+    while stack:
+        current = stack.pop()
+        if isinstance(current, DirNode):
+            blocks += 1
+            stack.extend(current.children.values())
+            continue
+        if current.kind == "file" and current.link_to is None:
+            blocks += (current.source.stat().st_size + block_size - 1) // block_size
+        elif current.kind == "file":
+            blocks += 1
+    return blocks
+
+
+def _ext4_free_blocks(path: Path) -> tuple[int, int]:
+    result = subprocess.run(
+        ["dumpe2fs", "-h", str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).decode("utf-8", "replace")
+        raise ToolError(f"dumpe2fs {path.name} failed: {detail[-1500:]}")
+    values: dict[str, int] = {}
+    for line in result.stdout.decode("utf-8", "replace").splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key = key.strip()
+        try:
+            values[key] = int(value.strip())
+        except ValueError:
+            continue
+    try:
+        return values["Free blocks"], values["Block size"]
+    except KeyError as error:
+        raise ToolError(
+            f"cannot read ext4 free space from {path.name}: missing {error}"
+        )
+
+
+def _ext4_block_count(path: Path) -> int:
+    result = subprocess.run(
+        ["dumpe2fs", "-h", str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if result.returncode != 0:
+        return 0
+    for line in result.stdout.decode("utf-8", "replace").splitlines():
+        if line.startswith("Block count:"):
+            try:
+                return int(line.split(":", 1)[1].strip())
+            except ValueError:
+                return 0
+    return 0
+
+
+def _truncate_file(path: Path, size: int) -> None:
+    with path.open("r+b") as stream:
+        stream.truncate(size)
+
+
+def _resize_ext4_file(path: Path, target: int, log: Log) -> None:
+    if command_missing("resize2fs"):
+        raise ToolError(
+            "resize2fs is required to make room for overrides; install "
+            "e2fsprogs"
+        )
+    target = _align_up(target, BLOCK)
+    current_fs = _ext4_block_count(path) * BLOCK
+    if target <= current_fs:
+        return
+    current_file = path.stat().st_size
+    if current_file < target:
+        _truncate_file(path, target)
+    try:
+        _run(
+            ["resize2fs", "-f", str(path), str(target // BLOCK)],
+            what=f"resize2fs {path.name}",
+        )
+    except ToolError:
+        # A partially grown file must not be reused as a valid image.
+        _truncate_file(path, current_file)
+        raise
+    log(
+        f"  {path.name}: filesystem grown to {fmt_size(target)} "
+        f"(was {fmt_size(current_fs)})"
+    )
+
+
+def _prepare_ext4_capacity(
+    partition: str,
+    path: Path,
+    plan: OverridePlan,
+    sizes: dict[str, int] | None,
+    *,
+    grow: bool,
+    device_size: int | None,
+    work: Path,
+    log: Log,
+) -> dict | None:
+    """Make sure the ext4 image has room for the planned files."""
+
+    if sizes is None or partition not in sizes:
+        return None
+    node = plan.partitions.get(partition)
+    if node is None:
+        return None
+    if command_missing("dumpe2fs"):
+        raise ToolError(
+            "dumpe2fs is required to check ext4 free space; install e2fsprogs"
+        )
+    free_blocks, block_size = _ext4_free_blocks(path)
+    if not block_size:
+        raise ToolError(f"cannot determine the ext4 block size of {path.name}")
+    required_blocks = _required_ext4_blocks(node, block_size)
+    if required_blocks <= free_blocks:
+        return None
+
+    # Do not count the empty blocks right after the filesystem as data: the
+    # AVB hashtree and footer need that space later.
+    partition_size = sizes[partition]
+    max_data = _max_avb_data_size(partition_size)
+    block_count = _ext4_block_count(path)
+    margin_blocks = max(1, _CAPACITY_MARGIN // block_size)
+
+    # First use the space the partition already declares.  A raw GSI is often
+    # smaller than its logical partition.
+    if block_count * block_size < max_data:
+        target = min(
+            max_data,
+            (
+                block_count
+                + required_blocks
+                - free_blocks
+                + margin_blocks
+            )
+            * block_size,
+        )
+        if _has_footer(path):
+            _run(
+                ["avbtool", "erase_footer", "--image", str(path)],
+                what=f"avbtool erase_footer {partition}",
+            )
+        _resize_ext4_file(path, target, log)
+        free_blocks, block_size = _ext4_free_blocks(path)
+        block_count = _ext4_block_count(path)
+        if required_blocks <= free_blocks:
+            return {
+                "partition": partition,
+                "from": partition_size,
+                "to": partition_size,
+                "fs": target,
+                "super": False,
+            }
+
+    deficit_blocks = required_blocks - free_blocks
+    needed_data = (block_count + deficit_blocks + margin_blocks) * block_size
+    new_size = _min_avb_partition_size(needed_data)
+    limit = _partition_limit(partition, sizes, device_size) if device_size else 0
+    if not grow:
+        raise ToolError(
+            f"overrides need about {fmt_size(required_blocks * block_size)} "
+            f"on {partition}, but only {fmt_size(free_blocks * block_size)} "
+            "is free; rerun without --no-grow-overrides or enlarge super"
+        )
+    if not device_size or new_size > limit:
+        raise ToolError(
+            f"overrides need {partition} to grow to {fmt_size(new_size)}, "
+            f"but super only allows {fmt_size(limit)}; enlarge --device-size "
+            "or reduce the override payload"
+        )
+    old_size = sizes[partition]
+    sizes[partition] = new_size
+    target = min(_max_avb_data_size(new_size), needed_data)
+    if _has_footer(path):
+        _run(
+            ["avbtool", "erase_footer", "--image", str(path)],
+            what=f"avbtool erase_footer {partition}",
+        )
+    _resize_ext4_file(path, target, log)
+    log(
+        f"  {partition}: partition grown {fmt_size(old_size)} -> "
+        f"{fmt_size(new_size)} for overrides"
+    )
+    return {
+        "partition": partition,
+        "from": old_size,
+        "to": new_size,
+        "fs": target,
+        "super": True,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Public entry point
 
 
@@ -1916,19 +2536,50 @@ def apply_overrides(
     sizes: dict[str, int] | None,
     work: Path,
     log: Log,
+    *,
+    grow: bool = True,
+    device_size: int | None = None,
 ) -> dict:
     """Apply the plan to the raw partition images and return a report."""
 
     work = work.resolve()
     raw_parts = {name: path.resolve() for name, path in raw_parts.items()}
+    layout = detect_layout(raw_parts, work, log)
+    plan = remap_plan(plan, layout)
+    for note in layout.notes:
+        log(f"  {note}")
+    changed_lines = describe_plan(plan)
+    if changed_lines:
+        log("  target layout:")
+        for line in changed_lines:
+            log(line)
+
     partitions = set(plan.partitions) | {
         name for name, items in plan.removals.items() if items
     }
     if not partitions:
         log("  overrides directory contains no changes")
-        return {"partitions": {}}
+        return {
+            "partitions": {},
+            "grown": [],
+            "grow": grow,
+            "layout": {
+                "system_as_root": layout.system_as_root,
+                "redirects": dict(layout.redirects),
+            },
+            "sizes": dict(sizes) if sizes else None,
+        }
+
     context_texts = _load_context_texts(raw_parts, partitions, log)
-    report: dict = {"partitions": {}}
+    report: dict = {
+        "partitions": {},
+        "grown": [],
+        "grow": grow,
+        "layout": {
+            "system_as_root": layout.system_as_root,
+            "redirects": dict(layout.redirects),
+        },
+    }
     for partition in sorted(partitions):
         path = raw_parts.get(partition)
         if path is None or not path.is_file():
@@ -1942,14 +2593,43 @@ def apply_overrides(
                 f"{filesystem or 'unknown'}"
             )
         log(f"=== overrides: {partition} ({filesystem}) ===")
-        resolver = ContextResolver(context_texts.get(partition, []), partition)
-        if filesystem == "erofs":
-            details = _apply_erofs(
-                partition, path, plan, sizes, work, resolver, log
+        resolver = ContextResolver(
+            context_texts.get(partition, []),
+            partition,
+            system_as_root=layout.system_as_root,
+        )
+        grown = None
+        if filesystem == "ext4":
+            grown = _prepare_ext4_capacity(
+                partition,
+                path,
+                plan,
+                sizes,
+                grow=grow,
+                device_size=device_size,
+                work=work,
+                log=log,
             )
-        else:
             details = _apply_ext4(
                 partition, path, plan, sizes, work, resolver, log
             )
+            if grown:
+                details["grown"] = grown
+        else:
+            details = _apply_erofs(
+                partition,
+                path,
+                plan,
+                sizes,
+                work,
+                resolver,
+                log,
+                grow=grow,
+                device_size=device_size,
+            )
+        if details.get("grown"):
+            report["grown"].append(details["grown"])
         report["partitions"][partition] = details
+    if sizes is not None:
+        report["sizes"] = dict(sizes)
     return report

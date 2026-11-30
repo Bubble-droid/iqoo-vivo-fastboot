@@ -66,6 +66,22 @@ def md5_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def avb_hashtree_size(data_size: int, block_size: int = 4096) -> int:
+    """Approximate the dm-verity hashtree size for *data_size* bytes.
+
+    The estimate matches ``avbtool`` without FEC: each level stores one
+    32-byte digest per data block, rounded up to whole blocks.
+    """
+
+    blocks = (data_size + block_size - 1) // block_size
+    total = 0
+    while blocks > 1:
+        level_blocks = (blocks * 32 + block_size - 1) // block_size
+        total += level_blocks * block_size
+        blocks = level_blocks
+    return total
+
+
 def command_missing(name: str) -> bool:
     return shutil.which(name) is None
 
