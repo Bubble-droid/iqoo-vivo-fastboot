@@ -910,6 +910,38 @@ def _remove_path(path: Path) -> bool:
     return False
 
 
+def _guard_erofs_path(
+    partition: str,
+    tree: Path,
+    rel: str,
+    *,
+    include_final: bool = False,
+) -> None:
+    """Refuse paths that would traverse a symlinked directory.
+
+    The extracted EROFS tree keeps symlinks as-is.  Following an absolute
+    symlink such as ``/odm/etc`` with pathlib would escape the tree, so only
+    plain directory components are allowed.  A symlink in the final position
+    is still fine when the caller replaces or removes that entry itself.
+    """
+    parts = [part for part in rel.split("/") if part not in ("", ".")]
+    limit = len(parts) if include_final else len(parts) - 1
+    current = tree
+    for index, part in enumerate(parts[:limit]):
+        current = current / part
+        if current.is_symlink():
+            shown = "/".join(parts[: index + 1])
+            where = (
+                f"passes through the symlinked directory /{shown}"
+                if index < len(parts) - 1
+                else f"is the symlinked directory /{shown}"
+            )
+            raise ToolError(
+                f"{partition}: /{rel} {where} in the EROFS tree; "
+                "overrides cannot follow it"
+            )
+
+
 def _apply_erofs_dir(
     partition: str,
     node: DirNode,
@@ -926,6 +958,7 @@ def _apply_erofs_dir(
     if replaced:
         stats["replaced"] += 1
     if not is_root:
+        _guard_erofs_path(partition, tree, node.rel, include_final=True)
         if replaced:
             _remove_path(target)
         elif target.exists() and not target.is_dir():
@@ -960,6 +993,7 @@ def _apply_erofs_dir(
             )
             continue
         child_target = tree / child.rel
+        _guard_erofs_path(partition, tree, child.rel)
         if child_target.exists() or child_target.is_symlink():
             _remove_path(child_target)
         child_target.parent.mkdir(parents=True, exist_ok=True)
@@ -1209,6 +1243,7 @@ def _apply_erofs(
     )
     removed = 0
     for rel in sorted(plan.removals.get(partition, ()), key=len, reverse=True):
+        _guard_erofs_path(partition, tree, rel)
         target = tree / rel
         if _remove_path(target):
             removed += 1
