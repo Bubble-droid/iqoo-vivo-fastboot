@@ -62,6 +62,12 @@ def lp_metadata(path: Path, log: Log) -> dict:
     return partitions
 
 
+def super_metadata_reserve() -> int:
+    """Space lpmake reserves for metadata slots and the backup copy."""
+
+    return METADATA_SIZE * METADATA_SLOTS * 2 + BLOCK * 8
+
+
 def build_super(
     raw_parts: dict[str, Path],
     sizes: dict[str, int],
@@ -77,7 +83,7 @@ def build_super(
 
     group_names = sorted(set(groups.values())) or [SUPER_GROUP]
     total = sum(sizes.values())
-    metadata_reserve = METADATA_SIZE * METADATA_SLOTS * 2 + BLOCK * 8
+    metadata_reserve = super_metadata_reserve()
     if total + metadata_reserve > device_size:
         raise ToolError(
             f"dynamic partitions need {fmt_size(total)} but super only has "

@@ -71,6 +71,14 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--no-grow-overrides",
+        action="store_true",
+        help=(
+            "with --overrides: do not grow the logical partitions to fit the "
+            "override payload; fail instead when the free space is too small"
+        ),
+    )
+    parser.add_argument(
         "--devcfg-type",
         choices=("auto", "0", "1"),
         default="auto",

@@ -380,6 +380,7 @@ When diagnosing, note that vivo retail builds hide the IMEI from plain `adb shel
 | `--device-size SIZE` | Device `super` partition size. Default `15032385536` (14 GiB, iQOO 9 / 9 Pro); `--probe-device` uses the phone value |
 | `--gsi PATH` | Replace `system` with a GSI: `PATH` is a `system.img` or a directory containing it. Sparse images are expanded, the logical `system` partition grows when needed, and the hashtree / AVB chain is re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
 | `--overrides DIR` | Build-time file overrides: `DIR` contains `system/`, `system_ext/`, `product/`, `vendor/`, `vendor_dlkm/` and/or `odm/`; `.replace` / `.remove` markers and top-level `remove.txt` / `replace.txt` are supported. Changed partitions get fresh hashtrees and a re-signed AVB chain; requires `--avb-key` and cannot be combined with `--keep-avb` or `--no-super` |
+| `--no-grow-overrides` | With `--overrides`: do not grow a logical partition to fit the payload; fail instead when the free space is too small |
 | `--devcfg-type auto\|0\|1` | `0` packages `devcfg.mbn`, `1` packages `devcfg_overlay1.mbn`; `auto` reads `ro.vivo.boot.devcfg_type` when probing, otherwise uses `0` |
 | `--serial SERIAL` | ADB device serial for `--probe-device`; default is the first ADB device |
 | `--keep-serial` | Keep the full device serial in the reports and log; default keeps only the last four characters |
@@ -493,7 +494,7 @@ overrides/
 │   ├── etc/fonts.xml
 │   ├── bin/my-tool
 │   └── fonts/
-│       ├── .replace           # replace /fonts with this directory
+│       ├── .replace           # replace /system/fonts with this directory
 │       └── Custom.ttf
 ├── product/
 │   └── etc/permissions/foo.xml
@@ -506,14 +507,14 @@ overrides/
 
 Rules:
 
-- `overrides/<partition>/<path>` maps to `/<path>` inside the partition. Missing target directories are created.
+- `overrides/<partition>/<path>` maps to `/<path>` inside the partition. Missing target directories are created. When the `system` image is system-as-root (its root contains `system/build.prop`), it is interpreted from the runtime view: `overrides/system/fonts/...` is written to the image's `system/fonts/...`, which is `/system/fonts/...` at runtime. Older sources that already contain `overrides/system/system/...` keep working and reach the same destination.
 - `.replace` inside a directory deletes the target directory and replaces it with that directory's content. It cannot be combined with `.remove`.
 - `.remove` inside a directory deletes the corresponding target directory. It must be the only entry in that directory.
 - `remove.txt` / `replace.txt` use `partition/path`, for example `system/etc/preload`. Blank lines and `#` comments are ignored.
 - Absolute paths, `..`, empty paths, unknown partitions, replacing or removing a partition root, and source names containing whitespace or control characters are rejected.
 - A normal merge replaces existing files; existing directories are merged recursively.
 - Hardlinks between override files are preserved; symlinks are written as symlinks.
-- When `system` is a system-as-root GSI whose root redirects `/product` and `/system_ext` to `/system/product` and `/system/system_ext`, the logical `product` and `system_ext` partitions are not mounted at those paths; override `system/product` and `system/system_ext` instead.
+- When a system-as-root image has root symlinks `/product` -> `/system/product` and `/system_ext` -> `/system/system_ext`, and those target directories exist in the `system` image, the separate logical partitions are not mounted there. `overrides/product/...` and `overrides/system_ext/...` are then redirected automatically to `system/product/...` and `system/system_ext/...`. Images whose root entries are real directories, or whose partitions mount normally, keep the old behaviour.
 - Device nodes, FIFOs and sockets are rejected.
 - `--resume` disables `--reuse-raw` so overrides are not applied twice; `--reuse-super` is also bypassed because partition content changed.
 
@@ -530,8 +531,10 @@ Rules:
 - Changed partitions are added to `modified`; `resign_chain()` recomputes their hashtrees, rebuilds `vbmeta_system` and re-signs the top-level `vbmeta`.
 - Original OTA AVB verification is skipped when overrides are present, because the chain no longer matches; the chain is rebuilt with `--avb-key` afterwards.
 - `--overrides` requires `--avb-key` and cannot be combined with `--keep-avb` or `--no-super`.
-- EROFS partitions use a full-tree extract, a PAX tar with xattrs, and `mkfs.erofs`; this needs extra disk space and time. The rebuilt data must still fit the original partition, otherwise the build fails.
-- `meta/BUILD.md` and `meta/build.json` record the per-partition file, directory, symlink, removed and replaced counts.
+- EROFS partitions use a full-tree extract, a PAX tar with xattrs, and `mkfs.erofs`; this needs extra disk space and time. If the rebuilt image is larger than the current partition, the partition grows automatically within the free space of `super`.
+- When the payload does not fit, the target logical partition grows automatically. On ext4 the build first uses the space the partition already declares but the GSI image does not use, then enlarges the partition if needed. On EROFS the rebuilt image size drives the new partition size. The new sizes are written back to the build plan and used for `lpmake`, the AVB hashtrees and the final report, with space reserved for the hashtree and footer.
+- Growth is limited by `--device-size` minus the `super` metadata reserve and the other logical partitions; exceeding that limit still fails. Pass `--no-grow-overrides` to disable growth and make insufficient space an immediate error.
+- `meta/BUILD.md` and `meta/build.json` record the per-partition file, directory, symlink, removed and replaced counts, together with the path mapping and any partition growth.
 
 Example:
 

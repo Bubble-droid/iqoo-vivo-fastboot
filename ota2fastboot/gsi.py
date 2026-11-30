@@ -9,7 +9,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from common.util import command_missing, fmt_size
+from common.util import avb_hashtree_size, command_missing, fmt_size
 
 from .constants import (
     AVB_FOOTER_MAGIC,
@@ -253,25 +253,12 @@ def inspect_gsi(path: Path, log: Log) -> GsiInfo:
     return info
 
 
-def _hashtree_size(data_size: int) -> int:
-    """Approximate the dm-verity hashtree size (no FEC)."""
-
-    blocks = (data_size + BLOCK - 1) // BLOCK
-    total = 0
-    while blocks > 1:
-        level_bytes = blocks * 32
-        level_blocks = (level_bytes + BLOCK - 1) // BLOCK
-        total += level_blocks * BLOCK
-        blocks = level_blocks
-    return total
-
-
 def required_partition_size(info: GsiInfo) -> int:
     """Minimum logical ``system`` size for this GSI, footer included."""
 
     data = info.data_size
     # The hashtree plus the vbmeta footer; keep a little headroom for padding.
-    overhead = _hashtree_size(data) + 4 * 1024 * 1024
+    overhead = avb_hashtree_size(data, BLOCK) + 4 * 1024 * 1024
     return ((data + overhead + BLOCK - 1) // BLOCK) * BLOCK
 
 

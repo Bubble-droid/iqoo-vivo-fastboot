@@ -380,6 +380,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 | `--device-size SIZE` | 设备 `super` 分区大小。默认 `15032385536`（14 GiB，iQOO 9 / 9 Pro）；`--probe-device` 时改用手机报告值 |
 | `--gsi PATH` | 用 GSI 替换 `system`：`PATH` 可以是 `system.img`，也可以是包含 `system.img` 的目录。自动展开 sparse、按需放大 `system` 逻辑分区、重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
 | `--overrides DIR` | 构建期文件覆盖目录：`DIR` 下按 `system/`、`system_ext/`、`product/`、`vendor/`、`vendor_dlkm/`、`odm/` 组织文件；支持 `.replace` / `.remove` 标记和 `remove.txt` / `replace.txt` 清单。修改后的分区会重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb`、`--no-super` 同用 |
+| `--no-grow-overrides` | 配合 `--overrides`：不要为容纳覆盖内容而扩大逻辑分区；空间不足时直接报错 |
 | `--devcfg-type auto\|0\|1` | 选择 `devcfg` 镜像：`0` 用 `devcfg.mbn`，`1` 用 `devcfg_overlay1.mbn`；`auto` 在探测时读取 `ro.vivo.boot.devcfg_type`，否则按 `0` |
 | `--serial SERIAL` | 配合 `--probe-device` 指定 ADB 设备；默认使用第一个 ADB 设备 |
 | `--keep-serial` | 在报告与日志中保留完整设备序列号；默认只保留后四位 |
@@ -493,7 +494,7 @@ overrides/
 │   ├── etc/fonts.xml
 │   ├── bin/my-tool
 │   └── fonts/
-│       ├── .replace           # 用本目录整体替换 /fonts
+│       ├── .replace           # 用本目录整体替换 /system/fonts
 │       └── Custom.ttf
 ├── product/
 │   └── etc/permissions/foo.xml
@@ -506,14 +507,14 @@ overrides/
 
 约定：
 
-- `overrides/<partition>/<path>` 对应分区内 `/<path>`；目标目录不存在时自动创建。
+- `overrides/<partition>/<path>` 对应分区内 `/<path>`；目标目录不存在时自动创建。若 `system` 镜像是 system-as-root（镜像根目录有 `system/build.prop`），则按运行时视角处理：`overrides/system/fonts/...` 写入镜像的 `system/fonts/...`，即运行时 `/system/fonts/...`。已经在源目录中写成 `overrides/system/system/...` 的旧路径仍然有效，会得到相同结果。
+- 若 system-as-root 镜像根目录的 `/product`、`/system_ext` 是指向 `/system/product`、`/system/system_ext` 的符号链接，且目标目录在 `system` 镜像内真实存在，则对应的独立逻辑分区不会挂载；此时 `overrides/product/...`、`overrides/system_ext/...` 会自动写入 `system/product/...`、`system/system_ext/...`，无需手动改路径。根目录是真实目录、分区正常挂载的机型保持原行为。
 - `.replace` 放在目录内，表示删除目标目录后，用该目录的内容整体替换；目录内不能同时放 `.remove`。
 - `.remove` 放在目录内，表示删除对应的目标目录；该目录内不能有其他文件。
 - `remove.txt` / `replace.txt` 使用 `partition/path`，例如 `system/etc/preload`；空行和 `#` 注释忽略。
 - 拒绝绝对路径、`..`、空路径、未知分区、分区根目录的整体删除/替换，以及源文件名中的空白和控制字符。
 - 覆盖已有文件时，普通合并会替换文件内容；覆盖已有目录时递归合并。
 - 同一 inode 的多个覆盖文件保留硬链接关系；符号链接按链接写入。
-- 当 `system` 为 system-as-root GSI 且根目录的 `/product`、`/system_ext` 指向 `/system/product`、`/system/system_ext` 时，逻辑 `product` / `system_ext` 分区不会挂载到这两个路径；此时应覆盖 `system/product`、`system/system_ext`，否则 `product` / `system_ext` 分区的覆盖不会生效。
 - 不支持设备节点、FIFO、socket；遇到会报错。
 - `--resume` 时会禁用 `--reuse-raw`，避免覆盖被重复应用；`--reuse-super` 也会因分区内容变化而失效。
 
@@ -530,8 +531,10 @@ overrides/
 - 覆盖后的分区会并入 `modified`，由 `resign_chain()` 重算 hashtree、重建 `vbmeta_system` 并重签顶层 `vbmeta`。
 - 覆盖前会跳过原 OTA AVB 链验证，因为链已不再匹配；随后按 `--avb-key` 重建。
 - `--overrides` 需要 `--avb-key`，不能与 `--keep-avb` 或 `--no-super` 同用。
-- EROFS 分区采用“解包整树 + 带 xattr 的 PAX tar + `mkfs.erofs` 重建”，需要额外磁盘和时间；重建后数据必须仍能放进原分区，否则构建会报错。
-- `meta/BUILD.md` 与 `meta/build.json` 会记录每个分区的文件、目录、符号链接、删除与替换数量。
+- EROFS 分区采用“解包整树 + 带 xattr 的 PAX tar + `mkfs.erofs` 重建”，需要额外磁盘和时间；重建后如果超过当前分区大小，会在 `super` 允许范围内自动扩容。
+- 覆盖内容放不下时默认自动扩容目标逻辑分区：ext4 先利用分区已声明但镜像未使用的空间，仍不足再扩大分区；EROFS 按重建后的镜像大小扩容。新大小会写回构建计划，用于 `lpmake`、AVB hashtree 和最终报告，并为 AVB hashtree / footer 预留空间。
+- 扩容上限为 `--device-size` 扣除 `super` 元数据预留和其它逻辑分区后的剩余空间；超过上限仍会报错。传 `--no-grow-overrides` 可禁止扩容，让空间不足直接失败。
+- `meta/BUILD.md` 与 `meta/build.json` 会记录每个分区的文件、目录、符号链接、删除与替换数量，以及路径映射和分区扩容结果。
 
 示例：
 
