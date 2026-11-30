@@ -93,6 +93,7 @@ All five must hold before the package is a good fit for this tool.
 
 - Rebuilds every dynamic partition: `system`, `vendor`, `product`, `system_ext`, `odm`, `vendor_dlkm`
 - `--gsi` replaces the OTA `system` with a GSI image, expands sparse images, grows the logical partition when needed, recomputes and re-signs AVB, and compares the GSI kernel baseline with the OTA `boot.img`
+- `--overrides DIR` merges files into the dynamic partition images at build time, for both ext4 and EROFS, then recomputes the hashtrees and re-signs AVB
 - Supports a complete `*.new.dat`, split `*.new.dat.1..N` and Brotli `*.new.dat.br` streams
 - Rebuilds block images outside `super`, such as `vm-bootsys` (when the OTA provides them)
 - Builds a sparse `super.img` with `lpmake` sized to the device `super` partition
@@ -378,6 +379,7 @@ When diagnosing, note that vivo retail builds hide the IMEI from plain `adb shel
 | `--vgc NAME\|auto\|none` | VGC variant placed in `super`. Default `auto`: uses the `--probe-device` identity, otherwise `V000` |
 | `--device-size SIZE` | Device `super` partition size. Default `15032385536` (14 GiB, iQOO 9 / 9 Pro); `--probe-device` uses the phone value |
 | `--gsi PATH` | Replace `system` with a GSI: `PATH` is a `system.img` or a directory containing it. Sparse images are expanded, the logical `system` partition grows when needed, and the hashtree / AVB chain is re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
+| `--overrides DIR` | Build-time file overrides: `DIR` contains `system/`, `system_ext/`, `product/`, `vendor/`, `vendor_dlkm/` and/or `odm/`; `.replace` / `.remove` markers and top-level `remove.txt` / `replace.txt` are supported. Changed partitions get fresh hashtrees and a re-signed AVB chain; requires `--avb-key` and cannot be combined with `--keep-avb` or `--no-super` |
 | `--devcfg-type auto\|0\|1` | `0` packages `devcfg.mbn`, `1` packages `devcfg_overlay1.mbn`; `auto` reads `ro.vivo.boot.devcfg_type` when probing, otherwise uses `0` |
 | `--serial SERIAL` | ADB device serial for `--probe-device`; default is the first ADB device |
 | `--keep-serial` | Keep the full device serial in the reports and log; default keeps only the last four characters |
@@ -435,6 +437,11 @@ Examples:
     --gsi /path/to/aosp_arm64-exp-...-59a822d9 \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
 
+# Merge build-time file overrides, then re-sign AVB and rebuild super
+./ota2fastboot.py /path/to/<full-ota> \
+    --overrides ./overrides \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
+
 # Keep every OEM repair variant in the package
 ./ota2fastboot.py /path/to/<full-ota> --all-oem
 ```
@@ -458,6 +465,83 @@ Examples:
 - **Data**: a GSI may not boot with incompatible vendor data or encryption state; wipe `userdata` before the first boot. The flash script asks before rebooting.
 
 References: AOSP [GSI flashing requirements](https://source.android.com/setup/build/gsi#flashing-gsis) and the [crDroid GSI Treble README](https://github.com/Doze-off/crdroid_gsi_treble/blob/16.2/README.mkdn).
+
+## Build-time file overrides (--overrides)
+
+`--overrides DIR` writes files from `DIR` into the dynamic partition images after they are extracted or built, before AVB re-signing and `super` assembly. It behaves like a Magisk module's file replacement, but the files go directly into the images and are covered by AVB.
+
+Supported partitions:
+
+| Partition | Filesystem on this A15 OTA | Notes |
+| --- | --- | --- |
+| `system` | EROFS in the OTA; ext4 after `--gsi` | Both are supported |
+| `system_ext` | EROFS | |
+| `product` | EROFS | |
+| `vendor` | EROFS | Also receives the existing fstab patch |
+| `vendor_dlkm` | EROFS | |
+| `odm` | EROFS | |
+
+Not supported: `boot`, `dtbo`, `vendor_boot`, `oem`, `vgc`, bootloader and other physical firmware partitions. Those are handled by the existing fstab / OEM / VGC logic or need the stock keys.
+
+### Directory layout
+
+```text
+overrides/
+├── remove.txt                 # optional: directories to delete, one partition/path per line
+├── replace.txt                # optional: directories to replace, one partition/path per line
+├── system/
+│   ├── etc/fonts.xml
+│   ├── bin/my-tool
+│   └── fonts/
+│       ├── .replace           # replace /fonts with this directory
+│       └── Custom.ttf
+├── product/
+│   └── etc/permissions/foo.xml
+├── vendor/
+│   └── etc/.remove            # delete /vendor/etc
+├── system_ext/
+├── vendor_dlkm/
+└── odm/
+```
+
+Rules:
+
+- `overrides/<partition>/<path>` maps to `/<path>` inside the partition. Missing target directories are created.
+- `.replace` inside a directory deletes the target directory and replaces it with that directory's content. It cannot be combined with `.remove`.
+- `.remove` inside a directory deletes the corresponding target directory. It must be the only entry in that directory.
+- `remove.txt` / `replace.txt` use `partition/path`, for example `system/etc/preload`. Blank lines and `#` comments are ignored.
+- Absolute paths, `..`, empty paths, unknown partitions, replacing or removing a partition root, and source names containing whitespace or control characters are rejected.
+- A normal merge replaces existing files; existing directories are merged recursively.
+- Hardlinks between override files are preserved; symlinks are written as symlinks.
+- Device nodes, FIFOs and sockets are rejected.
+- `--resume` disables `--reuse-raw` so overrides are not applied twice; `--reuse-super` is also bypassed because partition content changed.
+
+### Permissions and SELinux
+
+- uid/gid are normalized to `0`.
+- Directories are `0755`; regular files are `0755` when the source is executable, otherwise `0644`; symlinks are `0777`.
+- Overridden existing paths keep the target's SELinux label. On EROFS they also keep the original `security.capability` and other xattrs. On ext4, only the SELinux label is kept; capability / ACL xattrs are not preserved.
+- New paths are labelled from the `*_file_contexts` files inside the images. If no rule matches, the nearest existing parent label is inherited, then the partition default (`system_file` / `vendor_file`) is used.
+- A newly executable file may lack a dedicated `*_exec` label. Place it on a path matched by the policy, or verify the policy first.
+
+### AVB and build behaviour
+
+- Changed partitions are added to `modified`; `resign_chain()` recomputes their hashtrees, rebuilds `vbmeta_system` and re-signs the top-level `vbmeta`.
+- Original OTA AVB verification is skipped when overrides are present, because the chain no longer matches; the chain is rebuilt with `--avb-key` afterwards.
+- `--overrides` requires `--avb-key` and cannot be combined with `--keep-avb` or `--no-super`.
+- EROFS partitions use a full-tree extract, a PAX tar with xattrs, and `mkfs.erofs`; this needs extra disk space and time. The rebuilt data must still fit the original partition, otherwise the build fails.
+- `meta/BUILD.md` and `meta/build.json` record the per-partition file, directory, symlink, removed and replaced counts.
+
+Example:
+
+```bash
+python3 -m ota2fastboot /path/to/<full-ota> \
+    --overrides ./overrides \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+    --output out/<full-ota>-override-fastboot
+```
+
+Run with `--dry-run` first to inspect the override plan and partition list. Verify target paths and SELinux policy before flashing.
 
 ## Probing an ADB device (optional)
 

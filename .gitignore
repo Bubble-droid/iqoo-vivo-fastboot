@@ -16,6 +16,7 @@ __pycache__
 /.firmwares
 /.references
 /.worktrees
+/overrides
 
 # Artifacts from older package layouts (not used by this project)
 /firmware-update

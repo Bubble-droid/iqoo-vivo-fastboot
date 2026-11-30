@@ -50,7 +50,10 @@ What the converter does:
    ``--gsi`` the ``system`` image is taken from a GSI instead (a directory
    with ``system.img`` or the image itself); sparse images are expanded, the
    logical ``system`` partition grows when needed, and the GSI's AVB footer is
-   replaced by one signed with ``--avb-key``;
+   replaced by one signed with ``--avb-key``.  With ``--overrides`` build-time
+   files are merged into the supported dynamic partitions (``system``,
+   ``system_ext``, ``product``, ``vendor``, ``vendor_dlkm``, ``odm``) on ext4
+   or EROFS before the AVB chain is rebuilt;
 4. rebuilds ``vm-bootsys`` (block image that lives outside ``super``) when the
    OTA provides it;
 5. extracts the OEM variant placed in ``super`` so the package repair script can
