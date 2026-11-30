@@ -12,6 +12,7 @@ __pycache__
 
 # Local development artifacts (not part of the project)
 /.agents
+/.android
 /.firmwares
 /.references
 /.worktrees
