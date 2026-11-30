@@ -59,6 +59,18 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--overrides",
+        type=Path,
+        metavar="DIR",
+        help=(
+            "overlay files onto logical partitions before AVB signing: DIR "
+            "contains system/, product/, vendor/, system_ext/, vendor_dlkm/ "
+            "and/or odm/; `.remove`/`.replace` markers and top-level "
+            "remove.txt/replace.txt are supported (requires --avb-key, "
+            "incompatible with --keep-avb and --no-super)"
+        ),
+    )
+    parser.add_argument(
         "--devcfg-type",
         choices=("auto", "0", "1"),
         default="auto",

@@ -31,6 +31,7 @@ from .gsi import (
 )
 from .log import Log
 from .ota import TransferList, parse_op_list, read_props
+from .overrides import apply_overrides, describe_plan, load_overrides
 from .package import check_script_contract, copy_scripts, write_package_env
 from .report import (
     collect_records,
@@ -94,6 +95,8 @@ def build(args: argparse.Namespace) -> int:
         log.add_redaction(str(args.avb_key), "<avb-key>")
     if getattr(args, "gsi", None):
         log.add_redaction(str(args.gsi), "<gsi>")
+    if getattr(args, "overrides", None):
+        log.add_redaction(str(args.overrides), "<overrides>")
 
     try:
         return _run(args, package, out, display_out, scripts_dir, log)
@@ -476,6 +479,7 @@ def verify_chain(
     log: Log,
     oem_vbmeta: Path | None = None,
     gsi: bool = False,
+    overridden: bool = False,
 ) -> dict[str, bool]:
     log("=== AVB chain verification ===")
     avb_files = {
@@ -515,6 +519,13 @@ def verify_chain(
         log(
             "  skipped: --gsi replaces system, so the OTA chain no longer "
             "matches; the chain is rebuilt and re-signed below"
+        )
+        return {}
+
+    if overridden:
+        log(
+            "  skipped: --overrides changed partition content, so the OTA "
+            "chain no longer matches; the chain is rebuilt and re-signed below"
         )
         return {}
 
@@ -766,6 +777,24 @@ def _run(
         gsi = inspect_gsi(args.gsi, log)
         gsi_kernel = check_kernel(gsi, _ota_boot_image(package), log)
 
+    if args.overrides is not None:
+        if args.no_super:
+            raise ToolError("--overrides needs super.img; drop --no-super")
+        if args.keep_avb:
+            raise ToolError(
+                "--overrides requires AVB re-signing; drop --keep-avb and pass "
+                "--avb-key"
+            )
+        if not args.avb_key:
+            raise ToolError(
+                "--overrides requires --avb-key to re-sign the modified "
+                "partitions and the AVB chain"
+            )
+        if not args.overrides.is_dir():
+            raise ToolError(
+                f"overrides directory not found: {args.overrides}"
+            )
+
     plan = plan_super(
         package,
         props,
@@ -799,6 +828,17 @@ def _run(
         + ("disabled" if args.keep_avb else "enabled")
     )
 
+    overrides_plan = None
+    if args.overrides is not None:
+        overrides_plan = load_overrides(args.overrides, set(plan.sizes))
+        log("=== overrides ===")
+        lines = describe_plan(overrides_plan)
+        if lines:
+            for line in lines:
+                log(line)
+        else:
+            log("  no changes")
+
     data_bytes = sum(plan.sizes.values())
     need = (
         data_bytes
@@ -829,10 +869,25 @@ def _run(
     log("=== copying physical images ===")
     firmware_copied = copy_firmware(package, out_fw, log, devcfg_type)
 
+    if overrides_plan is not None and args.reuse_raw:
+        log("overrides: --reuse-raw disabled so overrides are not applied twice")
+        args.reuse_raw = False
     raw_parts = extract_partitions(package, out_fw, raw_dir, plan, args, log)
     packaged_oem = extract_oem_variants(
         package, out_fw, raw_parts, plan, args, log
     )
+
+    overridden: set[str] = set()
+    overrides_report: dict = {}
+    if overrides_plan is not None:
+        overrides_report = apply_overrides(
+            overrides_plan,
+            raw_parts,
+            plan.sizes,
+            raw_dir,
+            log,
+        )
+        overridden = set(overrides_report.get("partitions", {}))
 
     log("=== filesystem check ===")
     fsck_targets = {
@@ -861,6 +916,7 @@ def _run(
         log,
         oem_vbmeta=oem_vbmeta,
         gsi=gsi is not None,
+        overridden=bool(overridden),
     )
 
     avb_stripped = not getattr(args, "keep_avb", False)
@@ -901,6 +957,7 @@ def _run(
             for name, report in avb_patch.items()
             if report and name in raw_parts
         }
+        modified |= overridden
         if gsi is not None:
             # The GSI's own footer is signed by another key, so system always
             # needs a fresh hashtree even though its content was not patched.
@@ -913,6 +970,8 @@ def _run(
             log,
             modified=modified,
         )
+        if overrides_report:
+            avb_patch["overrides"] = overrides_report
     else:
         log("  skipped (--keep-avb)")
 
@@ -922,7 +981,11 @@ def _run(
         plan,
         args,
         log,
-        allow_reuse=not bool(avb_patch.get("vendor")) and gsi is None,
+        allow_reuse=(
+            not bool(avb_patch.get("vendor"))
+            and gsi is None
+            and not overridden
+        ),
     )
 
     write_flash_items(out, firmware_copied, log)
@@ -1000,6 +1063,7 @@ def _run(
             avb_patch=avb_patch,
             gsi=gsi,
             gsi_kernel=gsi_kernel,
+            overrides=overrides_report,
         ),
         encoding="utf-8",
     )
@@ -1037,6 +1101,7 @@ def _run(
         "avb": avb_results,
         "avb_stripped": avb_stripped,
         "avb_patch": avb_patch,
+        "overrides": overrides_report,
     }
     build_json = meta_dir / "build.json"
     build_json.write_text(

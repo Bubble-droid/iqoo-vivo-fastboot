@@ -371,6 +371,7 @@ def render_build_md(
     avb_patch: dict | None = None,
     gsi: GsiInfo | None = None,
     gsi_kernel: dict | None = None,
+    overrides: dict | None = None,
 ) -> str:
     del log  # kept for call-site symmetry with the other builders
     lines = [
@@ -482,6 +483,38 @@ def render_build_md(
             "still matters and this `super` has enough room.",
             "",
         ]
+
+    if overrides:
+        partitions = overrides.get("partitions") or {}
+        if partitions:
+            lines += [
+                "",
+                "## Build-time file overrides",
+                "",
+                "`--overrides` merged files into these partition images before",
+                "the AVB chain was rebuilt and re-signed.",
+                "",
+                "| partition | filesystem | files | dirs | symlinks | removed | replaced |",
+                "|-----------|------------|-------|------|----------|---------|----------|",
+            ]
+            for name in sorted(partitions):
+                item = partitions[name]
+                lines.append(
+                    f"| `{name}` | {item.get('fs', 'unknown')} | "
+                    f"{item.get('files', 0)} | {item.get('dirs', 0)} | "
+                    f"{item.get('symlinks', 0)} | {item.get('removed', 0)} | "
+                    f"{item.get('replaced', 0)} |"
+                )
+            lines += [
+                "",
+                "New paths inherit the nearest existing SELinux label; overridden",
+                "files keep the target label. Permissions and ownership are",
+                "normalized to root:root with mode 0755/0644 (directories 0755).",
+                "On EROFS, overridden existing files keep their original xattrs",
+                "(including `security.capability`); on ext4 only the SELinux",
+                "label is preserved.",
+                "",
+            ]
 
     lines += ["", "## AVB / verity / force-encryption", ""]
     if avb_stripped:
