@@ -25,6 +25,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1287,14 +1288,21 @@ class _Ext4Entry:
 
 
 class _Ext4Target:
-    def __init__(self, path: Path, log: Log) -> None:
+    def __init__(
+        self,
+        path: Path,
+        log: Log,
+        tmpdir: Path | None = None,
+    ) -> None:
         self.path = path
         self.log = log
+        self.tmpdir = tmpdir or path.parent
         self.listings: dict[str, dict[str, _Ext4Entry]] = {}
         self.removed: set[str] = set()
         self.created_dirs: set[str] = set()
         self.created_files: dict[str, _Ext4Entry] = {}
         self.labels: dict[str, str] = {}
+        self.links: dict[str, str] = {}
 
     def _debugfs(self, command: str) -> bytes:
         result = subprocess.run(
@@ -1350,7 +1358,7 @@ class _Ext4Target:
             current = current.rpartition("/")[0]
         return False
 
-    def lookup(self, rel: str) -> _Ext4Entry | None:
+    def _entry_at(self, rel: str) -> _Ext4Entry | None:
         if not rel:
             return _Ext4Entry("dir", stat.S_IFDIR | 0o755, 0, 0)
         if rel in self.created_files:
@@ -1362,7 +1370,105 @@ class _Ext4Target:
         parent, _, name = rel.rpartition("/")
         return self.list_dir(parent).get(name)
 
+    def readlink(self, rel: str) -> str:
+        if rel in self.links:
+            return self.links[rel]
+        output = self._debugfs(f"stat {_dq('/' + rel)}").decode("utf-8", "replace")
+        match = re.search(r'Fast link dest: "(.*)"', output)
+        if match:
+            target = match.group(1)
+        else:
+            handle, name = tempfile.mkstemp(
+                prefix="overrides-link-",
+                dir=self.tmpdir,
+            )
+            os.close(handle)
+            dump_path = Path(name)
+            try:
+                result = subprocess.run(
+                    [
+                        "debugfs",
+                        "-R",
+                        f"dump {_dq('/' + rel)} {_dq(str(dump_path))}",
+                        str(self.path),
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                if result.returncode != 0 or not dump_path.is_file():
+                    detail = (result.stderr or result.stdout).decode(
+                        "utf-8", "replace"
+                    )
+                    raise ToolError(
+                        f"cannot read ext4 symlink /{rel}: {detail[-1500:]}"
+                    )
+                target = dump_path.read_bytes().decode("utf-8", "surrogateescape")
+            finally:
+                dump_path.unlink(missing_ok=True)
+        self.links[rel] = target
+        return target
+
+    def resolve(
+        self,
+        rel: str,
+        *,
+        follow_final: bool = False,
+        _depth: int = 0,
+    ) -> str:
+        """Return the canonical path, following symlinks inside the image.
+
+        Intermediate symlinks are always followed.  The final component is
+        only followed when ``follow_final`` is true, so callers that replace
+        or remove a named entry keep normal filesystem semantics.
+        """
+        if _depth > 32:
+            raise ToolError(f"symbolic link loop while resolving ext4 /{rel}")
+        parts = [part for part in rel.split("/") if part not in ("", ".")]
+        resolved: list[str] = []
+        index = 0
+        while index < len(parts):
+            part = parts[index]
+            if part == "..":
+                if resolved:
+                    resolved.pop()
+                index += 1
+                continue
+            candidate = "/".join(resolved + [part])
+            is_final = index == len(parts) - 1
+            entry = self._entry_at(candidate)
+            if (
+                entry is not None
+                and entry.kind == "symlink"
+                and (follow_final or not is_final)
+            ):
+                target = self.readlink(candidate)
+                rest = parts[index + 1 :]
+                target_parts = [
+                    item for item in target.split("/") if item not in ("", ".")
+                ]
+                base = [] if target.startswith("/") else resolved
+                combined = "/".join(base + target_parts + rest)
+                return self.resolve(
+                    combined,
+                    follow_final=follow_final,
+                    _depth=_depth + 1,
+                )
+            resolved.append(part)
+            index += 1
+        return "/".join(resolved)
+
+    def lookup(
+        self,
+        rel: str,
+        *,
+        follow_final: bool = False,
+    ) -> _Ext4Entry | None:
+        if not rel:
+            return _Ext4Entry("dir", stat.S_IFDIR | 0o755, 0, 0)
+        return self._entry_at(self.resolve(rel, follow_final=follow_final))
+
     def label(self, rel: str) -> bytes | None:
+        rel = self.resolve(rel)
         path = "/" if not rel else f"/{rel}"
         result = subprocess.run(
             ["debugfs", "-R", f"ea_get {_dq(path)} security.selinux", str(self.path)],
@@ -1381,9 +1487,10 @@ class _Ext4Target:
         return raw.rstrip(b"\0")
 
     def remove_tree(self, rel: str, commands: list[str]) -> None:
+        rel = self.resolve(rel)
         if self._is_removed(rel):
             return
-        entry = self.lookup(rel)
+        entry = self._entry_at(rel)
         if entry is None:
             return
         if entry.kind == "dir":
@@ -1391,34 +1498,42 @@ class _Ext4Target:
                 self.remove_tree(f"{rel}/{name}", commands)
             commands.append(f"rmdir {_dq('/' + rel)}")
         else:
-            commands.append(f"unlink {_dq('/' + rel)}")
+            commands.append(f"rm {_dq('/' + rel)}")
         self.removed.add(rel)
         self.created_files.pop(rel, None)
         self.created_dirs.discard(rel)
 
     def mkdir(self, rel: str, commands: list[str]) -> None:
+        rel = self.resolve(rel)
         commands.append(f"mkdir {_dq('/' + rel)}")
         self.created_dirs.add(rel)
 
     def write(self, rel: str, staged: str, commands: list[str]) -> None:
+        rel = self.resolve(rel)
         commands.append(f"write {_dq(staged)} {_dq('/' + rel)}")
         self.created_files[rel] = _Ext4Entry("file", stat.S_IFREG | 0o644, 0, 0)
 
     def symlink(self, rel: str, target: str, commands: list[str]) -> None:
+        rel = self.resolve(rel)
         commands.append(f"symlink {_dq('/' + rel)} {_dq(target)}")
         self.created_files[rel] = _Ext4Entry("symlink", stat.S_IFLNK | 0o777, 0, 0)
 
     def hardlink(self, first: str, rel: str, commands: list[str]) -> None:
+        first = self.resolve(first)
+        rel = self.resolve(rel)
         commands.append(f"ln {_dq('/' + first)} {_dq('/' + rel)}")
         self.created_files[rel] = _Ext4Entry("file", stat.S_IFREG | 0o644, 0, 0)
 
     def inode_field(self, rel: str, field: str, value: str, commands: list[str]) -> None:
+        rel = self.resolve(rel)
         commands.append(f"sif {_dq('/' + rel)} {field} {value}")
 
     def xattr(self, rel: str, name: str, value: str, commands: list[str]) -> None:
+        rel = self.resolve(rel)
         commands.append(f"ea_set {_dq('/' + rel)} {name} {_dq(value)}")
 
     def stat(self, rel: str) -> dict:
+        rel = self.resolve(rel)
         output = self._debugfs(f"stat {_dq('/' + rel)}").decode("utf-8", "replace")
         mode_match = re.search(r"Mode:\s+([0-7]+)", output)
         user_match = re.search(r"User:\s+(\d+)", output)
@@ -1447,6 +1562,7 @@ def _ext4_label(
     target: _Ext4Target,
     partition: str,
     rel: str,
+    resolved_rel: str,
     kind: str,
     resolver: ContextResolver | None,
 ) -> str:
@@ -1454,7 +1570,7 @@ def _ext4_label(
         value = resolver.lookup(f"{PARTITION_MOUNTS[partition]}/{rel}", kind)
         if value:
             return value
-    current = rel.rpartition("/")[0]
+    current = resolved_rel.rpartition("/")[0]
     while True:
         if current in target.labels:
             return target.labels[current]
@@ -1481,27 +1597,30 @@ def _apply_ext4_dir(
 ) -> dict[str, dict]:
     overridden: dict[str, dict] = {}
     if not is_root:
-        entry = target.lookup(node.rel)
-        existing_label = target.label(node.rel) if entry is not None else None
+        resolved = target.resolve(node.rel, follow_final=True)
+        entry = target.lookup(resolved)
+        existing_label = target.label(resolved) if entry is not None else None
         replaced = node.marker == "replace"
         if replaced:
             stats["replaced"] += 1
-            target.remove_tree(node.rel, commands)
+            target.remove_tree(resolved, commands)
             entry = None
         elif entry is not None and entry.kind != "dir":
-            target.remove_tree(node.rel, commands)
+            target.remove_tree(resolved, commands)
             entry = None
         if entry is None:
-            target.mkdir(node.rel, commands)
-            target.inode_field(node.rel, "mode", "040755", commands)
-            target.inode_field(node.rel, "uid", "0", commands)
-            target.inode_field(node.rel, "gid", "0", commands)
+            target.mkdir(resolved, commands)
+            target.inode_field(resolved, "mode", "040755", commands)
+            target.inode_field(resolved, "uid", "0", commands)
+            target.inode_field(resolved, "gid", "0", commands)
             label = (
                 existing_label.decode("utf-8", "replace")
                 if existing_label
-                else _ext4_label(target, partition, node.rel, "dir", resolver)
+                else _ext4_label(
+                    target, partition, node.rel, resolved, "dir", resolver
+                )
             )
-            target.labels[node.rel] = label
+            target.labels[resolved] = label
             overridden[node.rel] = {
                 "kind": "dir",
                 "mode": stat.S_IFDIR | 0o755,
@@ -1526,6 +1645,7 @@ def _apply_ext4_dir(
                 )
             )
             continue
+        resolved = target.resolve(child.rel)
         entry = target.lookup(child.rel)
         existing_label = target.label(child.rel) if entry is not None else None
         if entry is not None:
@@ -1563,9 +1683,11 @@ def _apply_ext4_dir(
         label = (
             existing_label.decode("utf-8", "replace")
             if existing_label
-            else _ext4_label(target, partition, child.rel, kind, resolver)
+            else _ext4_label(
+                target, partition, child.rel, resolved, kind, resolver
+            )
         )
-        target.labels[child.rel] = label
+        target.labels[resolved] = label
         overridden[child.rel] = {
             "kind": kind,
             "mode": mode,
@@ -1593,7 +1715,7 @@ def _apply_ext4(
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
-    target = _Ext4Target(path, log)
+    target = _Ext4Target(path, log, staging)
     commands: list[str] = []
     stats = {"removed": 0, "replaced": 0}
     removed = 0
@@ -1702,7 +1824,7 @@ def _verify_ext4_output(
     partition: str,
     log: Log,
 ) -> None:
-    target = _Ext4Target(path, log)
+    target = _Ext4Target(path, log, staging)
     checks = 0
     for rel, info in sorted(overridden.items()):
         if info.get("link_to") is not None:
