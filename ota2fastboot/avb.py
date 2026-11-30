@@ -581,6 +581,8 @@ class ErofsImage:
         self.block_size = 1 << block_size_bits
         self.root_nid = root_nid
         self.meta_block = meta_block
+        self.xattr_block = _xattr_block
+        self.feature_incompat = feature_incompat
         self.directory_block_size = 1 << (directory_block_bits or block_size_bits)
         self.lz4_zero_padding = bool(
             feature_incompat & _FEATURE_INCOMPAT_LZ4_0PADDING
