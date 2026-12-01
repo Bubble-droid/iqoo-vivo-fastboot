@@ -4,7 +4,7 @@
 > `.agents/works/font-patch/`，一次性文件放 `.agents/works/font-patch/tmp/`。
 
 日期：2026-12-01
-状态：实现与构建验证完成；实机刷入待确认
+状态：实现、构建与实机刷入验证完成；字体显示正常
 目标目录：`tools/font-patch/`
 
 ## 1. 目标
@@ -565,7 +565,7 @@ python3 -m ota2fastboot \
 - [x] M5 output：overrides 目录、硬链接、报告、dry-run、force。
 - [x] M6 单测：全部通过，`python3 -m unittest discover -s tools/font-patch/tests -v`。
 - [x] M7 真实 GSI 目录树验证；真实 GSI + OTA 组合验证。
-- [x] M8 构建与 AVB 验证（实机刷入需用户同意，未执行）。
+- [x] M8 构建、AVB 与实机刷入验证。
 - [x] M9 中英文 README、工具 README、计划归档与索引。
 - [x] M10 清理临时解包与验证镜像。
 
@@ -587,7 +587,7 @@ python3 -m ota2fastboot \
   与 `super` 布局会变化，跨版本刷机需整套分区一起刷。
 - **多机型**：只在 iQOO 9 Pro + crDroid GSI 上验证；其他 ROM 的配置结构、路径和
   保护规则需单独确认。
-- **未验证项**：实机字体效果、GMS 身份识别、TTC 在所有应用中的兼容性。
+- **未验证项**：GMS 身份识别、TTC 在所有应用中的兼容性、name 克隆影响。
 
 ## 17. 验收标准
 
@@ -643,10 +643,12 @@ Ran 36 tests ... OK
 - SELinux 标签为 `u:object_r:system_file:s0`，与 GSI 源文件及未修改字体一致
   （该 GSI 的字体本身即 `system_file`，不是 `system_font`）。
 
-### 18.5 未执行
+### 18.5 实机验证
 
-- 实机刷入与显示效果、GMS 身份识别、各应用 TTC 兼容性；
-- name 克隆的实机影响。
+- 后续混合来源构建（19.4）已实机刷入并进入系统；
+- 18.4 的纯 GSI 构建未单独刷入；
+- 字体显示已确认正常；GMS 身份识别、各应用 TTC 兼容性与 name 克隆的
+  实机影响仍未逐项核对。
 
 ## 19. 后续修正：混合来源的 product / system_ext
 
@@ -683,4 +685,20 @@ Ran 36 tests ... OK
   `GoogleSans-Regular.ttf`、`GoogleSans-Italic.ttf`、
   `GoogleSansFlex-Regular.ttf`；
 - 实际 overrides 26 个文件，120.7 MiB 唯一字节，21 个硬链接；
-- 未重新构建完整线刷包，未实机刷入。
+- 后续已重新构建完整线刷包并实机刷入，见 19.4。
+
+### 19.4 完整构建与实机刷入
+
+通过 `dev/build.sh` 先运行 font-patch 生成 overrides，再执行转换器：
+
+```bash
+exec "./dev/build.sh" \
+  --tool 'font-patch --font .android/fonts/porsche-none.ttf \
+    --ota {package} --gsi {gsi} --output {overrides} --force'
+```
+
+- 本次构建同时启用 `skip_mount.cfg` 分区删除：`product`、`system_ext`、
+  `oem` 不再写入 `super`，空间并入 `system`；
+- 完整线刷包构建、AVB 重签与校验通过；
+- 实机刷入成功并进入系统，字体显示正常；
+- `/proc/mounts` 下的 product / system_ext 来源尚未逐项复核。
