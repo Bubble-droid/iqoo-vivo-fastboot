@@ -69,14 +69,16 @@ def render_package_readme(
     platform_tools_bundled: bool,
     avb_stripped: bool,
     gsi: GsiInfo | None = None,
+    gsi_skipped: dict[str, int] | None = None,
 ) -> str:
     version = props.get("post-version", props.get("post-build-incremental", "unknown"))
     device = props.get("pre-device", "unknown")
     windows = target_platform == "windows"
     fix_cmd = ".\\fix-oem.cmd" if windows else "./fix-oem.sh"
+    dropped = gsi_skipped or {}
     oem_text = (
         f"未写入 `super`，刷机后仍可通过 `{fix_cmd}` 修复"
-        if oem_name == "none"
+        if oem_name == "none" or "oem" in dropped
         else f"`{oem_name}`"
     )
     if all_oem:
@@ -255,6 +257,23 @@ def render_package_readme(
             f"\n- `system` 来源: GSI `{gsi.fingerprint}` "
             f"(Android {gsi.release})"
         )
+        if dropped:
+            skipped_text = "、".join(
+                f"`/{name}`" for name in sorted(dropped)
+            )
+            mount_note = (
+                f"- GSI 的 `skip_mount.cfg` 声明运行时不挂载 {skipped_text}；"
+                "这些分区已从 `super` 删除，释放 "
+                f"{fmt_size(sum(dropped.values()))} 分配给 `system`。"
+                "运行时的 `product` / `system_ext` 等来自 GSI 内嵌副本。\n"
+                "- 其余动态分区（`vendor`、`odm`、`vendor_dlkm` 等）仍来自 "
+                "OTA。\n"
+            )
+        else:
+            mount_note = (
+                "- 其余动态分区（`vendor`、`product`、`system_ext`、`odm`、"
+                "`vendor_dlkm`）仍来自 OTA；GSI 未声明跳过这些挂载点时不删除。\n"
+            )
         gsi_note = (
             "\n## GSI\n\n"
             f"本包的 `system` 分区来自 GSI `{gsi.fingerprint}`，"
@@ -263,10 +282,7 @@ def render_package_readme(
             f"（SDK `{gsi.sdk if gsi.sdk is not None else 'unknown'}`）\n"
             "- 构建时已按需展开 sparse 镜像，并按 `super` 目标尺寸重算 "
             "AVB hashtree，再用包内密钥重签整条校验链。\n"
-            "- 其余动态分区（`vendor`、`product`、`system_ext`、`odm`、"
-            "`vendor_dlkm`）仍来自 OTA。本机 `super` 空间足够，默认不删除 "
-            "`product` / `system_ext`：它们带有设备专用配置，删除后可能影响"
-            "相机、显示、基带等厂商功能。\n"
+            f"{mount_note}"
             "- GSI 与厂商分区版本不匹配时可能无法开机；首次启动前建议清空 "
             "`userdata`。\n"
         )
@@ -371,6 +387,7 @@ def render_build_md(
     avb_patch: dict | None = None,
     gsi: GsiInfo | None = None,
     gsi_kernel: dict | None = None,
+    gsi_skipped: dict[str, int] | None = None,
     overrides: dict | None = None,
 ) -> str:
     del log  # kept for call-site symmetry with the other builders
@@ -461,6 +478,7 @@ def render_build_md(
 
     if gsi is not None:
         kernel = gsi_kernel or {}
+        dropped = gsi_skipped or {}
         lines += [
             "",
             "## GSI",
@@ -477,12 +495,32 @@ def render_build_md(
             f"| OTA boot kernel | `{kernel.get('firmware') or 'unknown'}` |",
             f"| kernel compatible | `{kernel.get('compatible')}` |",
             "",
-            "The GSI replaces the OTA `system` image. `vendor`, `product`,",
-            "`system_ext`, `odm` and `vendor_dlkm` stay from the OTA; they are",
-            "not deleted by default because the device-specific configuration",
-            "still matters and this `super` has enough room.",
-            "",
         ]
+        if dropped:
+            freed = sum(dropped.values())
+            lines += [
+                "The GSI `skip_mount.cfg` tells first-stage init not to mount",
+                "these partitions, so they were removed from `super` and their",
+                f"space ({fmt_size(freed)}) was given to `system`:",
+                "",
+                "| partition | freed (bytes) |",
+                "|-----------|---------------|",
+            ]
+            for name in sorted(dropped):
+                lines.append(f"| `{name}` | {dropped[name]} |")
+            lines += [
+                "",
+                "`product` and `system_ext` are served by the GSI's embedded",
+                "`/system/product` and `/system/system_ext` directories.",
+                "",
+            ]
+        else:
+            lines += [
+                "The GSI replaces the OTA `system` image. The other dynamic",
+                "partitions stay from the OTA; none of their mount points are",
+                "listed in the GSI `skip_mount.cfg`.",
+                "",
+            ]
 
     if overrides:
         partitions = overrides.get("partitions") or {}
@@ -746,9 +784,11 @@ def render_build_md(
             "select the variant that matches the phone.",
         ]
 
+    oem_in_super = oem_name != "none" and "oem" not in (gsi_skipped or {})
     lines += [
         "",
-        f"OEM variant in super: `{oem_name}` ({oem_note}).",
+        f"OEM variant: `{oem_name}` ({oem_note}); in super: "
+        f"{'yes' if oem_in_super else 'no'}.",
         f"VGC variant in super: `{vgc_name}` ({vgc_note}).",
         f"OEM repair variants packaged: {oem_variant_count}.",
         "",

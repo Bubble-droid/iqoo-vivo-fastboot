@@ -1563,7 +1563,18 @@ def resign_chain(
             for descriptor in original
             if descriptor["tag"] in (AVB_DESCRIPTOR_TAG_HASHTREE, AVB_DESCRIPTOR_TAG_HASH)
         ]
-        if modified & set(names):
+        present = [
+            name
+            for name in names
+            if raw_parts.get(name) is not None and raw_parts[name].is_file()
+        ]
+        missing = [name for name in names if name not in present]
+        if missing:
+            log(
+                "  vbmeta_system.img: dropping descriptors for partitions "
+                "not in this build: " + ", ".join(missing)
+            )
+        if modified & set(present):
             args = [
                 "make_vbmeta_image",
                 "--output",
@@ -1577,7 +1588,7 @@ def resign_chain(
                 "--padding_size",
                 "4096",
             ]
-            for name in names:
+            for name in present:
                 path = raw_parts.get(name)
                 if path is None or not path.is_file():
                     raise ToolError(
