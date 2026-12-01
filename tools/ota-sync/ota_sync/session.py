@@ -170,6 +170,7 @@ class SyncSession:
         self._last_bytes = 0
         self._last_time = time.monotonic()
         self._last_status: Optional[int] = None
+        self.verified = False
         self.tracks_db = bool(detection.db_row) and detection.db_matches_path
 
     # -- preparation -------------------------------------------------------
@@ -519,6 +520,43 @@ class SyncSession:
         self.state_path.unlink(missing_ok=True)
         self.part.unlink(missing_ok=True)
         log.info("已清理保命链接、看门狗文件与断点临时文件")
+
+    def abort(self) -> None:
+        """Best-effort cleanup after Ctrl+C or SIGTERM.
+
+        The updater must never stay frozen, so resume it even if some device
+        commands fail.  When the package already finished, remove everything;
+        otherwise keep the rescue links, ``.part`` and breakpoint state so a
+        rerun can resume.
+        """
+        finished = self.verified
+        try:
+            # Remove MARK before stopping the watchdog: its trap only cleans
+            # up when MARK and DONE both exist, and an unfinished package
+            # must keep its rescue links.
+            self.adb.shell(f"rm -f {quote(self.mark)}", timeout=20)
+        except AdbError as exc:
+            log.warn(f"删除冻结标记失败：{exc}")
+        self.stop_watchdog()
+        self.thaw()
+
+        if finished:
+            self.cleanup()
+            log.info("已中断；成品已校验，本次任务的保命链接与临时文件已清理")
+            return
+
+        try:
+            self.adb.shell(
+                f"rm -f {quote(self.watch_pid)} {quote(self.watch_log)} "
+                f"{quote(self.clean_path)} {quote(self.done_path)} "
+                f"{quote(WORK_DIR + '/probe_bounds.sh')} "
+                f"{quote(WORK_DIR + '/freeze_watch.sh')}",
+                timeout=20,
+            )
+        except AdbError as exc:
+            log.warn(f"设备端临时文件清理未完成：{exc}")
+        log.info("已中断；更新器已恢复，保命链接、.part 与断点状态已保留")
+        log.info("重跑本工具即可从断点续传")
 
     def stop_watchdog(self) -> None:
         try:
@@ -1028,6 +1066,7 @@ class SyncSession:
             )
 
         self.part.rename(self.dest)
+        self.verified = True
         self.state_path.unlink(missing_ok=True)
         log.info(f"完成：{self.dest}（{self.dest.stat().st_size:,} 字节）")
         if self.use_watch:
