@@ -289,6 +289,28 @@ def _print_plan(plan: Plan, json_mode: bool) -> None:
         )
 
 
+def _inside(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _check_output_location(
+    output: Path, sources: list[Path | None], dry_run: bool
+) -> None:
+    if dry_run:
+        return
+    for source in sources:
+        if source is None or not source.is_dir():
+            continue
+        if _inside(output, source):
+            raise FontPatchError(
+                f"--output must not be inside the read-only source: {source}"
+            )
+
+
 def _write_report(path: Path, data: dict, output: Path) -> None:
     try:
         path.resolve().relative_to(output.resolve())
@@ -325,6 +347,9 @@ def main(argv: list[str] | None = None) -> int:
             raise FontPatchError("pass --source, --ota or --gsi")
 
         auto_work = args.work_dir is None
+        _check_output_location(
+            args.output, [args.source, args.ota, args.gsi], args.dry_run
+        )
         work = args.work_dir or _default_work_dir()
         work.mkdir(parents=True, exist_ok=True)
         source = None
