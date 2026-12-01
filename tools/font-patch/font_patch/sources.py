@@ -1,0 +1,326 @@
+"""Source detection and read-only access to OTA, GSI and directory sources."""
+
+from __future__ import annotations
+
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ota2fastboot import gsi as gsi_module
+from ota2fastboot.constants import SPARSE_MAGIC
+from ota2fastboot.ota import parse_op_list
+from ota2fastboot.stream import extract_partition
+
+from .errors import FontPatchError
+from .log import Log
+from .tree import Tree, image_kind, open_tree
+
+DEFAULT_PARTITIONS = ("system", "product", "system_ext")
+
+
+@dataclass
+class PartitionRoot:
+    name: str
+    tree: Tree
+    prefix: str = ""
+
+    def path(self, rel: str) -> str:
+        rel = rel.strip("/")
+        if not rel:
+            return self.prefix or "/"
+        if self.prefix:
+            return f"/{self.prefix.strip('/')}/{rel}"
+        return f"/{rel}"
+
+    def close(self) -> None:
+        close = getattr(self.tree, "close", None)
+        if close is not None:
+            close()
+
+
+@dataclass
+class Source:
+    kind: str
+    partitions: dict[str, PartitionRoot]
+    work: Path | None = None
+    notes: list[str] = field(default_factory=list)
+
+    def close(self) -> None:
+        closed: set[int] = set()
+        for partition in self.partitions.values():
+            if id(partition.tree) in closed:
+                continue
+            closed.add(id(partition.tree))
+            partition.close()
+
+    def describe(self) -> list[str]:
+        lines = [f"source: {self.kind}"]
+        for name in DEFAULT_PARTITIONS:
+            partition = self.partitions.get(name)
+            if partition is None:
+                continue
+            root = partition.path("")
+            lines.append(f"  {name}: {root}")
+        lines.extend(f"  note: {note}" for note in self.notes)
+        return lines
+
+
+def _is_sparse(path: Path) -> bool:
+    try:
+        with path.open("rb") as stream:
+            magic = int.from_bytes(stream.read(4), "little")
+    except OSError:
+        return False
+    return magic == SPARSE_MAGIC
+
+
+def _is_ota_dir(path: Path) -> bool:
+    if (path / "META-INF" / "com" / "android" / "metadata").is_file():
+        return True
+    return any(path.glob("*.transfer.list"))
+
+
+def _is_gsi_dir(path: Path) -> bool:
+    return (path / "system.img").is_file()
+
+
+def _is_image_set(path: Path) -> bool:
+    return any(
+        (path / f"{name}.img").is_file() for name in DEFAULT_PARTITIONS
+    )
+
+
+def _is_multi_image_set(path: Path) -> bool:
+    # A directory with system.img plus product/system_ext is a set of raw
+    # partition images, not a GSI that only carries system.
+    return _is_image_set(path) and (
+        (path / "product.img").is_file() or (path / "system_ext.img").is_file()
+    )
+
+
+def _is_tree(path: Path) -> bool:
+    if (path / "system" / "etc").is_dir():
+        return True
+    if (path / "system" / "fonts").is_dir():
+        return True
+    return (path / "etc").is_dir() and (path / "fonts").is_dir()
+
+
+def _root_prefix(tree: Tree, partition: str) -> str:
+    """Return the in-image prefix of the partition's logical root."""
+
+    if partition == "system":
+        if tree.is_dir("/system/fonts") or tree.is_file("/system/build.prop"):
+            return "system"
+        return ""
+    # A product / system_ext image normally has /etc and /fonts at its root,
+    # but tolerate an image that kept the system-as-root wrapper.
+    if tree.is_dir("/system/fonts"):
+        return "system"
+    return ""
+
+
+def _open_partition_image(path: Path, name: str) -> PartitionRoot:
+    tree = open_tree(path)
+    return PartitionRoot(name=name, tree=tree, prefix=_root_prefix(tree, name))
+
+
+def _open_tree_source(path: Path) -> Source:
+    tree = open_tree(path)
+    if (path / "system" / "etc").is_dir() or (path / "system" / "fonts").is_dir():
+        partitions = {
+            "system": PartitionRoot("system", tree, "system"),
+        }
+        if tree.is_dir("/system/product"):
+            partitions["product"] = PartitionRoot("product", tree, "system/product")
+        if tree.is_dir("/system/system_ext"):
+            partitions["system_ext"] = PartitionRoot(
+                "system_ext", tree, "system/system_ext"
+            )
+        return Source(kind=f"directory tree ({path})", partitions=partitions)
+
+    partitions = {"system": PartitionRoot("system", tree, "")}
+    if tree.is_dir("/product"):
+        partitions["product"] = PartitionRoot("product", tree, "product")
+    if tree.is_dir("/system_ext"):
+        partitions["system_ext"] = PartitionRoot("system_ext", tree, "system_ext")
+    return Source(kind=f"system partition tree ({path})", partitions=partitions)
+
+
+def _extract_ota_partitions(
+    path: Path,
+    wanted: set[str],
+    work: Path,
+    log: Log,
+) -> dict[str, Path]:
+    op_list = path / "dynamic_partitions_op_list"
+    sizes: dict[str, int] = {}
+    if op_list.is_file():
+        sizes, _groups = parse_op_list(op_list)
+
+    parts_dir = work / "parts"
+    parts_dir.mkdir(parents=True, exist_ok=True)
+    extracted: dict[str, Path] = {}
+    for name in DEFAULT_PARTITIONS:
+        if name not in wanted:
+            continue
+        transfer = path / f"{name}.transfer.list"
+        if not transfer.is_file():
+            log.debug(f"  {name}: no transfer list, skipped")
+            continue
+        target = parts_dir / f"{name}.img"
+        log.info(f"  extracting {name}.img")
+        extract_partition(name, transfer, target, sizes.get(name, 0), log)
+        extracted[name] = target
+    return extracted
+
+
+def _open_ota(
+    path: Path,
+    wanted: set[str],
+    work: Path,
+    log: Log,
+    require_system: bool = True,
+) -> Source:
+    extracted = _extract_ota_partitions(path, wanted, work, log)
+    if require_system and "system" not in extracted:
+        raise FontPatchError(
+            "the OTA source has no system transfer list; pass --gsi or use a "
+            "different source"
+        )
+    partitions = {}
+    for name, image in extracted.items():
+        partitions[name] = _open_partition_image(image, name)
+    return Source(kind=f"update-full OTA ({path.name})", partitions=partitions)
+
+
+def _open_image_set(path: Path, wanted: set[str]) -> Source:
+    partitions = {}
+    for name in DEFAULT_PARTITIONS:
+        if name not in wanted:
+            continue
+        image = path / f"{name}.img"
+        if image.is_file():
+            partitions[name] = _open_partition_image(image, name)
+    if "system" not in partitions:
+        raise FontPatchError(f"no system.img in {path}")
+    return Source(kind=f"raw partition images ({path})", partitions=partitions)
+
+
+def _open_gsi(
+    path: Path,
+    work: Path,
+    log: Log,
+) -> Source:
+    log.info(f"  inspecting GSI: {path.name}")
+    info = gsi_module.inspect_gsi(path, log)
+    if info.sparse:
+        target = work / "gsi-system.img"
+        log.info("  expanding sparse GSI")
+        gsi_module.prepare_gsi(info, target, log)
+        image = target
+    else:
+        image = info.image
+
+    system = _open_partition_image(image, "system")
+    partitions = {"system": system}
+    if system.prefix == "system":
+        if system.tree.is_dir("/system/product"):
+            partitions["product"] = PartitionRoot(
+                "product", system.tree, "system/product"
+            )
+        if system.tree.is_dir("/system/system_ext"):
+            partitions["system_ext"] = PartitionRoot(
+                "system_ext", system.tree, "system/system_ext"
+            )
+    else:
+        if system.tree.is_dir("/product"):
+            partitions["product"] = PartitionRoot("product", system.tree, "product")
+        if system.tree.is_dir("/system_ext"):
+            partitions["system_ext"] = PartitionRoot(
+                "system_ext", system.tree, "system_ext"
+            )
+    return Source(kind=f"GSI ({path.name})", partitions=partitions)
+
+
+def detect_source(path: Path) -> str:
+    if path.is_file():
+        if _is_sparse(path) or image_kind(path):
+            return "gsi"
+        raise FontPatchError(
+            f"unsupported source file: {path} (expected an ext4 / EROFS / "
+            "sparse system image)"
+        )
+    if not path.is_dir():
+        raise FontPatchError(f"source not found: {path}")
+    if _is_ota_dir(path):
+        return "ota"
+    if _is_multi_image_set(path):
+        return "images"
+    if _is_gsi_dir(path):
+        return "gsi"
+    if _is_image_set(path):
+        return "images"
+    if _is_tree(path):
+        return "tree"
+    raise FontPatchError(
+        f"cannot recognise source {path}; expected an update-full directory, "
+        "a GSI image/directory, raw system.img/product.img files, or an "
+        "extracted system tree"
+    )
+
+
+def open_source(
+    source: Path | None,
+    ota: Path | None,
+    gsi: Path | None,
+    partitions: set[str],
+    work: Path,
+    log: Log,
+) -> Source:
+    if source is not None and (ota is not None or gsi is not None):
+        raise FontPatchError("--source cannot be combined with --ota / --gsi")
+    if source is None and ota is None and gsi is None:
+        raise FontPatchError("pass --source, --ota or --gsi")
+
+    if source is not None:
+        kind = detect_source(source)
+        if kind == "ota":
+            return _open_ota(source, partitions, work, log)
+        if kind == "gsi":
+            return _open_gsi(source, work, log)
+        if kind == "images":
+            return _open_image_set(source, partitions)
+        return _open_tree_source(source)
+
+    # ``--ota`` and ``--gsi`` mirror the converter: the GSI supplies system,
+    # the OTA supplies product / system_ext unless it does not have them.
+    ota_partitions = set(partitions)
+    if gsi is not None and ota is not None:
+        ota_partitions.discard("system")
+
+    source_result: Source | None = None
+    if ota is not None:
+        source_result = _open_ota(
+            ota, ota_partitions, work, log, require_system=gsi is None
+        )
+    if gsi is not None:
+        gsi_result = _open_gsi(gsi, work, log)
+        if source_result is None:
+            source_result = gsi_result
+        else:
+            source_result.partitions["system"] = gsi_result.partitions["system"]
+            for name in ("product", "system_ext"):
+                if name not in source_result.partitions:
+                    part = gsi_result.partitions.get(name)
+                    if part is not None:
+                        source_result.partitions[name] = part
+            source_result.kind += " + GSI system"
+            gsi_result.partitions.pop("system", None)
+    assert source_result is not None
+    return source_result
+
+
+def cleanup_work(work: Path) -> None:
+    if work.is_dir():
+        shutil.rmtree(work, ignore_errors=True)
