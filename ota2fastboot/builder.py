@@ -6,7 +6,7 @@ import argparse
 import json
 import shutil
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from common.util import fmt_size, sha256_file
@@ -31,7 +31,12 @@ from .gsi import (
 )
 from .log import Log
 from .ota import TransferList, parse_op_list, read_props
-from .overrides import apply_overrides, describe_plan, load_overrides
+from .overrides import (
+    apply_overrides,
+    describe_plan,
+    detect_gsi_skipped_partitions,
+    load_overrides,
+)
 from .package import check_script_contract, copy_scripts, write_package_env
 from .report import (
     collect_records,
@@ -63,6 +68,7 @@ class SuperPlan:
     device_size: int
     device_size_source: str
     gsi: GsiInfo | None = None
+    dropped: dict[str, int] = field(default_factory=dict)
 
 
 def build(args: argparse.Namespace) -> int:
@@ -177,6 +183,39 @@ def _load_props(package: Path, log: Log) -> dict[str, str]:
     return props
 
 
+def _drop_skipped(
+    sizes: dict[str, int],
+    groups: dict[str, str],
+    skipped: set[str],
+    log: Log,
+) -> dict[str, int]:
+    """Remove skipped logical partitions and give their bytes to system."""
+
+    dropped: dict[str, int] = {}
+    for name in sorted(set(skipped)):
+        if name == "system" or name not in sizes:
+            continue
+        dropped[name] = sizes.pop(name)
+        groups.pop(name, None)
+    if not dropped:
+        return {}
+
+    freed = sum(dropped.values())
+    old = sizes["system"]
+    sizes["system"] = old + freed
+    log(
+        "  dropping partitions the GSI does not mount: "
+        + ", ".join(
+            f"/{name} ({fmt_size(size)})" for name, size in dropped.items()
+        )
+    )
+    log(
+        f"  reclaimed {fmt_size(freed)}; system partition grown: "
+        f"{fmt_size(old)} -> {fmt_size(sizes['system'])}"
+    )
+    return dropped
+
+
 def plan_super(
     package: Path,
     props: dict[str, str],
@@ -186,6 +225,7 @@ def plan_super(
     device: DeviceInfo | None,
     log: Log,
     gsi: GsiInfo | None = None,
+    skipped: set[str] | None = None,
 ) -> SuperPlan:
     op_list = package / "dynamic_partitions_op_list"
     if not op_list.is_file():
@@ -231,6 +271,10 @@ def plan_super(
     vm_transfer = TransferList(vm_tl) if vm_tl.is_file() else None
     vm_size = vm_transfer.max_block * BLOCK if vm_transfer else 0
 
+    dropped: dict[str, int] = {}
+    if gsi is not None and skipped:
+        dropped = _drop_skipped(sizes, groups, skipped, log)
+
     if gsi is not None:
         if "system" not in sizes:
             raise ToolError("the OTA has no system partition for --gsi")
@@ -245,7 +289,7 @@ def plan_super(
             sizes["system"] = grown
         else:
             log(
-                f"  system partition: keeping OTA size {fmt_size(current)} "
+                f"  system partition: keeping planned size {fmt_size(current)} "
                 f"(GSI needs {fmt_size(needed)})"
             )
 
@@ -300,6 +344,7 @@ def plan_super(
         device_size=device_size,
         device_size_source=device_size_source,
         gsi=gsi,
+        dropped=dropped,
     )
 
 
@@ -777,6 +822,21 @@ def _run(
         gsi = inspect_gsi(args.gsi, log)
         gsi_kernel = check_kernel(gsi, _ota_boot_image(package), log)
 
+    skipped: set[str] = set()
+    if gsi is not None:
+        if getattr(args, "keep_skipped_partitions", False):
+            log("  GSI skip_mount.cfg: ignored (--keep-skipped-partitions)")
+        elif gsi.sparse:
+            if args.dry_run:
+                log(
+                    "  GSI skip_mount.cfg: cannot inspect a sparse image in "
+                    "--dry-run; keeping all OTA partitions"
+                )
+            else:
+                log("  GSI skip_mount.cfg: inspecting after sparse expansion")
+        else:
+            skipped = detect_gsi_skipped_partitions(gsi.image, log)
+
     if args.overrides is not None:
         if args.no_super:
             raise ToolError("--overrides needs super.img; drop --no-super")
@@ -804,6 +864,7 @@ def _run(
         device,
         log,
         gsi=gsi,
+        skipped=skipped,
     )
     models = model_candidates(props)
     package_models = _package_models(models, device)
@@ -830,7 +891,9 @@ def _run(
 
     overrides_plan = None
     if args.overrides is not None:
-        overrides_plan = load_overrides(args.overrides, set(plan.sizes))
+        overrides_plan = load_overrides(
+            args.overrides, set(plan.sizes) | set(plan.dropped)
+        )
         log("=== overrides ===")
         lines = describe_plan(overrides_plan)
         if lines:
@@ -861,6 +924,18 @@ def _run(
 
     if gsi is not None:
         prepare_gsi(gsi, raw_dir / "system.img", log)
+        if gsi.sparse and not getattr(args, "keep_skipped_partitions", False):
+            extra = detect_gsi_skipped_partitions(raw_dir / "system.img", log)
+            new = _drop_skipped(plan.sizes, plan.groups, extra, log)
+            if new:
+                plan.dropped.update(new)
+                log(
+                    "super partitions after GSI skips: "
+                    + ", ".join(
+                        f"{name}={fmt_size(size)}"
+                        for name, size in sorted(plan.sizes.items())
+                    )
+                )
         if gsi_kernel is None or gsi_kernel.get("required") is None:
             # A sparse image without a sidecar build.prop can only be read
             # after simg2img has expanded it.
@@ -1038,6 +1113,7 @@ def _run(
                 platform_tools_bundled=bool(platform_tools),
                 avb_stripped=avb_stripped,
                 gsi=gsi,
+                gsi_skipped=plan.dropped,
             ),
             encoding="utf-8",
         )
@@ -1076,6 +1152,7 @@ def _run(
             avb_patch=avb_patch,
             gsi=gsi,
             gsi_kernel=gsi_kernel,
+            gsi_skipped=plan.dropped,
             overrides=overrides_report,
         ),
         encoding="utf-8",
@@ -1101,6 +1178,7 @@ def _run(
         "super_device_size": plan.device_size,
         "super_device_size_source": plan.device_size_source,
         "super_partitions": plan.sizes,
+        "gsi_skipped_partitions": plan.dropped,
         "gsi": gsi.to_dict() if gsi else None,
         "gsi_kernel": gsi_kernel,
         "devcfg_type": devcfg_type,

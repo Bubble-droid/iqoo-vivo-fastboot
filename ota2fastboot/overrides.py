@@ -17,6 +17,7 @@ rebuilt with ``mkfs.erofs``.
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import os
 import re
@@ -53,6 +54,23 @@ PARTITION_MOUNTS = {
     "vendor_dlkm": "/vendor_dlkm",
     "odm": "/odm",
 }
+GSI_LOGICAL_PARTITIONS = (
+    "system",
+    "system_ext",
+    "product",
+    "vendor",
+    "vendor_dlkm",
+    "odm",
+    "oem",
+    "vgc",
+)
+# The first-stage config lives under system_ext, which itself sits under
+# /system in a system-as-root GSI.  The other paths cover older layouts.
+SKIP_MOUNT_CONFIGS = (
+    "system/system_ext/etc/init/config/skip_mount.cfg",
+    "system_ext/etc/init/config/skip_mount.cfg",
+    "system/etc/init/config/skip_mount.cfg",
+)
 DEFAULT_LABELS = {
     "system": "u:object_r:system_file:s0",
     "system_ext": "u:object_r:system_file:s0",
@@ -543,6 +561,7 @@ def _load_context_texts(
     raw_parts: dict[str, Path],
     partitions: set[str],
     log: Log,
+    layout: OverrideLayout | None = None,
 ) -> dict[str, list[str]]:
     texts: dict[str, list[str]] = {name: [] for name in partitions}
     if shutil.which("dump.erofs") is None or shutil.which("debugfs") is None:
@@ -578,6 +597,26 @@ def _load_context_texts(
                 log(f"  {partition}: loaded {rel}")
         if partition != "system" and base:
             texts[partition].extend(base)
+
+    if layout is not None and system is not None:
+        filesystem = _image_fs(system)
+        for source, prefix in sorted(layout.redirects.items()):
+            for rel in CONTEXT_FILES.get(source, ()):
+                target_rel = f"{prefix}/{rel}"
+                if filesystem == "erofs":
+                    data = _read_erofs_file(system, target_rel)
+                elif filesystem == "ext4":
+                    data = _read_ext4_file(system, target_rel)
+                else:
+                    data = None
+                if data:
+                    texts.setdefault("system", []).append(
+                        data.decode("utf-8", "replace")
+                    )
+                    log(
+                        f"  system: loaded {target_rel} "
+                        f"(for redirected {source})"
+                    )
     return texts
 
 
@@ -2069,6 +2108,62 @@ def _link_destination(target: str) -> str:
     return posixpath.normpath(posixpath.join("/", target))
 
 
+def detect_gsi_skipped_partitions(system: Path, log: Log) -> set[str]:
+    """Partitions the GSI's ``skip_mount.cfg`` tells first-stage init to skip.
+
+    AOSP reads ``/system_ext/etc/init/config/skip_mount.cfg`` after switching
+    root to the GSI ``system`` partition and removes every fstab entry whose
+    mount point matches one of the glob patterns.  A matching logical
+    partition is therefore never mounted at runtime.
+    """
+
+    filesystem = _image_fs(system)
+    if filesystem == "ext4":
+        if shutil.which("debugfs") is None:
+            log("  GSI skip_mount.cfg: skipped (debugfs not found)")
+            return set()
+        reader = _read_ext4_file
+    elif filesystem == "erofs":
+        if shutil.which("dump.erofs") is None:
+            log("  GSI skip_mount.cfg: skipped (dump.erofs not found)")
+            return set()
+        reader = _read_erofs_file
+    else:
+        return set()
+
+    text: str | None = None
+    config = ""
+    for rel in SKIP_MOUNT_CONFIGS:
+        data = reader(system, rel)
+        if data is not None:
+            text = data.decode("utf-8", "replace")
+            config = "/" + rel
+            break
+    if text is None:
+        log("  GSI skip_mount.cfg: not found; keeping all OTA partitions")
+        return set()
+
+    patterns = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    skipped = {
+        name
+        for name in GSI_LOGICAL_PARTITIONS
+        if name != "system"
+        and any(fnmatch.fnmatchcase(f"/{name}", pattern) for pattern in patterns)
+    }
+    if skipped:
+        log(
+            f"  GSI skip_mount.cfg ({config}): "
+            + ", ".join("/" + name for name in sorted(skipped))
+        )
+    else:
+        log(f"  GSI skip_mount.cfg ({config}): no matching logical partitions")
+    return skipped
+
+
 def detect_layout(
     raw_parts: dict[str, Path],
     work: Path,
@@ -2570,7 +2665,7 @@ def apply_overrides(
             "sizes": dict(sizes) if sizes else None,
         }
 
-    context_texts = _load_context_texts(raw_parts, partitions, log)
+    context_texts = _load_context_texts(raw_parts, partitions, log, layout)
     report: dict = {
         "partitions": {},
         "grown": [],

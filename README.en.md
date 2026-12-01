@@ -83,7 +83,7 @@ All five must hold before the package is a good fit for this tool.
 - **No MediaTek support.** The firmware map, `devcfg` handling and partition names are Qualcomm-specific.
 - **It does not determine the `super` size automatically.** The default is 14 GiB (iQOO 9 / 9 Pro); other devices need an explicit `--device-size` or `--probe-device`.
 - **Booting is not guaranteed across models or versions.** OEM / VGC identity, bootloader and anti-rollback state may differ between batches.
-- **A GSI is not guaranteed to boot.** `--gsi` only replaces `system`; `vendor`, `product`, `system_ext` and `odm` still come from the OTA. A cross-version GSI or an insufficient kernel baseline may stop at `bpfloader` or the boot animation.
+- **A GSI is not guaranteed to boot.** `--gsi` only replaces `system`; `vendor`, `odm` and the other partitions still come from the OTA. Logical partitions that the GSI's `skip_mount.cfg` says not to mount (for example `product`, `system_ext` and `oem`) are removed from `super` and their space goes to `system`; `--keep-skipped-partitions` keeps the old layout. A cross-version GSI or an insufficient kernel baseline may stop at `bpfloader` or the boot animation.
 - **Anti-rollback is not bypassed.** A bootloader downgrade may be refused.
 - **Data is not wiped automatically.** The flash scripts ask before rebooting and keep data by default; wiping removes all apps and files.
 - **The build host is verified on Linux only.** macOS is untested; Windows is a flash-side target with no build workflow.
@@ -379,6 +379,7 @@ When diagnosing, note that vivo retail builds hide the IMEI from plain `adb shel
 | `--vgc NAME\|auto\|none` | VGC variant placed in `super`. Default `auto`: uses the `--probe-device` identity, otherwise `V000` |
 | `--device-size SIZE` | Device `super` partition size. Default `15032385536` (14 GiB, iQOO 9 / 9 Pro); `--probe-device` uses the phone value |
 | `--gsi PATH` | Replace `system` with a GSI: `PATH` is a `system.img` or a directory containing it. Sparse images are expanded, the logical `system` partition grows when needed, and the hashtree / AVB chain is re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
+| `--keep-skipped-partitions` | With `--gsi`: keep OTA logical partitions that `skip_mount.cfg` says not to mount instead of dropping them and giving their space to `system` |
 | `--overrides DIR` | Build-time file overrides: `DIR` contains `system/`, `system_ext/`, `product/`, `vendor/`, `vendor_dlkm/` and/or `odm/`; `.replace` / `.remove` markers and top-level `remove.txt` / `replace.txt` are supported. Changed partitions get fresh hashtrees and a re-signed AVB chain; requires `--avb-key` and cannot be combined with `--keep-avb` or `--no-super` |
 | `--no-grow-overrides` | With `--overrides`: do not grow a logical partition to fit the payload; fail instead when the free space is too small |
 | `--devcfg-type auto\|0\|1` | `0` packages `devcfg.mbn`, `1` packages `devcfg_overlay1.mbn`; `auto` reads `ro.vivo.boot.devcfg_type` when probing, otherwise uses `0` |
@@ -449,7 +450,7 @@ Examples:
 
 ## Using a GSI
 
-`--gsi` puts the GSI `system` image into `super`; the other dynamic partitions still come from the OTA:
+`--gsi` puts the GSI `system` image into `super`; dynamic partitions the GSI does not skip still come from the OTA:
 
 ```bash
 ./ota2fastboot.py /path/to/<full-ota> \
@@ -459,10 +460,10 @@ Examples:
 ```
 
 - **Input**: a directory (reads `system.img` and `build.prop`) or a `system.img` file. The image may be sparse or raw; sparse images are expanded with `simg2img` and copied into the build directory, so the source GSI is never modified.
-- **Partition size**: the OTA `system` logical partition size is kept when the GSI fits; it is grown on a 4 KiB boundary only when needed, then the `super` total is checked again. A smaller GSI does not shrink the partition, keeping the `super` layout stable.
+- **Partition size**: the OTA `system` logical partition size is kept when the GSI fits; it is grown on a 4 KiB boundary only when needed, then the `super` total is checked again. A smaller GSI does not shrink the partition, keeping the `super` layout stable; space from partitions removed by `skip_mount.cfg` is added to `system`.
 - **AVB**: the GSI's hashtree / footer is signed by another key. The build runs `erase_footer`, recomputes the hashtree for the target partition size, and re-signs `system`, `vbmeta_system` and the top-level `vbmeta` with `--avb-key`. Therefore `--gsi` cannot be used with `--keep-avb`.
 - **Kernel baseline**: the GSI `build.prop` Android SDK is mapped to a baseline (Android 15/16 -> 5.10, Android 17+ -> 5.15) and compared with the OTA `boot.img` kernel. A lower device kernel only prints a warning; such a GSI usually reboots at `bpfloader`.
-- **No `product` / `system_ext` deletion**: the AOSP and crDroid GSI guides only suggest `delete-logical-partition product` when the `system` partition is too small. This device has a 14 GiB `super`, a 3.2 GiB `system` partition and a 1.8 GiB GSI, so there is enough room; `product`, `system_ext`, `odm` and `vendor_dlkm` keep device-specific configuration and are retained by default. The build only fails when `--device-size` is too small even after growing `system`.
+- **Unmounted partitions are dropped**: the build reads `system_ext/etc/init/config/skip_mount.cfg` from the GSI and matches logical partition mount points with AOSP glob semantics. The crDroid GSI skips `/product`, `/system_ext` and `/oem`, so these OTA partitions are no longer written to `super`; their space is given to `system` (about 1.7 GiB in the reference build). Runtime `product` / `system_ext` come from the GSI's embedded copies. Without the file or a match the old layout is kept; `--keep-skipped-partitions` forces all OTA partitions to stay. A sparse GSI is not expanded during `--dry-run`, so it cannot be inspected and keeps every partition.
 - **Data**: a GSI may not boot with incompatible vendor data or encryption state; wipe `userdata` before the first boot. The flash script asks before rebooting.
 
 References: AOSP [GSI flashing requirements](https://source.android.com/setup/build/gsi#flashing-gsis) and the [crDroid GSI Treble README](https://github.com/Doze-off/crdroid_gsi_treble/blob/16.2/README.mkdn).

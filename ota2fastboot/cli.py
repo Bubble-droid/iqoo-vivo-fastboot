@@ -59,6 +59,15 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--keep-skipped-partitions",
+        action="store_true",
+        help=(
+            "with --gsi: keep logical partitions that the GSI skip_mount.cfg "
+            "says not to mount instead of dropping them and giving their "
+            "space to system"
+        ),
+    )
+    parser.add_argument(
         "--overrides",
         type=Path,
         metavar="DIR",
