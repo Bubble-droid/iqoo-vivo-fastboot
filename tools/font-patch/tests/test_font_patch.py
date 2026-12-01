@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOL_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = TOOL_DIR.parents[1]
@@ -18,6 +19,7 @@ for path in (str(TOOL_DIR), str(REPO_ROOT)):
         sys.path.insert(0, path)
 
 from font_patch import cli  # noqa: E402
+from font_patch import sources as sources_module  # noqa: E402
 from font_patch.config import apply_patch, parse_config  # noqa: E402
 from font_patch.errors import FontPatchError  # noqa: E402
 from font_patch.log import Log  # noqa: E402
@@ -33,7 +35,15 @@ from font_patch.sfnt import (  # noqa: E402
     table_checksum,
     wrap_ttc,
 )
-from font_patch.sources import detect_source, open_source  # noqa: E402
+from font_patch.sources import (  # noqa: E402
+    PartitionRoot,
+    Source,
+    _gsi_owned_partitions,
+    _gsi_skipped_mounts,
+    detect_source,
+    open_source,
+)
+from font_patch.tree import open_tree  # noqa: E402
 
 _EMPTY_LOG = Log(verbose=False)
 
@@ -307,6 +317,142 @@ class SourceDetectTest(unittest.TestCase):
 
         with self.assertRaises(FontPatchError):
             detect_source(self.root)
+
+
+class MixedSourceTest(unittest.TestCase):
+    """GSI skip_mount.cfg decides which embedded partitions win."""
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def _gsi(
+        self,
+        skip: str | None = None,
+        embedded: set[str] | None = None,
+    ) -> Source:
+        embedded = embedded if embedded is not None else {"product", "system_ext"}
+        root = self.root / "gsi"
+        (root / "system/fonts").mkdir(parents=True, exist_ok=True)
+        for name in sorted(embedded):
+            (root / "system" / name / "fonts").mkdir(parents=True, exist_ok=True)
+        if skip is not None:
+            cfg = root / "system/system_ext/etc/init/config/skip_mount.cfg"
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text(skip, encoding="utf-8")
+        tree = open_tree(root)
+        partitions = {"system": PartitionRoot("system", tree, "system")}
+        for name in ("product", "system_ext"):
+            if (root / "system" / name).is_dir():
+                partitions[name] = PartitionRoot(name, tree, f"system/{name}")
+        return Source(kind="GSI (test)", partitions=partitions)
+
+    def _ota(self) -> Source:
+        root = self.root / "ota"
+        (root / "etc").mkdir(parents=True, exist_ok=True)
+        (root / "fonts").mkdir(parents=True, exist_ok=True)
+        tree = open_tree(root)
+        return Source(
+            kind="OTA (test)",
+            partitions={
+                "product": PartitionRoot("product", tree, ""),
+                "system_ext": PartitionRoot("system_ext", tree, ""),
+            },
+        )
+
+    def test_skip_mount_parses_only_top_level_entries(self) -> None:
+        gsi = self._gsi(
+            skip=(
+                "# comment\n"
+                "/oem\n"
+                "/product\n"
+                "/system_ext\n"
+                "/product/*\n"
+                "  /system_ext/*  \n"
+                "/system/*\n"
+            )
+        )
+        self.assertEqual(_gsi_skipped_mounts(gsi), {"product", "system_ext"})
+
+    def test_skip_mount_honours_glob_patterns(self) -> None:
+        gsi = self._gsi(skip="/prod*\n/system_ext\n")
+        self.assertEqual(_gsi_skipped_mounts(gsi), {"product", "system_ext"})
+
+    def test_skip_mount_missing_is_empty(self) -> None:
+        self.assertEqual(_gsi_skipped_mounts(self._gsi()), set())
+
+    def test_owned_requires_skip_and_embedded_copy(self) -> None:
+        gsi = self._gsi(skip="/product\n/system_ext\n", embedded={"system_ext"})
+        self.assertEqual(_gsi_owned_partitions(gsi), {"system_ext"})
+
+    def test_mixed_source_uses_ota_when_not_skipped(self) -> None:
+        gsi = self._gsi()  # embeds product / system_ext but has no skip cfg
+        gsi_system = gsi.partitions["system"]
+        ota = self._ota()
+        with mock.patch.object(
+            sources_module, "_open_gsi", return_value=gsi
+        ), mock.patch.object(
+            sources_module, "_open_ota", return_value=ota
+        ) as ota_mock:
+            result = open_source(
+                None,
+                self.root / "ota",
+                self.root / "gsi",
+                {"system", "product", "system_ext"},
+                self.root / "work",
+                _EMPTY_LOG,
+            )
+        self.assertEqual(ota_mock.call_args.args[1], {"product", "system_ext"})
+        self.assertIs(result.partitions["product"], ota.partitions["product"])
+        self.assertIs(result.partitions["system"], gsi_system)
+
+    def test_mixed_source_uses_gsi_copy_when_skipped(self) -> None:
+        gsi = self._gsi(skip="/product\n/system_ext\n")
+        with mock.patch.object(
+            sources_module, "_open_gsi", return_value=gsi
+        ), mock.patch.object(
+            sources_module, "_open_ota", return_value=self._ota()
+        ) as ota_mock:
+            result = open_source(
+                None,
+                self.root / "ota",
+                self.root / "gsi",
+                {"system", "product", "system_ext"},
+                self.root / "work",
+                _EMPTY_LOG,
+            )
+        ota_mock.assert_not_called()
+        self.assertIs(result, gsi)
+        self.assertIs(result.partitions["product"], gsi.partitions["product"])
+        self.assertIs(
+            result.partitions["system_ext"], gsi.partitions["system_ext"]
+        )
+        self.assertTrue(any("skip_mount.cfg" in note for note in result.notes))
+
+    def test_mixed_source_partial_skip(self) -> None:
+        gsi = self._gsi(skip="/product\n", embedded={"product", "system_ext"})
+        ota = self._ota()
+        with mock.patch.object(
+            sources_module, "_open_gsi", return_value=gsi
+        ), mock.patch.object(
+            sources_module, "_open_ota", return_value=ota
+        ) as ota_mock:
+            result = open_source(
+                None,
+                self.root / "ota",
+                self.root / "gsi",
+                {"system", "product", "system_ext"},
+                self.root / "work",
+                _EMPTY_LOG,
+            )
+        self.assertEqual(ota_mock.call_args.args[1], {"system_ext"})
+        self.assertIs(result.partitions["product"], gsi.partitions["product"])
+        self.assertIs(
+            result.partitions["system_ext"], ota.partitions["system_ext"]
+        )
 
 
 class ConfigTest(unittest.TestCase):

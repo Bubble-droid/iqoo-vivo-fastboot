@@ -59,8 +59,10 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
 
 - `--ota DIR`：从 OTA 提取 `system`、`product`、`system_ext`；
 - `--gsi IMG`：system 取自 GSI；
-- `--ota DIR --gsi IMG`：system 取自 GSI，product / system_ext 取自 OTA，
-  与转换器的实际构建方式一致。
+- `--ota DIR --gsi IMG`：system 取自 GSI。product / system_ext 默认取自 OTA；
+  若 GSI 的 `skip_mount.cfg` 声明跳过这两个挂载点（并内嵌了
+  `/system/product`、`/system/system_ext`），则改取 GSI 内嵌副本，因为运行时
+  实际可见的就是它们。
 
 OTA 分区只解到 `--work-dir`。默认目录为
 `.agents/tmp/font-patch/<时间戳>-<pid>/`，结束后自动清理；显式指定的
@@ -69,6 +71,9 @@ OTA 分区只解到 `--work-dir`。默认目录为
 
 GSI 内 `/product`、`/system_ext` 常是指向 `/system/...` 的符号链接。工具按逻辑
 分区路径处理，输出仍写成 `product/`、`system_ext/`，由转换器负责映射回镜像。
+混合来源时会读取 `system_ext/etc/init/config/skip_mount.cfg`，判断 GSI 是否在
+first-stage 跳过挂载 OTA 的 `product` / `system_ext`；跳过时对应分区取自 GSI，
+并在 plan 的 source note 中注明。
 
 ## 替换范围
 
@@ -177,7 +182,8 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - sfnt / TTC 解析、cmap format 4 / 12、`fvar` 轴、name 合并、校验和；
 - 配置解析与轴 / `index` / `postScriptName` 改写；
 - 保护槽位、四种 scope、字形覆盖、include / exclude、主题字体；
-- overrides 结构、硬链接、name 克隆、`--force`、dry-run 与 JSON 报告。
+- overrides 结构、硬链接、name 克隆、`--force`、dry-run 与 JSON 报告；
+- 混合来源的 `skip_mount.cfg` 解析与 GSI 内嵌 product / system_ext 选择。
 
 真实样本验证需要本机已有解出的 GSI 或 OTA：
 

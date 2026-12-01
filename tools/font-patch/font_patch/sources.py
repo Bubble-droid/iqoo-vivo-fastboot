@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -243,6 +244,48 @@ def _open_gsi(
     return Source(kind=f"GSI ({path.name})", partitions=partitions)
 
 
+def _gsi_skipped_mounts(source: Source) -> set[str]:
+    """Top-level mount points the GSI asks first-stage init to skip.
+
+    A GSI that embeds ``product`` / ``system_ext`` under ``/system`` ships a
+    ``skip_mount.cfg`` so the device's own logical partitions are not mounted
+    on top.  Entries are glob patterns matched against the mount point, the
+    same way AOSP's ``SkipMountWithConfig`` does it.
+    """
+
+    partition = source.partitions.get("system_ext")
+    if partition is None:
+        return set()
+    path = partition.path("etc/init/config/skip_mount.cfg")
+    if not partition.tree.is_file(path):
+        return set()
+    try:
+        text = partition.tree.read_file(path).decode("utf-8", "replace")
+    except (OSError, KeyError, FontPatchError):
+        return set()
+    patterns = [
+        entry
+        for entry in (line.strip() for line in text.splitlines())
+        if entry and not entry.startswith("#")
+    ]
+    skipped: set[str] = set()
+    for mount in ("/product", "/system_ext"):
+        if any(fnmatch.fnmatchcase(mount, pattern) for pattern in patterns):
+            skipped.add(mount.lstrip("/"))
+    return skipped
+
+
+def _gsi_owned_partitions(source: Source) -> set[str]:
+    """Partitions the GSI provides itself at runtime."""
+
+    skipped = _gsi_skipped_mounts(source)
+    return {
+        name
+        for name in ("product", "system_ext")
+        if name in skipped and name in source.partitions
+    }
+
+
 def detect_source(path: Path) -> str:
     if path.is_file():
         if _is_sparse(path) or image_kind(path):
@@ -293,23 +336,25 @@ def open_source(
             return _open_image_set(source, partitions)
         return _open_tree_source(source)
 
-    # ``--ota`` and ``--gsi`` mirror the converter: the GSI supplies system,
-    # the OTA supplies product / system_ext unless it does not have them.
-    ota_partitions = set(partitions)
-    if gsi is not None and ota is not None:
-        ota_partitions.discard("system")
-
+    # ``--ota`` and ``--gsi`` mirror the converter: the GSI supplies system.
+    # product / system_ext normally come from the OTA, but a GSI that embeds
+    # them under /system also ships skip_mount.cfg so init does not mount the
+    # device's own logical partitions.  In that case the embedded copies are
+    # what the running system actually sees, so take them from the GSI.
     source_result: Source | None = None
-    if ota is not None:
-        source_result = _open_ota(
-            ota, ota_partitions, work, log, require_system=gsi is None
-        )
-    if gsi is not None:
+    if ota is not None and gsi is not None:
         gsi_result = _open_gsi(gsi, work, log)
-        if source_result is None:
-            source_result = gsi_result
-        else:
+        owned = _gsi_owned_partitions(gsi_result)
+        requested = set(partitions) - {"system"}
+        ota_partitions = requested - owned
+
+        if ota_partitions:
+            source_result = _open_ota(
+                ota, ota_partitions, work, log, require_system=False
+            )
             source_result.partitions["system"] = gsi_result.partitions["system"]
+            for name in owned:
+                source_result.partitions[name] = gsi_result.partitions[name]
             for name in ("product", "system_ext"):
                 if name not in source_result.partitions:
                     part = gsi_result.partitions.get(name)
@@ -317,6 +362,23 @@ def open_source(
                         source_result.partitions[name] = part
             source_result.kind += " + GSI system"
             gsi_result.partitions.pop("system", None)
+            used = {id(part) for part in source_result.partitions.values()}
+            for part in gsi_result.partitions.values():
+                if id(part) not in used:
+                    part.close()
+        else:
+            source_result = gsi_result
+
+        if owned & requested:
+            source_result.notes.append(
+                "GSI skip_mount.cfg skips "
+                + ", ".join("/" + name for name in sorted(owned & requested))
+                + "; those partitions come from the GSI, not the OTA"
+            )
+    elif ota is not None:
+        source_result = _open_ota(ota, set(partitions), work, log)
+    elif gsi is not None:
+        source_result = _open_gsi(gsi, work, log)
     assert source_result is not None
     return source_result
 
