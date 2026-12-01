@@ -161,6 +161,35 @@ class SfntTest(unittest.TestCase):
         self.assertFalse(face.has_codepoint(0x61))
         self.assertFalse(face.has_codepoint(0x4E20))
 
+    def test_format4_cmap_with_glyph_array(self) -> None:
+        # One segment A-C whose glyphs live in the shared glyphIdArray.
+        seg_count = 2
+        body = (
+            struct.pack(">HH", 0x43, 0xFFFF)
+            + struct.pack(">H", 0)
+            + struct.pack(">HH", 0x41, 0xFFFF)
+            + struct.pack(">hh", 0, 1)
+            + struct.pack(">HH", 4, 0)
+            + struct.pack(">HHH", 5, 6, 7)
+        )
+        length = 14 + len(body)
+        data = struct.pack(">HHHHHHH", 4, length, 0, seg_count * 2, 4, 1, 0) + body
+        face = parse_faces(
+            build_sfnt(
+                b"\x00\x01\x00\x00",
+                {
+                    "head": head_table(),
+                    "name": name_table("Range"),
+                    "cmap": struct.pack(">HH", 0, 1)
+                    + struct.pack(">HHI", 3, 1, 12)
+                    + data,
+                },
+            )
+        )[0]
+        self.assertTrue(face.has_codepoint(0x41))
+        self.assertTrue(face.has_codepoint(0x43))
+        self.assertFalse(face.has_codepoint(0x44))
+
     def test_variable_axes(self) -> None:
         data = make_font(axes=[("wght", 150, 400, 700), ("wdth", 75, 100, 125)])
         face = parse_faces(data)[0]
