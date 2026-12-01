@@ -1,0 +1,648 @@
+# tools/font-patch 字体修补附属工具计划
+
+> 本文为本地开发记录，设备序列号与本机绝对路径不写入正文；实施中的产物放在
+> `.agents/works/font-patch/`，一次性文件放 `.agents/tmp/font-patch/`。
+
+日期：2026-12-01
+状态：实现与构建验证完成；实机刷入待确认
+目标目录：`tools/font-patch/`
+
+## 1. 目标
+
+新增一个**独立附属工具** `tools/font-patch/`：
+
+- 输入一个自定义字体文件；
+- 输入一个来源：已解出的目录树、GSI 镜像 / GSI 目录、或 `update-full` OTA 目录；
+- 自动探测来源中的字体分区、字体文件与字体配置；
+- 产出**可直接交给 `ota2fastboot --overrides DIR` 的 overrides 目录**，不直接改镜像；
+- 保留 emoji、符号、时钟、其他文字体系的兜底，不粗暴全量替换；
+- 处理静态 / 可变字体、TTC 合集、字体配置中的 `axis` / `supportedAxes` / `index` / `postScriptName`；
+- 可选做 name 表改名（让字体对外自称目标字体），默认关闭；
+- 不硬编码机型、序列号、分区大小或路径，全部先探测再处理。
+
+## 2. 边界：不捆绑进 ota2fastboot
+
+本工具：
+
+- **不新增** `ota2fastboot` 子命令或 CLI 参数；
+- **不修改** `ota2fastboot/`、`ota2fastboot.py`、`pyproject.toml` 的打包内容；
+- **不进入** 转换流程，不参与 `super` / AVB / 刷机包生成；
+- 入口为 `tools/font-patch/font-patch`，可按 `tools/ota-sync` 的方式独立运行；
+- 仅只读复用仓库里已有的底层能力，避免重复实现：
+  - `common/util.py`：`fmt_size`、`sha256_file`、`command_missing`；
+  - `ota2fastboot/avb.py` 的 `Ext4Image` / `ErofsImage`：读取 ext4 / EROFS 镜像；
+  - `ota2fastboot/gsi.py`、`ota2fastboot/stream.py`、`ota2fastboot/ota.py`：GSI 探测、sparse 展开、OTA 分区提取；
+  - `ota2fastboot/overrides.py` 的现有行为作为输出格式契约，**不调用、不修改**。
+
+如果后续希望工具完全不依赖转换器包，可把这几个只读读取类下沉到 `common/`，但这不是本次范围。
+
+## 3. 已确认的现状与证据
+
+### 3.1 现有 overrides 契约
+
+- `ota2fastboot/overrides.py` 只接受顶层分区目录：`system`、`system_ext`、`product`、`vendor`、`vendor_dlkm`、`odm`，外加 `remove.txt` / `replace.txt`；顶层出现其他文件会直接报错。
+- 因此工具输出目录里**不能**放 `report.json`、`README.md` 等额外顶层文件；报告写到输出目录之外。
+- system-as-root 布局会自动重映射：
+  - `overrides/system/...` → 镜像 `/system/...`；
+  - `/product -> /system/product` 时，`overrides/product/...` → 镜像 `/system/product/...`；
+  - `/system_ext` 同理。
+- overrides 会按源文件 inode 识别硬链接；输出里相同内容的字体应尽量使用硬链接，避免 63 MiB 字体按槽位数量膨胀。
+
+### 3.2 当前 GSI 实测（crDroid VANILLA，已提取到目录树）
+
+- 字体配置共 3 个：
+  - `system/etc/fonts.xml`：161 个 `<family>`，205 个字体引用，2 个文件缺失
+    （`NotoColorEmojiLegacy.ttf`、`NotoSerifKhmer-Regular.otf`）；
+  - `system/etc/font_fallback.xml`：197 个字体引用，无缺失；
+  - `system/product/etc/fonts_customization.xml`：155 个字体引用，2 个缺失
+    （`IBMPlexSans-Thin.ttf`、`IBMPlexSans-ThinItalic.ttf`）。
+- 字体目录：`system/fonts`（208 个文件）、`system/product/fonts`（153 个文件）；
+  GSI 内 `/product`、`/system_ext` 是指向 `/system/...` 的符号链接。
+- `fonts.xml` 的 `sans-serif` 家族有 18 个 `<font>`，全部指向
+  `Roboto-Regular.ttf`，并带 `axis tag="wdth"` / `ital` 等轴。
+- `font_fallback.xml` 的 `sans-serif` / `sans-serif-condensed` / `roboto`
+  使用 `Roboto-Regular.ttf` + `supportedAxes` + `<axis>`；`roboto-flex`
+  使用 `RobotoFlex-Regular.ttf`。
+- `fonts_customization.xml` 含 134 个 `new-named-family`，系统 UI 实际使用
+  `GoogleSans-Regular.ttf` / `GoogleSans-Italic.ttf` / `GoogleSansFlex-Regular.ttf`，
+  分别位于 `product/fonts`，带 `GRAD` / `opsz` / `wght` 轴。
+- CJK：`NotoSansCJK-Regular.ttc`、`NotoSerifCJK-Regular.ttc` 存在；
+  `fonts.xml` 的 CJK 家族用 `index="N"` + `postScriptName` + `wght` 轴。
+- 目标字体 `porsche-none.ttf`：63,266,988 B，TrueType 轮廓（`glyf` + `gvar`），
+  22 个表，是**可变字体**，但只有 `wght` 轴（150–700）；覆盖拉丁、CJK、
+  假名、韩文、部分阿拉伯 / 天城文等。它没有 `wdth` / `ital` / `GRAD` / `opsz` 轴。
+- 结论：不能照搬“静态字体就删所有轴”或“变量字体就保留所有轴”的二选一，
+  必须按**目标字体实际拥有的轴**逐项过滤。
+
+### 3.3 参考模块的有效机制
+
+- `slots.sh`：按设备真实存在的字体文件与配置引用发现槽位，不按固定清单硬铺；
+  默认保护 emoji / 符号 / 时钟 / 日韩等高风险槽位；按字体覆盖范围决定范围。
+- `ttcwrap.sh`：把单 face 字体包成多 face `.ttc`，多个 face 共用表数据，只多出表目录。
+- `nameclone.sh`：复制目标的 `name` 表，让自定义字体对外自称目标字体；GMS
+  会核对字体身份，这是可选的兼容手段。
+- `FontLayers`：`font_fallback.xml` 与 `fonts_customization.xml` 要把静态字体的
+  `axis` 声明剥掉，否则静态字体无法响应可变轴请求。
+- 旧方案 `.agents/works/font/fontpatch.py`：只支持固定 11 个 vivo 文件名，且直接写
+  ext4 镜像，不适合本次“产出 overrides”的目标；仅复用其按 `<font>` 元素改写的思路。
+
+## 4. 关键决定
+
+| 决定 | 选择 | 理由 |
+| --- | --- | --- |
+| 工具位置 | `tools/font-patch/` | 独立附属工具，不进入转换器 |
+| 输出 | overrides 目录 | 由既有 `--overrides` 应用并重签 AVB，避免工具重复实现镜像写入 |
+| 默认范围 | `main`：拉丁主字体 + CJK（中/日/韩） | 目标字体覆盖这些文字；默认不碰其他文字、emoji、符号、时钟 |
+| 静态/可变 | 按自定义字体 `fvar` 轴过滤配置轴 | 目标字体是 VF 但只有 `wght`，不能保留全部轴 |
+| TTC 槽位 | 默认 `wrap`：按被引用最大 `index` 包装成多 face TTC | 配置无需改文件名/index；表数据共享，体积开销很小 |
+| TTC 备选 | `--ttc reference`：输出 `.ttf` 并改配置引用 | 个别 ROM/应用不认包装 TTC 时的退路 |
+| name 克隆 | 默认关闭，`--name-clone` 开启 | 每个目标名生成一份不同字节，体积大；仅 GMS 身份识别需要 |
+| 缺失字体 | 跳过并报告，不凭空创建 | 与参考模块“只替换真实存在槽位”一致 |
+| 输出覆盖 | 非空目录必须 `--force` | 防止误覆盖现有的 `overrides/` |
+| 源修改 | 永不修改源镜像/OTA | 只读探测；OTA 只解到 work 目录 |
+
+## 5. 目录与模块
+
+```
+tools/font-patch/
+├── font-patch                 # 启动脚本（设置 PYTHONPATH 后 python3 -m font_patch）
+├── README.md                  # 工具用法、范围、限制、示例
+├── font_patch/
+│   ├── __init__.py
+│   ├── __main__.py
+│   ├── cli.py                 # 参数解析、总流程、报告
+│   ├── errors.py              # FontPatchError
+│   ├── log.py                 # 简洁 stdout / 可选日志
+│   ├── sources.py             # 来源探测、分区树抽象、OTA/GSI 提取
+│   ├── tree.py                # DirTree / Ext4Tree / ErofsTree，统一 read/list/symlink
+│   ├── sfnt.py                # sfnt/TTC 解析、cmap/fvar/name、checksum、重建、TTC 包装
+│   ├── config.py              # 扫描 XML、解析 family/font、文本级/ET 级读写
+│   ├── plan.py                # 槽位发现、分类、范围、覆盖检测
+│   ├── patch.py               # 生成字体字节、name 合并、写 overrides、硬链接
+│   └── report.py              # 摘要、JSON、验证
+└── tests/
+    ├── test_sfnt.py
+    ├── test_config.py
+    ├── test_plan.py
+    ├── test_sources.py
+    ├── test_output.py
+    └── helpers.py             # 合成最小 sfnt/XML/目录树
+```
+
+## 6. CLI 设计
+
+```text
+font-patch --font FILE --output DIR
+           (--source PATH | (--ota DIR [--gsi IMG]))
+           [--scope main|latin|cjk|all]
+           [--face N]
+           [--ttc wrap|reference]
+           [--name-clone]
+           [--include GLOB ...] [--exclude GLOB ...]
+           [--partitions system,product,system_ext]
+           [--work-dir DIR] [--keep-work]
+           [--dry-run] [--json] [--report FILE]
+           [--force] [--verbose]
+```
+
+- `--font`：必须存在，接受 TTF / OTF / TTC；TTC 用 `--face` 选 face（默认 0）。
+- `--output`：必填。必须是空目录、不存在，或配合 `--force`。
+- `--source`：
+  - 自动识别 OTA 目录、GSI 镜像、GSI 目录、已解出的目录树、含 raw 分区镜像的目录；
+  - 与 `--ota` / `--gsi` 互斥。
+- `--ota DIR [--gsi IMG]`：镜像实际构建方式：
+  - `--ota`：system/product/system_ext 全部来自 OTA；
+  - `--ota + --gsi`：system 来自 GSI，product/system_ext 仍来自 OTA；
+  - `--gsi` 单独：system 来自 GSI，product/system_ext 从 GSI 的 system-as-root 目录中找。
+- `--scope`：
+  - `main`（默认）：拉丁主字体 + CJK（zh/ja/ko）+ 无 lang 的 UI 家族；
+  - `latin`：只替换拉丁主字体；
+  - `cjk`：只替换 CJK；
+  - `all`：所有文字体系，但仍排除 emoji / 符号 / 时钟等保护项，并做字形覆盖检查。
+- `--ttc wrap|reference`：默认 `wrap`。
+- `--theme-fonts`：同时替换 `fonts_customization.xml` 中的主题字体目录；默认关闭。
+- `--name-clone`：默认关闭；开启时对每个目标字体名生成独立副本，报告提醒体积。
+- `--include` / `--exclude`：对逻辑路径做 `fnmatch`，在自动计划之后应用；`--include` 可强制纳入被范围排除的普通槽位，但**不能**纳入保护槽位。
+- `--dry-run`：只打印计划，不写文件。
+- `--json`：stdout 输出机器可读摘要。
+- `--report FILE`：把完整摘要写到 overrides 目录之外。
+- `--work-dir`：默认 `.agents/tmp/font-patch/<时间戳>-<pid>/`，用完清理；`--keep-work` 保留。
+- `--partitions`：从 OTA 提取哪些分区，默认 `system,product,system_ext`；只用于减少解包时间。
+
+示例：
+
+```bash
+# 已解出的 GSI 目录树
+tools/font-patch/font-patch \
+  --font ./.references/porsche-font/font.ttf \
+  --source ./.agents/works/gsi-vanilla \
+  --output ./.agents/works/font-patch/overrides
+
+# 与转换器一致：GSI 的 system + OTA 的 product/system_ext
+tools/font-patch/font-patch \
+  --font ./.references/porsche-font/font.ttf \
+  --ota ./.android/firmwares/update-full/PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full \
+  --gsi ./.android/gsi/cr-droid/crDroid-12.12-GSI_treble_arm64-ab-VANILLA-20260922.img \
+  --output ./.agents/works/font-patch/overrides \
+  --dry-run
+
+python3 -m ota2fastboot \
+  ./.android/firmwares/update-full/PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full \
+  --gsi ./.android/gsi/cr-droid/crDroid-12.12-GSI_treble_arm64-ab-VANILLA-20260922.img \
+  --overrides ./.agents/works/font-patch/overrides \
+  --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+  --output ./out/PD2172F_EX_A_15.3.19.0-crdroid-font
+```
+
+## 7. 来源适配
+
+### 7.1 来源类型探测
+
+按以下顺序判断 `--source`：
+
+1. 目录含 `META-INF/com/android/metadata` 或 `*.transfer.list`：`update-full` OTA；
+2. 文件是 sparse / ext4 / EROFS 镜像：GSI 或 raw 分区镜像；
+3. 目录含 `system.img`：GSI 目录；
+4. 目录含 `system/etc/fonts.xml` 或 `system/fonts`：已解出的目录树；
+5. 目录含 `system.img` + `product.img` 等：raw 分区镜像集合；
+6. 其他：明确报错，列出期望的布局。
+
+### 7.2 统一分区树
+
+```python
+class Tree(Protocol):
+    def listdir(self, path: str) -> dict[str, Entry]
+    def stat(self, path: str) -> Entry          # kind, size, mode
+    def read(self, path: str) -> bytes
+    def readlink(self, path: str) -> str | None
+```
+
+实现：
+
+- `DirTree`：根目录 + 跨根绝对符号链接（例如 `product -> /system/product`）；
+- `Ext4Tree`：包装 `Ext4Image`，自行跟随符号链接并限制深度，防止逃出源根；
+- `ErofsTree`：包装 `ErofsImage`，同上；
+- 所有路径使用 POSIX 风格，禁止 `..` 逃逸。
+
+### 7.3 逻辑分区映射
+
+工具内部只使用**逻辑分区 + 逻辑相对路径**：
+
+- `system`：`system/fonts/...`、`system/etc/fonts.xml`；
+- `product`：`product/fonts/...`、`product/etc/fonts_customization.xml`；
+- `system_ext`：`system_ext/fonts/...`、`system_ext/etc/...`。
+
+物理到逻辑：
+
+- `--gsi` / GSI 目录树 / system-as-root 树：
+  - system 根 = 镜像内 `/system`；
+  - product 根 = `/system/product`（存在且为目录）；
+  - system_ext 根 = `/system/system_ext`；
+- `--ota` 独立分区镜像：
+  - system 根 = system 镜像内 `/system`（若镜像根含 `system/build.prop`），否则镜像根；
+  - product / system_ext 根 = 各自镜像根；
+- `--ota + --gsi`：
+  - system 根 = GSI 的 `/system`；
+  - product / system_ext 根 = OTA 的对应镜像根；
+  - 解析字体时若 product 配置引用 system 字体，按 product → system 顺序回退。
+- 目录树：
+  - 若含 `system/etc`：按 system-as-root 处理；
+  - 若根含 `etc` 与 `fonts`：把根当作 system 分区根；
+  - 根级 `product` / `system_ext` 符号链接按目标解析，避免重复。
+
+输出时一律写 `overrides/<逻辑分区>/<逻辑相对路径>`，由 `ota2fastboot` 的
+system-as-root 映射负责落到镜像实际路径。
+
+### 7.4 OTA 提取
+
+- 复用 `ota.parse_op_list()` 读取 `dynamic_partitions_op_list` 的分区大小；
+- 复用 `stream.extract_partition()` 解 `system` / `product` / `system_ext` 到
+  `--work-dir`；
+- 支持 `*.new.dat`、分段 `*.new.dat.N`、`*.new.dat.br`；
+- 只解需要的分区；不带 `--keep-work` 时成功后删除；
+- 源 OTA 目录只读，绝不写入。
+
+### 7.5 GSI 处理
+
+- 复用 `gsi.inspect_gsi()` 判断 sparse / raw / 文件系统；
+- sparse 用 `simg2img` 展开到 `--work-dir`（缺失时明确提示安装）；
+- raw ext4 / EROFS 直接只读打开；
+- 不复制、不修改原 GSI。
+
+## 8. 槽位发现与范围
+
+### 8.1 配置扫描
+
+- 对每个逻辑分区的 `etc/` 扫描 `*font*.xml`、`fonts*.xml`；
+- 只解析同时含 `<familyset` 与 `<font>` 的文件；
+- 兼容 `<familyset>` 无命名空间；遇到命名空间或非预期根元素时警告并跳过，
+  不做破坏性改写；
+- 记录：文件逻辑路径、family 属性（`name`、`lang`、`variant`、
+  `customizationType`、`fallback`）、每个 `<font>` 的文本文件名、`weight`、
+  `style`、`index`、`postScriptName`、`supportedAxes`、`<axis>` 列表。
+
+### 8.2 字体文件定位
+
+对每个 `<font>` 的文件名，按以下顺序查找真实文件：
+
+1. 配置文件所在分区的 `fonts/`；
+2. system 的 `fonts/`；
+3. product 的 `fonts/`；
+4. system_ext 的 `fonts/`。
+
+- 只接受实际存在的文件；
+- 同一文件被多个配置引用时合并为一个槽位；
+- 记录该文件实际所在分区，输出到对应分区；
+- 缺失文件单独统计，不创建。
+
+### 8.3 分类
+
+- **保护槽位**（永不替换）：
+  - 文件名含 `emoji`、`color emoji`、`symbol`、`symbols`、`math`、`clock`、`digit`；
+  - 典型：`NotoColorEmoji.ttf`、`NotoSansSymbols-*.ttf`、`AndroidClock.ttf`、
+    `Roboto-Regular.ttf` 之外的时钟数字字体。
+- **CJK 槽位**：
+  - family `lang` 以 `zh`、`ja`、`ko` 开头；
+  - 或文件名含 `CJK`、`NotoSansSC/TC/JP/KR`、`Kana`、`Hangul`、`DroidSansFallback`。
+- **拉丁槽位**：
+  - family 无 `lang`、`lang` 为 `und-Latn` / `en`；
+  - 或文件名属于 Roboto / GoogleSans / NotoSans / DroidSans 等主字体。
+- **其他文字**：其余带 `lang` 的 family。
+- 同一槽位被多个 family 引用时，按“最高风险优先”归类：保护 > 其他文字 > CJK > 拉丁；
+  即只要被保护 family 引用，就保护；只要被其他文字引用且 scope 不含其他文字，就跳过。
+
+### 8.4 范围
+
+- `main`：拉丁 + CJK；
+- `latin`：拉丁；
+- `cjk`：CJK；
+- `all`：拉丁 + CJK + 其他文字；
+- 保护槽位始终排除；
+- 覆盖检查：对每个非拉丁槽位，用目标字体的 cmap 检查该语言的代表码点；
+  缺字形则跳过并报告，除非 `--include` 明确指定；
+- `--include` / `--exclude` 对逻辑路径做最后调整。
+
+字形探针（示例）：
+
+| 类别 | 码点 |
+| --- | --- |
+| 拉丁 | `A` `a` `0` |
+| 简体中文 | 你 好 世 界 |
+| 日文 | あ ア |
+| 韩文 | 가 한 |
+| 阿拉伯 | ا |
+| 天城文 | अ |
+| 泰文 | ก |
+| 希伯来 | א |
+
+## 9. 字体处理
+
+### 9.1 sfnt / TTC 解析
+
+`sfnt.py` 自行解析，不引入第三方依赖：
+
+- 支持 sfnt（`0x00010000`、`OTTO`、`true`）与 TTC（`ttcf`）；
+- 读取表目录、`cmap`（format 4 / 12）、`fvar`（轴标签与范围）、`name`
+  （family / full name / PostScript name）；
+- 提供 `has_codepoint()`、`axes`、`face_count`；
+- 对 TTC 输入按 `--face` 提取单 face：按表目录重建独立 sfnt，数据表原样复制，
+  重算表校验和与 `head.checksumAdjustment`；
+- 输出错误包含具体原因（截断、表越界、不支持的 cmap 格式等）。
+
+### 9.2 TTC 包装
+
+- 目标槽位是 `.ttc` 时，默认包装：
+  - face 数 = 该文件被引用的最大 `index + 1`（无 index 时为 1），上限 64；
+  - 结构：`ttcf` + 版本 + face 数 + face 偏移 + 每 face 的表目录 + 原 sfnt 数据；
+  - 所有 face 共享同一份表数据，偏移整体后移；
+- 若包装失败，回退到 `reference` 模式并明确警告；
+- `--ttc reference`：直接输出单 face 字体，文件名改为同 stem 的 `.ttf`，
+  配置中 `.ttc` 引用同步改写、去掉 `index`，保留 `postScriptName` 之外的属性。
+
+### 9.3 轴处理
+
+对每个被替换的 `<font>`：
+
+- 自定义字体是静态（无 `fvar`）：
+  - 删除 `supportedAxes`；
+  - 删除全部 `<axis>` 子元素；
+- 自定义字体是可变：
+  - 只保留自定义字体实际拥有的轴；
+  - 重建 `supportedAxes` 列表；
+  - 删除不支持的 `<axis>`；
+  - 若一个轴都不剩，删除 `supportedAxes` 与全部 `<axis>`；
+- 始终删除 `postScriptName`（改名后不再匹配）；
+- 目标不是 TTC 时删除 `index`；
+- 目标 TTC 且已包装时，`index` 小于 face 数则保留，否则删除并警告。
+
+### 9.4 name 克隆（可选）
+
+`--name-clone` 时，对每个目标槽位生成一份独立字体：
+
+1. 读取目标字体的 `name` 表；
+2. 读取自定义字体的 `name` 表；
+3. 身份相关 nameID 以目标为准，其余（如 `fvar` 轴名）保留自定义；
+4. 重建 `name` 表并追加到自定义字体末尾，4 字节对齐；
+5. 更新表目录的 offset / length / checksum；
+6. 重算 `head.checksumAdjustment`；
+7. TTC 槽位先克隆再包装。
+
+注意：
+
+- 每个不同目标名生成不同字节，无法硬链接，overrides 体积会按目标名数量增长；
+- 开启时报告实际唯一字节数；
+- 默认关闭，文档明确说明。
+
+### 9.5 输出文件
+
+- 字体文件权限 `0644`，目录 `0755`；
+- 相同字节使用硬链接：先写内容缓存，再 `os.link()` 到各槽位；
+- 硬链接失败时退回复制并报告；
+- 写入前检查相对路径不逃逸、不覆盖非本次产物；
+- 不写 SELinux xattr；由 `ota2fastboot` 的 overrides 按 file_contexts 统一设置，
+  实施后用构建结果验证字体标签为 `u:object_r:system_font:s0`。
+
+## 10. XML 修补
+
+- 使用 `xml.etree.ElementTree` 解析，保留注释；不使用正则直接改整份文档。
+- 只改写命中槽位的 `<font>` 元素，其他 family、语言、emoji、符号原样保留。
+- 输出带 XML 声明；自行实现缩进（兼容 Python 3.8，不依赖 `ET.indent`）。
+- 只在有实际改动时写出对应配置；未改动的配置文件不进入 overrides。
+- 写后自检：
+  - 重新解析成功；
+  - `<family>` 总数与原始一致；
+  - 每个 `<font>` 的文件名要么在源中存在，要么在输出中存在；
+  - 被替换的文件在输出中存在；
+  - 被保护槽位没有被改写。
+
+## 11. 输出目录与报告
+
+输出示例（默认 `--scope main`）：
+
+```
+<output>/
+├── system/
+│   ├── etc/fonts.xml
+│   ├── etc/font_fallback.xml
+│   └── fonts/Roboto-Regular.ttf
+├── product/
+│   ├── etc/fonts_customization.xml
+│   └── fonts/GoogleSans-Regular.ttf
+└── system_ext/
+    └── fonts/...
+```
+
+不添加顶层元数据文件，原因见 3.1。
+
+报告内容：
+
+- 来源类型、文件系统、分区；
+- 配置数量、字体引用数、缺失数；
+- 选中 / 保护 / 范围外 / 覆盖不足的槽位；
+- 替换的字体文件清单与逻辑路径；
+- 唯一字体字节数、硬链接后的表观大小；
+- TTC 包装的 face 数；
+- name 克隆开启时的唯一副本数；
+- 下一步构建命令示例；
+- 自检结果。
+
+`--json` 输出同一份数据的机器可读版本；`--report FILE` 写到输出目录之外。
+
+## 12. 安全与失败处理
+
+- 源只读；不写 OTA、GSI、已解出目录。
+- 输出非空且无 `--force` 时拒绝；`--force` 只覆盖同名文件，不删除未知内容。
+- 输出目录不得是符号链接（与 overrides 契约一致）。
+- 只清理本次创建的 `--work-dir`；清理前校验路径。
+- `--dry-run` 不创建输出，不落地字体，只做读取与计划。
+- 缺少 `simg2img` / `brotli` / `debugfs` 等外部工具时，给出明确安装提示。
+- 任何分区路径、字体路径、大小都来自探测，不写死。
+
+## 13. 测试
+
+### 13.1 单元测试（不依赖设备/网络）
+
+- `sfnt.py`：
+  - 合成最小 sfnt：解析表目录、cmap format 4/12、fvar 轴；
+  - 合成 TTC：选 face、提取 face、校验表数据与 checksum；
+  - TTC 包装：face 数、偏移、共享数据、`fc-query` 可选交叉验证；
+  - name 合并：身份 nameID 覆盖、轴名保留、重建后可解析。
+- `config.py`：
+  - 解析带注释、轴、`index`、`postScriptName`、`supportedAxes` 的 XML；
+  - 只改命中槽位；family 数不变；缺失字体不创建。
+- `plan.py`：
+  - 保护槽位（emoji / symbol / clock）不被选中；
+  - `scope` 四档的选择结果；
+  - 字形覆盖不足时跳过，`--include` 可强制普通槽位；
+  - TTC `index` 推导 face 数。
+- `sources.py`：
+  - 目录树、system-as-root 树、raw ext4 / EROFS 探测；
+  - OTA 目录识别（用假 transfer list + op list，不依赖真实数据）。
+- `output.py`：
+  - 输出结构只含允许的分区；
+  - 相同字体硬链接共享 inode；
+  - XML 自检与越界路径拒绝。
+
+### 13.2 真实样本验证（本机）
+
+1. GSI 目录树 `.agents/works/gsi-vanilla` + `porsche-none.ttf`：
+
+```bash
+tools/font-patch/font-patch \
+  --font overrides/system/fonts/porsche-none.ttf \
+  --source .agents/works/gsi-vanilla \
+  --output .agents/works/font-patch/overrides-gsi \
+  --dry-run --json
+```
+
+2. 实际生成，检查：
+
+- 配置文件数量与路径；
+- `sans-serif` / `roboto` / CJK / GoogleSans 槽位是否命中；
+- emoji / symbol / clock 是否保持；
+- `axis` 只保留 `wght`；
+- `.ttc` 的 face 数与 `index`；
+- 硬链接 inode；
+- 字体 SHA-256 与输入一致（未开 name 克隆时）。
+
+3. GSI 镜像 + OTA 组合：
+
+```bash
+tools/font-patch/font-patch \
+  --font <font> \
+  --ota .android/firmwares/update-full/PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full \
+  --gsi .android/gsi/cr-droid/crDroid-12.12-GSI_treble_arm64-ab-VANILLA-20260922.img \
+  --output .agents/works/font-patch/overrides-mixed
+```
+
+4. 构建接入：
+
+```bash
+python3 -m ota2fastboot \
+  .android/firmwares/update-full/PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full \
+  --gsi .android/gsi/cr-droid/crDroid-12.12-GSI_treble_arm64-ab-VANILLA-20260922.img \
+  --overrides .agents/works/font-patch/overrides-mixed \
+  --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+  --output ./out/PD2172F_EX_A_15.3.19.0-crdroid-font
+```
+
+检查：
+
+- `avbtool verify_image --follow_chain_partitions` 通过；
+- 从 `super.img` 解出的 system/product 中字体哈希一致；
+- XML 可解析、引用存在；
+- 字体标签为 `system_font`；
+- `verify.sh` 通过；
+- 构建报告记录 overrides。
+
+5. 实机刷入：**先征得同意**；只刷安全脚本；刷后验证默认字体、Settings、
+   Chrome/WebView、通知栏、锁屏时钟、emoji、中文/日文/韩文显示。
+
+## 14. 文档与提交
+
+- 新增 `tools/font-patch/README.md`：用法、scope 表、输出结构、TTC / name 克隆说明、
+  依赖、限制、示例。
+- 根 `README.md` / `README.en.md`：
+  - `tools/` 表格增加 `tools/font-patch/`；
+  - tools 段落补一句用途；
+  - 不改变转换器 CLI 文档。
+- 计划完工后脱敏移入 `docs/plans/font-patch-plan.md`，补 `docs/plans/README.md` 索引。
+- 提交拆分（每个只做一件事）：
+  1. `feat(font-patch): add sfnt and font config parsing`
+  2. `feat(font-patch): plan and emit font overrides`
+  3. `feat(font-patch): support TTC wrapping and name cloning`
+  4. `test(font-patch): cover planning, output and TTC`
+  5. `docs(font-patch): document the standalone font tool`
+  6. `docs: archive font patch plan`
+
+## 15. 里程碑 / TODO
+
+- [x] M1 骨架：`tools/font-patch/` 入口、错误、日志、参数解析、来源探测。
+- [x] M2 sfnt：表目录、cmap、fvar、name、checksum、单 face 提取、TTC 包装。
+- [x] M3 config：配置扫描、family/font 解析、轴/索引改写、自检。
+- [x] M4 plan：槽位发现、保护分类、scope、覆盖检查、include/exclude。
+- [x] M5 output：overrides 目录、硬链接、报告、dry-run、force。
+- [x] M6 单测：全部通过，`python3 -m unittest discover -s tools/font-patch/tests -v`。
+- [x] M7 真实 GSI 目录树验证；真实 GSI + OTA 组合验证。
+- [x] M8 构建与 AVB 验证（实机刷入需用户同意，未执行）。
+- [x] M9 中英文 README、工具 README、计划归档与索引。
+- [x] M10 清理 `.agents/tmp/` 下的临时解包与验证镜像。
+
+## 16. 风险与未验证
+
+- **XML 重序列化**：会丢注释格式（保留注释内容）、改变空白；功能不受影响，但需要
+  自检 family 数与字体引用。若遇到命名空间或非标准结构，跳过并报告，不硬改。
+- **轴语义**：只保留自定义字体实际拥有的轴；目标配置请求的字重超过 `wght` 上限
+  （如 700 以上）时由系统合成或钳制，显示效果需实机确认。
+- **TTC 包装兼容性**：参考模块在真机使用，但本机 GSI 尚未验证；保留
+  `--ttc reference` 退路。
+- **name 克隆**：会让 GMS 认为字体是目标字体，但也可能影响依赖内部 family 名的应用；
+  默认关闭，且显著增加体积。
+- **CJK 字形覆盖**：目标字体只覆盖部分 CJK 扩展区；缺字时系统会回退到其他字体，
+  但默认主字体仍可能显示 tofu。需实机检查生僻字。
+- **字体标签**：输出不写 SELinux xattr，依赖 overrides 的上下文推导；构建后必须
+  回读验证。
+- **分区空间**：63 MiB 字体 + TTC 包装 + name 克隆可能触发 system 扩容；构建时间
+  与 `super` 布局会变化，跨版本刷机需整套分区一起刷。
+- **多机型**：只在 iQOO 9 Pro + crDroid GSI 上验证；其他 ROM 的配置结构、路径和
+  保护规则需单独确认。
+- **未验证项**：实机字体效果、GMS 身份识别、TTC 在所有应用中的兼容性。
+
+## 17. 验收标准
+
+- `--dry-run` 能准确列出将替换的槽位与跳过原因；
+- 默认 `main` 不碰 emoji / 符号 / 时钟 / 其他文字；
+- 输出结构直接符合 `--overrides` 契约，不需要手工搬文件；
+- 生成配置 XML 可解析，字体引用全部存在；
+- 静态字体槽位不保留轴，可变字体只保留实际轴；
+- `.ttc` 槽位 face 数满足所有 `index` 引用；
+- 相同字体使用硬链接，输出体积可控；
+- 构建后 AVB 校验通过、字体在镜像中生效；
+- 工具不修改源，不刷机，不进入 `ota2fastboot` 包。
+
+
+## 18. 实施结果（2026-12-01）
+
+### 18.1 单元测试
+
+```text
+python3 -m unittest discover -s tools/font-patch/tests
+Ran 33 tests ... OK
+```
+
+覆盖 sfnt / TTC、cmap format 4 / 12、`fvar`、name 合并、配置解析与轴改写、
+保护槽位、四种 scope、字形覆盖、include / exclude、主题字体、overrides 结构、
+硬链接、name 克隆、reference 模式、`--force`、符号链接防护、来源探测、CLI。
+
+### 18.2 真实 GSI 目录树
+
+- 输入：已解出的 crDroid VANILLA GSI 目录树 + 63 MB 可变字体（仅 `wght` 150–700）；
+- 3 个配置文件，357 个槽位，选中 23 个，保护 6 个；
+- 跳过：180 个其他文字槽位、148 个主题字体目录；
+- 输出 26 个文件，唯一字节 120.7 MiB，表观 1.4 GiB，21 个硬链接；
+- 2 个 `.ttc` 槽位分别包装为 4 face，共享同一 inode；
+- `fonts.xml` 中被替换槽位的 `wdth` 轴全部移除，静态槽位补 `wght`；
+- 缺失的 2 个源字体（Khmer / 旧 emoji）只报告，不创建。
+
+### 18.3 GSI + OTA 混合来源
+
+- system 取自 GSI，product / system_ext 取自官方 `update-full` OTA；
+- 选中 20 个 system 槽位，输出 22 个文件，120.7 MiB 唯一字节；
+- `ota2fastboot --dry-run` 成功加载 overrides：system 22 files / 2 dirs / 18 hardlinks。
+
+### 18.4 构建与 AVB
+
+- 用 `--overrides` 生成完整线刷包成功（约 7.0 GiB，36 个刷机项）；
+- 从 `super.img` 解出 `system.img` 后逐项比对：
+  - `system/fonts/Roboto-Regular.ttf`、`NotoSansCJK-Regular.ttc`、
+    `system/etc/fonts.xml` 与 overrides 字节一致；
+  - 包装 TTC 为 4 face，family 为自定义字体，轴为 `wght`；
+  - 未选中的 emoji 字体保持原样；
+- `avbtool verify_image` 通过 hashtree 与 vbmeta 校验；
+- SELinux 标签为 `u:object_r:system_file:s0`，与 GSI 源文件及未修改字体一致
+  （该 GSI 的字体本身即 `system_file`，不是 `system_font`）。
+
+### 18.5 未执行
+
+- 实机刷入与显示效果、GMS 身份识别、各应用 TTC 兼容性；
+- name 克隆的实机影响。
