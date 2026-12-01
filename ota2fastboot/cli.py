@@ -68,6 +68,18 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--vendor",
+        type=Path,
+        metavar="DIR",
+        help=(
+            "replace vendor blob partitions with images from DIR: any of "
+            "vendor.img, vendor_dlkm.img and odm.img; missing ones keep the "
+            "OTA image, sparse images are expanded, the logical partitions "
+            "are grown when needed, and the AVB chain is re-signed (requires "
+            "--avb-key, incompatible with --keep-avb and --no-super)"
+        ),
+    )
+    parser.add_argument(
         "--overrides",
         type=Path,
         metavar="DIR",

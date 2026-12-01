@@ -93,6 +93,7 @@ All five must hold before the package is a good fit for this tool.
 
 - Rebuilds every dynamic partition: `system`, `vendor`, `product`, `system_ext`, `odm`, `vendor_dlkm`
 - `--gsi` replaces the OTA `system` with a GSI image, expands sparse images, grows the logical partition when needed, recomputes and re-signs AVB, and compares the GSI kernel baseline with the OTA `boot.img`
+- `--vendor DIR` swaps the vendor blob partitions with the `vendor.img`, `vendor_dlkm.img` and `odm.img` found in `DIR` (missing ones keep the OTA image), expands sparse images, grows the partitions when needed, and recomputes and re-signs AVB
 - `--overrides DIR` merges files into the dynamic partition images at build time, for both ext4 and EROFS, then recomputes the hashtrees and re-signs AVB
 - Supports a complete `*.new.dat`, split `*.new.dat.1..N` and Brotli `*.new.dat.br` streams
 - Rebuilds block images outside `super`, such as `vm-bootsys` (when the OTA provides them)
@@ -380,6 +381,7 @@ When diagnosing, note that vivo retail builds hide the IMEI from plain `adb shel
 | `--device-size SIZE` | Device `super` partition size. Default `15032385536` (14 GiB, iQOO 9 / 9 Pro); `--probe-device` uses the phone value |
 | `--gsi PATH` | Replace `system` with a GSI: `PATH` is a `system.img` or a directory containing it. Sparse images are expanded, the logical `system` partition grows when needed, and the hashtree / AVB chain is re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
 | `--keep-skipped-partitions` | With `--gsi`: keep OTA logical partitions that `skip_mount.cfg` says not to mount instead of dropping them and giving their space to `system` |
+| `--vendor DIR` | Replace the vendor blob partitions with the images in `DIR`: any of `vendor.img`, `vendor_dlkm.img` and `odm.img`; missing ones keep the OTA image. Sparse images are expanded, the partitions grow when needed, and the hashtrees / AVB chain are re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` or `--no-super` |
 | `--overrides DIR` | Build-time file overrides: `DIR` contains `system/`, `system_ext/`, `product/`, `vendor/`, `vendor_dlkm/` and/or `odm/`; `.replace` / `.remove` markers and top-level `remove.txt` / `replace.txt` are supported. Changed partitions get fresh hashtrees and a re-signed AVB chain; requires `--avb-key` and cannot be combined with `--keep-avb` or `--no-super` |
 | `--no-grow-overrides` | With `--overrides`: do not grow a logical partition to fit the payload; fail instead when the free space is too small |
 | `--devcfg-type auto\|0\|1` | `0` packages `devcfg.mbn`, `1` packages `devcfg_overlay1.mbn`; `auto` reads `ro.vivo.boot.devcfg_type` when probing, otherwise uses `0` |
@@ -467,6 +469,23 @@ Examples:
 - **Data**: a GSI may not boot with incompatible vendor data or encryption state; wipe `userdata` before the first boot. The flash script asks before rebooting.
 
 References: AOSP [GSI flashing requirements](https://source.android.com/setup/build/gsi#flashing-gsis) and the [crDroid GSI Treble README](https://github.com/Doze-off/crdroid_gsi_treble/blob/16.2/README.mkdn).
+
+## Replacing vendor partitions (--vendor)
+
+`--vendor DIR` swaps whole vendor blob partitions, mirroring `--gsi`:
+
+```bash
+./ota2fastboot.py /path/to/<full-ota> \
+    --vendor /path/to/vendor-blobs \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+    --output out/<full-ota>-vendor-fastboot
+```
+
+- **Input**: put `vendor.img`, `vendor_dlkm.img` and/or `odm.img` in `DIR`; whichever is present replaces the OTA partition, the rest keep the OTA image. Images may be sparse or raw; sparse ones are expanded with `simg2img` and the inputs are never modified.
+- **Why all three**: `vendor` carries the HAL implementations, `vendor_dlkm` the kernel modules and `odm` the OEM customization; they are versioned together, so replacing `vendor` alone easily breaks touch, camera and other modules.
+- **Partition size**: the OTA planned size is kept when it fits; the partition grows on 4 KiB boundaries only when the image needs more room, and the total `super` size is re-checked.
+- **AVB**: replaced partitions get fresh hashtrees, and `vbmeta_system` plus the top-level `vbmeta` are re-signed; `--avb-key` is required and `--keep-avb` cannot be combined.
+- **With `--overrides`**: the whole-image swap runs first, then the file-level overrides are applied.
 
 ## Build-time file overrides (--overrides)
 
