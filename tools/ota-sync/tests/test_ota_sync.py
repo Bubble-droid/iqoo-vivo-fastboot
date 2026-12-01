@@ -26,6 +26,7 @@ from ota_sync.session import (  # noqa: E402
     SyncSession,
     keep_candidates,
     safe_bound,
+    segments_complete,
 )
 from ota_sync.state import SyncState, load_state, save_state  # noqa: E402
 
@@ -411,6 +412,18 @@ class CleanupTest(unittest.TestCase):
             self.assertTrue(
                 any("rm -f" in command for command in session.adb.commands)
             )
+
+
+class SegmentsCompleteTest(unittest.TestCase):
+    def test_frontier_block_is_slack(self) -> None:
+        segments = [detect.Segment(0, 200_000), detect.Segment(200_000, 400_000)]
+        self.assertFalse(segments_complete([100_000, 400_000], segments))
+        self.assertTrue(segments_complete([199_000, 400_000], segments))
+
+    def test_count_mismatch_is_incomplete(self) -> None:
+        segments = [detect.Segment(0, 200_000)]
+        self.assertFalse(segments_complete([], segments))
+        self.assertFalse(segments_complete([0, 200_000], segments))
 
 
 class CatchUpTest(unittest.TestCase):

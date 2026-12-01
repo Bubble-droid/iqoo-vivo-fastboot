@@ -40,6 +40,7 @@ WORK_DIR = "/data/local/tmp/ota-sync"
 BLOCK = 65536
 COPY_CHUNK = 32 << 20
 TAIL_REWIND = 64 << 20
+SOURCE_REFRESH_TIMEOUT = 15 * 60
 
 
 def quote(text: str) -> str:
@@ -77,6 +78,16 @@ def safe_bound(segment: Segment, first_empty_block: int) -> int:
     """
     safe = (first_empty_block - 1) * BLOCK
     return max(segment.start, min(safe, segment.end))
+
+
+def segments_complete(bounds: list[int], segments: list[Segment]) -> bool:
+    """Whether every segment has reached its end (one frontier block slack)."""
+    if len(bounds) != len(segments):
+        return False
+    return all(
+        bound >= segment.end - BLOCK
+        for bound, segment in zip(bounds, segments)
+    )
 
 
 def keep_candidates(
@@ -780,11 +791,16 @@ class SyncSession:
                 raise RuntimeError(
                     "校验连续失败；已保留 .part 与断点状态，请检查网络后重跑"
                 )
-            log.info("校验未通过，重置断点后继续等待下载")
-            state.copied = [segment.start for segment in self.segments]
-            save_state(self.state_path, state)
+            log.info("校验未通过；等待更新器重新下载，不重复拷贝旧数据")
+            failed_inode = state.inode
             self.thaw()
             self.adb.shell(f"rm -f {quote(self.mark)}", timeout=20)
+            self.stop_watchdog()
+            if not self.wait_for_source_refresh(state, failed_inode):
+                raise RuntimeError(
+                    "校验失败且源文件在 15 分钟内未更新；"
+                    "请在更新器中重新下载后再运行本工具"
+                )
             if self.use_watch:
                 self.start_watchdog()
 
@@ -796,12 +812,22 @@ class SyncSession:
                 marker = self.marker()
                 if marker:
                     stat = self.adb.stat(self.keep_path)
-                    if (
+                    complete = (
                         stat is not None
                         and stat.size >= self.total
                         and self.zip_tail_ok()
-                    ):
-                        log.info(f"看门狗已冻结：{marker}；尺寸与 ZIP 尾部完整")
+                    )
+                    if complete:
+                        try:
+                            bounds = self.probe_bounds(state.copied)
+                        except (AdbError, RuntimeError) as exc:
+                            log.warn(f"复核各段边界失败：{exc}")
+                            bounds = []
+                        complete = segments_complete(bounds, self.segments)
+                    if complete:
+                        log.info(
+                            f"看门狗已冻结：{marker}；尺寸、ZIP 尾部与各段均已完整"
+                        )
                         if self.freeze_on_complete:
                             self.ensure_frozen()
                         break
@@ -845,10 +871,7 @@ class SyncSession:
                 complete = (
                     stat.size >= self.total
                     and self.zip_tail_ok()
-                    and all(
-                        bound >= segment.end - BLOCK
-                        for bound, segment in zip(bounds, self.segments)
-                    )
+                    and segments_complete(bounds, self.segments)
                 )
                 if complete:
                     log.info("各段均已到末端，且 ZIP 尾部完整；冻结更新器")
@@ -867,13 +890,10 @@ class SyncSession:
                         status == 200 or threads >= len(self.segments)
                     ):
                         log.info(
-                            f"数据库显示下载完成（status={status}, "
-                            f"complete_threads={threads}）；冻结更新器"
+                            f"数据库显示完成（status={status}, "
+                            f"complete_threads={threads}），"
+                            "但各段边界尚未全部确认；继续探测"
                         )
-                        if self.freeze_on_complete:
-                            self.freeze()
-                            self.ensure_frozen()
-                        break
                     if status != self._last_status:
                         self._last_status = status
                         log.info(f"更新器状态：{describe_status(status)}")
@@ -905,6 +925,47 @@ class SyncSession:
             handle.truncate(self.total)
         state.copied = [segment.start for segment in self.segments]
         save_state(self.state_path, state)
+
+    def wait_for_source_refresh(
+        self, state: SyncState, failed_inode: int
+    ) -> bool:
+        """Wait for the updater to replace or truncate a failed package.
+
+        A SHA-256/ZIP failure on a size-complete file means the updater's data
+        is bad.  Copying that same inode again only repeats the failure, so
+        wait for a new inode or a shrunken file before resetting the breakpoint.
+        """
+        log.info("校验失败，等待更新器替换或截断源文件（不重拷旧数据）…")
+        deadline = time.monotonic() + SOURCE_REFRESH_TIMEOUT
+        last_log = 0.0
+        while True:
+            stat = self.adb.stat(self.source_path) if self.source_path else None
+            refreshed = stat is not None and (
+                stat.inode != failed_inode or stat.size < self.total
+            )
+            if refreshed:
+                log.info(
+                    f"源文件已更新（inode {failed_inode} -> {stat.inode}，"
+                    f"大小 {fmt_size(stat.size)}），重置断点"
+                )
+                try:
+                    state.inode = self.ensure_links()
+                except RuntimeError as exc:
+                    log.warn(str(exc))
+                    time.sleep(3)
+                    continue
+                self.reset_part(state)
+                self._last_bytes = 0
+                self._last_time = time.monotonic()
+                return True
+
+            now = time.monotonic()
+            if now - last_log >= 30:
+                log.info("仍在等待更新器重新下载；按 Ctrl+C 可安全中止")
+                last_log = now
+            if now >= deadline:
+                return False
+            time.sleep(3)
 
     def finalize(self, state: SyncState) -> bool:
         log.info("收尾补齐各段…")

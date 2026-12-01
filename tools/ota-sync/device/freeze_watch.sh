@@ -53,7 +53,9 @@ pids_of() {
   fi
 }
 
-THRESH=$(awk -v t="$TOTAL" 'BEGIN { printf "%.0f", t - 33554432 }')
+# 只留 1 MiB 容差：旧值 32 MiB 曾在最后几 MiB 尚未落盘时提前冻结，
+# 宿主机因此拷到零块。读取突发路径仍会先冻结，但宿主机必须复核各段边界。
+THRESH=$(awk -v t="$TOTAL" 'BEGIN { printf "%.0f", t - 1048576 }')
 prev=0
 last_alloc=0
 stable=0
