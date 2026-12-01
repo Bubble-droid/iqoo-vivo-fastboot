@@ -62,8 +62,10 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
 - `--ota DIR --gsi IMG`：system 取自 GSI，product / system_ext 取自 OTA，
   与转换器的实际构建方式一致。
 
-OTA 分区只解到 `--work-dir`（默认 `.agents/tmp/font-patch/<时间戳>-<pid>/`），
-结束后自动清理；`--keep-work` 可保留。源目录、GSI 和 OTA 始终只读。
+OTA 分区只解到 `--work-dir`。默认目录为
+`.agents/tmp/font-patch/<时间戳>-<pid>/`，结束后自动清理；显式指定的
+`--work-dir` 不会被自动删除，需要时自行清理。`--keep-work` 可保留默认目录。
+源目录、GSI 和 OTA 始终只读。
 
 GSI 内 `/product`、`/system_ext` 常是指向 `/system/...` 的符号链接。工具按逻辑
 分区路径处理，输出仍写成 `product/`、`system_ext/`，由转换器负责映射回镜像。
@@ -153,7 +155,7 @@ GSI 内 `/product`、`/system_ext` 常是指向 `/system/...` 的符号链接。
 | `--include GLOB` | 额外纳入槽位，可重复 |
 | `--exclude GLOB` | 排除槽位，可重复 |
 | `--partitions LIST` | 从 OTA 提取哪些分区，默认 `system,product,system_ext` |
-| `--work-dir DIR` | 解包临时目录 |
+| `--work-dir DIR` | 解包临时目录；显式指定时不会自动删除 |
 | `--keep-work` | 保留解包结果 |
 | `--dry-run` | 只打印计划，不写输出 |
 | `--json` | stdout 输出机器可读摘要 |

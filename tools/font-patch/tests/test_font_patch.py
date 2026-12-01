@@ -666,6 +666,24 @@ class CliTest(unittest.TestCase):
         self.assertFalse(payload["dry_run"])
         self.assertTrue(payload["output"]["files"])
 
+    def test_explicit_work_dir_is_not_deleted(self) -> None:
+        work = self.root / "work"
+        work.mkdir()
+        (work / "keep.txt").write_text("x")
+        code, text = self.run_cli(
+            "--font",
+            str(self.font),
+            "--source",
+            str(self.fixture.root),
+            "--output",
+            str(self.output),
+            "--work-dir",
+            str(work),
+            "--dry-run",
+        )
+        self.assertEqual(code, 0, text)
+        self.assertTrue((work / "keep.txt").is_file())
+
     def test_missing_face_is_an_error(self) -> None:
         code, text = self.run_cli(
             "--font",
