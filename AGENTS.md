@@ -1,6 +1,6 @@
 # AGENTS.md
 
-只写仓库里看不出来、但必须遵守的约定。项目结构、用法、测试命令与实现细节见 README、源码和 `./.agents/`。
+只写仓库里看不出来、但必须遵守的约定。项目结构、用法、测试命令与实现细节见 README、`tools/README.md`、源码和 `./.agents/`。
 
 ## 交流
 
@@ -41,6 +41,6 @@
 
 ## 验证
 
-- 测试与检查命令见根 README 与 `tools/<工具名>/README.md`。
+- 测试与检查命令见根 README、`tools/README.md` 与 `tools/<工具名>/README.md`。
 - 实机验证先 `--detect-only` / `--dry-run`；需要写入、冻结、刷机、清数据时先征得同意。
 - 没有样本或设备时，明说未验证。

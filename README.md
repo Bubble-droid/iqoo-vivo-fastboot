@@ -672,13 +672,11 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/verify.ps1` | 包完整性校验模板 |
 | `scripts/windows/resign.ps1` | 修改镜像后的 AVB 重签模板 |
 | `scripts/windows/*.cmd` | 绕过执行策略的启动器 |
-| `tools/` | 独立辅助工具，与转换器解耦，可单独运行 |
-| `tools/ota-sync/` | 在更新器下载时抢救完整 OTA 包；自带 README 与测试 |
-| `tools/font-patch/` | 用指定字体生成字体 overrides 目录，交给 `--overrides` 使用；不进入转换器 |
-| `docs/plans/` | 开发计划与实验记录（已脱敏，部分历史产物路径可能已清理） |
+| `tools/` | 独立辅助工具，清单与用法见 [`tools/README.md`](tools/README.md) |
+| `docs/plans/` | 已归档的开发计划与实验记录，索引见 [`docs/plans/README.md`](docs/plans/README.md) |
 | `out/` | 生成的线刷包（git 忽略） |
 
-`tools/` 下的工具不属于转换流程，按各自 README 使用；其中 `ota-sync` 用于在手机更新器下载系统包时提前同步出一份完整 OTA，得到 zip 后仍可交给本转换器；`font-patch` 把指定字体写成 overrides 目录，再由转换器应用到镜像。
+`tools/` 下的工具不属于转换流程，清单与用途见 [`tools/README.md`](tools/README.md)。
 
 也可用模块方式运行：
 

@@ -672,13 +672,11 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/verify.ps1` | Package integrity verification template |
 | `scripts/windows/resign.ps1` | AVB re-sign template for locally modified images |
 | `scripts/windows/*.cmd` | Launchers that bypass the execution policy |
-| `tools/` | Standalone helper tools, decoupled from the converter |
-| `tools/ota-sync/` | Rescue a full OTA while the updater is downloading it; ships its own README and tests |
-| `tools/font-patch/` | Build a font overrides directory for `--overrides`; not part of the converter |
-| `docs/plans/` | Development plans and experiment records (sanitized; some historical artifact paths may be gone) |
+| `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](tools/README.md) |
+| `docs/plans/` | Archived development plans and experiment records; index in [`docs/plans/README.md`](docs/plans/README.md) |
 | `out/` | Generated fastboot packages (git ignored) |
 
-Tools under `tools/` are not part of the conversion pipeline; follow each tool's README. `ota-sync`, for example, captures a complete OTA while the phone's updater is still downloading it, and the resulting zip can then be fed to this converter. `font-patch` writes a selected font into an overrides directory that the converter applies to the images.
+Tools under `tools/` are not part of the conversion pipeline; see [`tools/README.md`](tools/README.md) for the list and usage.
 
 The converter can also be run as a module:
 
