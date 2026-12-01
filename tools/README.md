@@ -1,0 +1,13 @@
+# tools — 独立辅助工具
+
+本目录下的工具与 `ota2fastboot` 转换流程解耦，可单独运行；每个工具自带入口脚本、
+README 和测试，不进入转换器的构建与刷机包。需要复用转换器的只读解析时，直接导入
+`ota2fastboot/` 或 `common/`，不要修改转换器行为。
+
+| 工具 | 用途 | 入口 |
+| --- | --- | --- |
+| [ota-sync](ota-sync/README.md) | 在手机更新器下载系统包时提前同步出完整 OTA | `./tools/ota-sync/ota-sync` |
+| [font-patch](font-patch/README.md) | 用指定字体生成 `--overrides` 目录 | `./tools/font-patch/font-patch` |
+
+使用方法、依赖、参数和测试命令见各工具自己的 README；转换器本身的用法见
+[根 README](../README.md)。
