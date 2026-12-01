@@ -426,6 +426,97 @@ class SegmentsCompleteTest(unittest.TestCase):
         self.assertFalse(segments_complete([0, 200_000], segments))
 
 
+class AbortTest(unittest.TestCase):
+    class _Adb:
+        def __init__(self) -> None:
+            self.commands: list[str] = []
+
+        def shell(self, command: str, timeout: float = 120) -> str:
+            self.commands.append(command)
+            return ""
+
+        def pids_of(self, package: str) -> list[int]:
+            return [4242]
+
+    def _session(self, temp_dir: str):
+        detection = detect.Detection(
+            remote_path="/data/vivo-updater/com.bbk.updater/OTAPackage/x.zip",
+            total=1000,
+            segments=[detect.Segment(0, 1000)],
+            package="com.bbk.updater",
+        )
+        args = argparse.Namespace(
+            dest=temp_dir,
+            keep=None,
+            no_keep=False,
+            no_watch=False,
+            no_freeze=False,
+            yes=True,
+        )
+        session = SyncSession(self._Adb(), detection, args)
+        session.keep_path = (
+            "/data/vivo-updater/com.bbk.updater/OTAPackage/.ota-keep/ota-keep-x.zip"
+        )
+        session.part.write_bytes(b"x" * 1000)
+        session.state_path.write_text("{}")
+        return session
+
+    def test_unfinished_abort_thaws_and_keeps_resume_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = self._session(temp_dir)
+            session.abort()
+
+            self.assertTrue(session.part.exists())
+            self.assertTrue(session.state_path.exists())
+            self.assertFalse(
+                any(
+                    session.keep_path in command
+                    and command.startswith("rm -f")
+                    for command in session.adb.commands
+                )
+            )
+            self.assertTrue(
+                any("kill -CONT 4242" in c for c in session.adb.commands)
+            )
+            mark_rm = next(
+                i
+                for i, c in enumerate(session.adb.commands)
+                if c.startswith("rm -f") and session.mark in c
+            )
+            watchdog_kill = next(
+                i
+                for i, c in enumerate(session.adb.commands)
+                if c.startswith("kill ")
+            )
+            self.assertLess(mark_rm, watchdog_kill)
+
+    def test_finished_abort_removes_rescue_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = self._session(temp_dir)
+            session.dest.write_bytes(b"x" * 1000)
+            session.verified = True
+            session.abort()
+
+            self.assertFalse(session.part.exists())
+            self.assertFalse(session.state_path.exists())
+            self.assertTrue(
+                any(
+                    command.startswith("rm -f")
+                    and session.keep_path in command
+                    for command in session.adb.commands
+                )
+            )
+
+    def test_stale_destination_keeps_resume_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = self._session(temp_dir)
+            session.dest.write_bytes(b"old")
+            session.abort()
+
+            self.assertTrue(session.part.exists())
+            self.assertTrue(session.state_path.exists())
+
+
 class CatchUpTest(unittest.TestCase):
     class _Adb:
         def __init__(self, stat: RemoteStat) -> None:

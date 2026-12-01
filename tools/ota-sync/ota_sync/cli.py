@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 from pathlib import Path
 
@@ -103,6 +104,10 @@ def make_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _raise_interrupt(signum, frame) -> None:
+    raise KeyboardInterrupt
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = make_parser()
     args = parser.parse_args(argv)
@@ -114,6 +119,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.segments is not None and args.segments < 1:
         parser.error("--segments 必须大于 0")
 
+    # Ctrl+C and ``kill`` must both run the device-side cleanup path.
+    try:
+        signal.signal(signal.SIGTERM, _raise_interrupt)
+    except (ValueError, OSError):
+        pass
+
+    session: SyncSession | None = None
     try:
         device = select_device(args.serial)
         adb = Adb(device)
@@ -176,7 +188,13 @@ def main(argv: list[str] | None = None) -> int:
         log.error(str(exc))
         return 1
     except KeyboardInterrupt:
-        log.info("已中断；.part 与断点状态已保留，重跑即可续传")
+        if session is not None:
+            try:
+                session.abort()
+            except (AdbError, OSError, RuntimeError) as exc:
+                log.warn(f"中断清理未完成：{exc}")
+        else:
+            log.info("已中断")
         return 130
 
 
