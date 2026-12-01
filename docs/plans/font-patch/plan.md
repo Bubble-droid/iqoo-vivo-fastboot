@@ -547,7 +547,7 @@ python3 -m ota2fastboot \
   - `tools/` 表格增加 `tools/font-patch/`；
   - tools 段落补一句用途；
   - 不改变转换器 CLI 文档。
-- 计划完工后脱敏移入 `docs/plans/font-patch-plan.md`，补 `docs/plans/README.md` 索引。
+- 计划完工后脱敏移入 `docs/plans/font-patch/plan.md`，补 `docs/plans/README.md` 索引。
 - 提交拆分（每个只做一件事）：
   1. `feat(font-patch): add sfnt and font config parsing`
   2. `feat(font-patch): plan and emit font overrides`
