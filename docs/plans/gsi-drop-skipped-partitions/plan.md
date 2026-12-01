@@ -1,6 +1,6 @@
 # GSI 构建：删除 skip_mount 跳过的逻辑分区
 
-状态：实现与真实构建完成；未实机刷入。
+状态：实现、真实构建与实机刷入完成。
 
 ## 验证结果
 
@@ -12,8 +12,8 @@
 - 真实构建（带 `--overrides ./overrides`）：通过；`vbmeta_system` 只剩
   `odm`、`system`、`vendor`、`vendor_dlkm` 的 hashtree descriptor；
   AVB 自校验 `verified: true`；`super.img` 展开 14.0 GiB，5 个分区。
-- 未执行：实机刷入与开机验证。
-
+- 实机：用 `dev/build.sh` 先运行 font-patch 生成 Porsche 字体 overrides，
+  再构建完整线刷包并刷入，成功进入系统。
 
 ## 背景
 
@@ -69,7 +69,7 @@ AOSP first-stage init 在 `SwitchRoot` 后调用 `SkipMountingPartitions`，按�
 - [x] `ota2fastboot/cli.py`：新增 `--keep-skipped-partitions`。
 - [x] `ota2fastboot/report.py`：BUILD.md / 包内 README 说明删除与空间去向。
 - [x] `README.md`、`README.en.md`：更新 GSI 行为、选项表与限制。
-- [x] 验证：`python3 -m compileall`；真实 OTA + crDroid GSI `--dry-run`；真实构建通过。
+- [x] 验证：`python3 -m compileall`；真实 OTA + crDroid GSI `--dry-run`；真实构建通过；实机刷入并进入系统。
 
 ## 验证计划
 
@@ -89,7 +89,7 @@ python3 ota2fastboot.py <OTA> --gsi <GSI> --avb-key ~/.config/iqoo-vivo-fastboot
 ## 风险
 
 - 若某 GSI 的 `skip_mount.cfg` 列了 `/vendor` 等关键分区，删除后是否仍可开机取决于 GSI
-  是否自带替代内容；这是 AOSP 语义，但仍需实机验证。
+  是否自带替代内容；这是 AOSP 语义，crDroid GSI 已实机验证，其他 GSI 仍需确认。
 - `oem` 删除后 `vbmeta_oem` 仍单独打包，修复脚本行为未变。
 - sparse GSI 在 dry-run 下无法探测，可能低估删除收益。
-- 未实机刷入验证前，不承诺可开机。
+- 已实机刷入一次；其他机型、其他 GSI 与长期运行稳定性未验证。
