@@ -452,8 +452,9 @@ system-as-root 映射负责落到镜像实际路径。
 
 - 源只读；不写 OTA、GSI、已解出目录。
 - 输出非空且无 `--force` 时拒绝；`--force` 只覆盖同名文件，不删除未知内容。
-- 输出目录不得是符号链接（与 overrides 契约一致）。
-- 只清理本次创建的 `--work-dir`；清理前校验路径。
+- 输出目录不得是符号链接（与 overrides 契约一致），也不得位于来源目录内部。
+- 只自动清理本次创建的默认 `--work-dir`；显式指定的目录保留，避免误删。
+- 写入前检查输出子目录不是符号链接，防止写到工作区外。
 - `--dry-run` 不创建输出，不落地字体，只做读取与计划。
 - 缺少 `simg2img` / `brotli` / `debugfs` 等外部工具时，给出明确安装提示。
 - 任何分区路径、字体路径、大小都来自探测，不写死。
@@ -607,7 +608,7 @@ python3 -m ota2fastboot \
 
 ```text
 python3 -m unittest discover -s tools/font-patch/tests
-Ran 33 tests ... OK
+Ran 36 tests ... OK
 ```
 
 覆盖 sfnt / TTC、cmap format 4 / 12、`fvar`、name 合并、配置解析与轴改写、
