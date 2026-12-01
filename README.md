@@ -672,11 +672,14 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/verify.ps1` | 包完整性校验模板 |
 | `scripts/windows/resign.ps1` | 修改镜像后的 AVB 重签模板 |
 | `scripts/windows/*.cmd` | 绕过执行策略的启动器 |
+| `dev/build.sh` | 本机常用构建封装：默认 OTA/GSI，同名参数覆盖，构建前可运行 tools 步骤 |
 | `tools/` | 独立辅助工具，清单与用法见 [`tools/README.md`](tools/README.md) |
 | `docs/plans/` | 已归档的开发计划与实验记录，索引见 [`docs/plans/README.md`](docs/plans/README.md) |
 | `out/` | 生成的线刷包（git 忽略） |
 
 `tools/` 下的工具不属于转换流程，清单与用途见 [`tools/README.md`](tools/README.md)。
+
+`dev/build.sh` 封装本机常用构建：默认 OTA、GSI、AVB 私钥和输出目录写在脚本顶部，同名参数覆盖默认值，位置参数覆盖 OTA 目录；`--tool '工具名 参数…'` 在构建前按命令行顺序运行 `tools/<工具名>/<工具名>`，参数串里的 `{package}`、`{gsi}`、`{overrides}`、`{output}` 替换成本次构建的值。完整示例见脚本头部注释。
 
 也可用模块方式运行：
 

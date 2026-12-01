@@ -672,11 +672,14 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/verify.ps1` | Package integrity verification template |
 | `scripts/windows/resign.ps1` | AVB re-sign template for locally modified images |
 | `scripts/windows/*.cmd` | Launchers that bypass the execution policy |
+| `dev/build.sh` | Local build wrapper: fixed OTA/GSI defaults, same-name overrides, pre-build tool steps |
 | `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](tools/README.md) |
 | `docs/plans/` | Archived development plans and experiment records; index in [`docs/plans/README.md`](docs/plans/README.md) |
 | `out/` | Generated fastboot packages (git ignored) |
 
 Tools under `tools/` are not part of the conversion pipeline; see [`tools/README.md`](tools/README.md) for the list and usage.
+
+`dev/build.sh` wraps the usual local build: the default OTA, GSI, AVB key and output directory live at the top of the script, same-name options replace them, and a positional directory replaces the OTA. `--tool 'name args...'` runs `tools/<name>/<name>` before the build in command-line order, and `{package}`, `{gsi}`, `{overrides}`, `{output}` in the argument string resolve to this build's values. See the script header for a full example.
 
 The converter can also be run as a module:
 
