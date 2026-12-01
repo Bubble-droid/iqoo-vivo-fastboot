@@ -65,7 +65,7 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
   实际可见的就是它们。
 
 OTA 分区只解到 `--work-dir`。默认目录为
-`.agents/tmp/font-patch/<时间戳>-<pid>/`，结束后自动清理；显式指定的
+`.agents/works/font-patch/tmp/<时间戳>-<pid>/`，结束后自动清理；显式指定的
 `--work-dir` 不会被自动删除，需要时自行清理。`--keep-work` 可保留默认目录。
 源目录、GSI 和 OTA 始终只读。
 

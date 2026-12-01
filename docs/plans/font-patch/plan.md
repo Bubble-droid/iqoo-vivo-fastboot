@@ -1,7 +1,7 @@
 # tools/font-patch 字体修补附属工具计划
 
 > 本文为本地开发记录，设备序列号与本机绝对路径不写入正文；实施中的产物放在
-> `.agents/works/font-patch/`，一次性文件放 `.agents/tmp/font-patch/`。
+> `.agents/works/font-patch/`，一次性文件放 `.agents/works/font-patch/tmp/`。
 
 日期：2026-12-01
 状态：实现与构建验证完成；实机刷入待确认
@@ -166,7 +166,7 @@ font-patch --font FILE --output DIR
 - `--dry-run`：只打印计划，不写文件。
 - `--json`：stdout 输出机器可读摘要。
 - `--report FILE`：把完整摘要写到 overrides 目录之外。
-- `--work-dir`：默认 `.agents/tmp/font-patch/<时间戳>-<pid>/`，用完清理；`--keep-work` 保留。
+- `--work-dir`：默认 `.agents/works/font-patch/tmp/<时间戳>-<pid>/`，用完清理；`--keep-work` 保留。
 - `--partitions`：从 OTA 提取哪些分区，默认 `system,product,system_ext`；只用于减少解包时间。
 
 示例：
@@ -567,7 +567,7 @@ python3 -m ota2fastboot \
 - [x] M7 真实 GSI 目录树验证；真实 GSI + OTA 组合验证。
 - [x] M8 构建与 AVB 验证（实机刷入需用户同意，未执行）。
 - [x] M9 中英文 README、工具 README、计划归档与索引。
-- [x] M10 清理 `.agents/tmp/` 下的临时解包与验证镜像。
+- [x] M10 清理临时解包与验证镜像。
 
 ## 16. 风险与未验证
 

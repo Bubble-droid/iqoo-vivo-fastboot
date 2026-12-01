@@ -130,7 +130,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "temporary extraction directory (default: a timestamped directory "
-            "under .agents/tmp/font-patch)"
+            "under .agents/works/font-patch/tmp)"
         ),
     )
     parser.add_argument(
@@ -177,7 +177,7 @@ def _repo_root() -> Path:
 
 def _default_work_dir() -> Path:
     root = _repo_root()
-    base = root / ".agents" / "tmp" / "font-patch"
+    base = root / ".agents" / "works" / "font-patch" / "tmp"
     return base / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 
 
