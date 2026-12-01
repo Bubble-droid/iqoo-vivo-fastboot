@@ -324,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.source is None and args.ota is None and args.gsi is None:
             raise FontPatchError("pass --source, --ota or --gsi")
 
+        auto_work = args.work_dir is None
         work = args.work_dir or _default_work_dir()
         work.mkdir(parents=True, exist_ok=True)
         source = None
@@ -396,7 +397,9 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             if source is not None:
                 source.close()
-            if not args.keep_work:
+            # Only remove the timestamped directory this run created.  A
+            # user-supplied --work-dir may contain unrelated files.
+            if auto_work and not args.keep_work:
                 cleanup_work(work)
     except (FontPatchError, ToolError) as error:
         print(f"error: {error}", file=sys.stderr)
