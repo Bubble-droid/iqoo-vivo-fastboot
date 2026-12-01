@@ -307,7 +307,9 @@ def _parse_cmap_subtable(data: bytes, offset: int) -> Cmap | None:
             if raw == 0:
                 glyph_index = 0
             else:
-                glyph_index = (raw // 2) - seg_count
+                # ``raw`` is relative to this segment's own idRangeOffset
+                # word, so the prefix must include the segment position.
+                glyph_index = (raw // 2) - seg_count + index
             segments.append((start, end, deltas[index], glyph_index))
         # The glyphIdArray follows idRangeOffset; collect it once and let the
         # segment records index into it.
