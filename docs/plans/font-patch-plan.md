@@ -647,3 +647,40 @@ Ran 36 tests ... OK
 
 - 实机刷入与显示效果、GMS 身份识别、各应用 TTC 兼容性；
 - name 克隆的实机影响。
+
+## 19. 后续修正：混合来源的 product / system_ext
+
+### 19.1 实机结论
+
+在 crDroid GSI（Android 16）上确认：
+
+- `product`、`system_ext`、`oem` 的 mapper 设备存在，但 `/proc/mounts`
+  中没有对应挂载；
+- `/product -> /system/product`、`/system_ext -> /system/system_ext`，
+  两者是 GSI 镜像内的真实目录；
+- GSI 内 `/system/system_ext/etc/init/config/skip_mount.cfg` 列出
+  `/product`、`/system_ext`、`/oem`；
+- AOSP `first_stage_mount` 在切换到 GSI 的 `/system` 后执行
+  `SkipMountingPartitions`，按该文件把对应条目从 fstab 删除。
+
+因此混合来源中，运行时可见的 `product` / `system_ext` 是 GSI 内嵌副本，
+不是 OTA 分区。
+
+### 19.2 工具修正
+
+`font-patch --ota ... --gsi ...` 现在：
+
+- 先打开 GSI，读取 `system_ext/etc/init/config/skip_mount.cfg`；
+- 按 AOSP 的 glob 语义匹配 `/product`、`/system_ext`；
+- 被跳过且 GSI 内嵌对应目录的分区取自 GSI，其余仍取自 OTA；
+- 没有 `skip_mount.cfg` 证据时保持原行为（OTA 优先）；
+- 在 source note 中注明来源。
+
+### 19.3 验证
+
+- 单测 43 项通过；
+- 真实 GSI + OTA dry-run：OTA 未被解包，product 槽位改为 GSI 的
+  `GoogleSans-Regular.ttf`、`GoogleSans-Italic.ttf`、
+  `GoogleSansFlex-Regular.ttf`；
+- 实际 overrides 26 个文件，120.7 MiB 唯一字节，21 个硬链接；
+- 未重新构建完整线刷包，未实机刷入。
