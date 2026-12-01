@@ -1,0 +1,699 @@
+"""Tests for the standalone font patch tool (no packages or devices needed)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TOOL_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = TOOL_DIR.parents[1]
+for path in (str(TOOL_DIR), str(REPO_ROOT)):
+    if path not in sys.path:
+        sys.path.insert(0, path)
+
+from font_patch import cli  # noqa: E402
+from font_patch.config import apply_patch, parse_config  # noqa: E402
+from font_patch.errors import FontPatchError  # noqa: E402
+from font_patch.log import Log  # noqa: E402
+from font_patch.patch import write_overrides  # noqa: E402
+from font_patch.plan import make_plan  # noqa: E402
+from font_patch.sfnt import (  # noqa: E402
+    _build_name_table,
+    build_sfnt,
+    extract_face,
+    merge_name,
+    NameRecord,
+    parse_faces,
+    table_checksum,
+    wrap_ttc,
+)
+from font_patch.sources import detect_source, open_source  # noqa: E402
+
+_EMPTY_LOG = Log(verbose=False)
+
+
+def cmap_format12(groups: list[tuple[int, int, int]]) -> bytes:
+    body = b"".join(struct.pack(">III", *group) for group in groups)
+    subtable = struct.pack(">HHIII", 12, 0, 16 + len(body), 0, len(groups)) + body
+    return struct.pack(">HH", 0, 1) + struct.pack(">HHI", 3, 10, 12) + subtable
+
+
+def cmap_format4(segments: list[tuple[int, int, int]]) -> bytes:
+    """Build a format 4 cmap from ``(start, end, first_glyph)`` segments."""
+
+    entries = sorted(segments)
+    entries.append((0xFFFF, 0xFFFF, 0))
+    count = len(entries)
+    ends = b"".join(struct.pack(">H", end) for _start, end, _glyph in entries)
+    starts = b"".join(struct.pack(">H", start) for start, _end, _glyph in entries)
+    deltas = b""
+    ranges = b""
+    for start, _end, glyph in entries:
+        if start == 0xFFFF:
+            delta = 1
+        else:
+            delta = glyph - start
+            if delta > 0x7FFF:
+                delta -= 0x10000
+            elif delta < -0x8000:
+                delta += 0x10000
+        deltas += struct.pack(">h", delta)
+        ranges += struct.pack(">H", 0)
+    length = 16 + count * 8
+    body = struct.pack(">HHHH", count * 2, 0, 0, 0) + ends
+    body += struct.pack(">H", 0) + starts + deltas + ranges
+    subtable = struct.pack(">HHHH", 4, length, 0, count * 2) + body
+    return struct.pack(">HH", 0, 1) + struct.pack(">HHI", 3, 1, 12) + subtable
+
+
+def name_table(family: str, extra: dict[int, str] | None = None) -> bytes:
+    records = [
+        NameRecord(3, 1, 0x409, 1, family.encode("utf-16-be")),
+        NameRecord(3, 1, 0x409, 2, "Regular".encode("utf-16-be")),
+        NameRecord(3, 1, 0x409, 4, family.encode("utf-16-be")),
+        NameRecord(3, 1, 0x409, 6, (family + "-Regular").encode("utf-16-be")),
+    ]
+    for name_id, value in (extra or {}).items():
+        records.append(NameRecord(3, 1, 0x409, name_id, value.encode("utf-16-be")))
+    return _build_name_table(records)
+
+
+def head_table() -> bytes:
+    data = bytearray(54)
+    struct.pack_into(">HH", data, 0, 1, 0)
+    struct.pack_into(">I", data, 4, 0x00010000)
+    struct.pack_into(">I", data, 12, 0x5F0F3CF5)
+    return bytes(data)
+
+
+def fvar_table(axes: list[tuple[str, float, float, float]]) -> bytes:
+    header = struct.pack(">IHHHHHH", 0x00010000, 16, 2, len(axes), 20, 0, 0)
+    body = b""
+    for tag, minimum, default, maximum in axes:
+        body += struct.pack(
+            ">4siiiHH",
+            tag.encode("latin-1"),
+            int(minimum * 65536),
+            int(default * 65536),
+            int(maximum * 65536),
+            0,
+            256,
+        )
+    return header + body
+
+
+def make_font(
+    family: str = "Custom",
+    *,
+    axes: list[tuple[str, float, float, float]] | None = None,
+    extra_names: dict[int, str] | None = None,
+    cjk: bool = True,
+) -> bytes:
+    groups = [
+        (0x41, 0x5A, 3),
+        (0x61, 0x7A, 30),
+        (0x30, 0x39, 60),
+    ]
+    if cjk:
+        groups += [
+            (0x4E00, 0x9FFF, 100),
+            (0x3040, 0x30FF, 200),
+            (0xAC00, 0xD7A3, 300),
+        ]
+    tables = {
+        "head": head_table(),
+        "name": name_table(family, extra_names),
+        "cmap": cmap_format12(groups),
+    }
+    if axes:
+        tables["fvar"] = fvar_table(axes)
+    return build_sfnt(b"\x00\x01\x00\x00", tables)
+
+
+class SfntTest(unittest.TestCase):
+    def test_parse_and_checksum(self) -> None:
+        data = make_font(extra_names={13: "license text"})
+        self.assertEqual(table_checksum(data), 0xB1B0AFBA)
+        faces = parse_faces(data)
+        self.assertEqual(len(faces), 1)
+        face = faces[0]
+        self.assertEqual(face.family_name(), "Custom")
+        self.assertTrue(face.has_codepoint(0x4E16))
+        self.assertTrue(face.has_codepoint(0x3042))
+        self.assertFalse(face.has_codepoint(0x1F600))
+        self.assertEqual(face.axes, {})
+
+    def test_parse_format4_cmap(self) -> None:
+        tables = {
+            "head": head_table(),
+            "name": name_table("Small"),
+            "cmap": cmap_format4([(0x41, 0x5A, 3), (0x4E00, 0x4E10, 40)]),
+        }
+        face = parse_faces(build_sfnt(b"\x00\x01\x00\x00", tables))[0]
+        self.assertTrue(face.has_codepoint(0x41))
+        self.assertTrue(face.has_codepoint(0x4E05))
+        self.assertFalse(face.has_codepoint(0x61))
+        self.assertFalse(face.has_codepoint(0x4E20))
+
+    def test_variable_axes(self) -> None:
+        data = make_font(axes=[("wght", 150, 400, 700), ("wdth", 75, 100, 125)])
+        face = parse_faces(data)[0]
+        self.assertEqual(sorted(face.axes), ["wdth", "wght"])
+        self.assertAlmostEqual(face.axes["wght"].minimum, 150)
+        self.assertAlmostEqual(face.axes["wght"].maximum, 700)
+
+    def test_extract_face_from_ttc(self) -> None:
+        single = make_font("Wrapped", extra_names={13: "shared"})
+        ttc = wrap_ttc(single, 3)
+        self.assertEqual(ttc[:4], b"ttcf")
+        faces = parse_faces(ttc)
+        self.assertEqual(len(faces), 3)
+        self.assertEqual([face.family_name() for face in faces], ["Wrapped"] * 3)
+        extracted = extract_face(faces[2])
+        self.assertEqual(table_checksum(extracted), 0xB1B0AFBA)
+        self.assertEqual(parse_faces(extracted)[0].family_name(), "Wrapped")
+
+    def test_merge_name_keeps_identity_and_other_records(self) -> None:
+        custom = parse_faces(
+            make_font("Custom", extra_names={13: "custom license", 19: "sample"})
+        )[0]
+        target = parse_faces(
+            make_font("Roboto", extra_names={13: "target license"})
+        )[0]
+        merged = parse_faces(merge_name(custom, target))[0]
+        self.assertEqual(merged.family_name(), "Roboto")
+        names = {
+            (record.name_id, record.value.decode("utf-16-be"))
+            for record in merged.name_records()
+        }
+        self.assertIn((13, "custom license"), names)
+        self.assertNotIn((13, "target license"), names)
+
+    def test_rejects_truncated_font(self) -> None:
+        with self.assertRaises(FontPatchError):
+            parse_faces(b"\x00\x01\x00\x00\x00")
+
+
+FONTS_XML = """<?xml version="1.0" encoding="utf-8"?>
+<familyset version="23">
+    <family name="sans-serif">
+        <font weight="400" style="normal">Roboto-Regular.ttf</font>
+        <font weight="400" style="normal">NotoSansCJK-Regular.ttc
+            <axis tag="wght" stylevalue="400"/>
+        </font>
+    </family>
+    <family name="sans-serif-italic">
+        <font weight="400" style="italic" postScriptName="Roboto-Italic">Roboto-Italic.ttf</font>
+    </family>
+    <family name="emoji" lang="und-Zsym">
+        <font weight="400" style="normal">NotoColorEmoji.ttf</font>
+    </family>
+    <family name="serif">
+        <font weight="400" style="normal">NotoSerif-Regular.ttf</font>
+    </family>
+    <family name="serif-zh" lang="zh-Hans">
+        <font weight="400" style="normal" index="1">NotoSansCJK-Regular.ttc
+            <axis tag="wght" stylevalue="700"/>
+            <axis tag="wdth" stylevalue="100"/>
+        </font>
+    </family>
+    <family name="body" lang="ar">
+        <font weight="400" style="normal">NotoNaskhArabic.ttf</font>
+        <font weight="700" style="normal">NotoNaskhArabic-Bold.ttf</font>
+    </family>
+</familyset>
+"""
+
+CUSTOMIZATION_XML = """<?xml version="1.0" encoding="utf-8"?>
+<fonts-modification version="1">
+    <family customizationType="new-named-family" name="fancy">
+        <font weight="400" style="normal">FancyDisplay.ttf</font>
+    </family>
+    <family customizationType="new-named-family" name="google-sans">
+        <font weight="400" style="normal">GoogleSans-Regular.ttf</font>
+    </family>
+</fonts-modification>
+"""
+
+
+class SourceDetectTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def test_ota_directory(self) -> None:
+        (self.root / "META-INF/com/android/metadata").parent.mkdir(parents=True)
+        (self.root / "META-INF/com/android/metadata").write_text("x")
+        (self.root / "system.transfer.list").write_text("x")
+        self.assertEqual(detect_source(self.root), "ota")
+
+    def test_gsi_directory(self) -> None:
+        (self.root / "system.img").write_bytes(b"")
+        self.assertEqual(detect_source(self.root), "gsi")
+
+    def test_raw_image_set(self) -> None:
+        (self.root / "product.img").write_bytes(b"")
+        self.assertEqual(detect_source(self.root), "images")
+
+    def test_full_image_set_is_not_a_gsi(self) -> None:
+        (self.root / "system.img").write_bytes(b"")
+        (self.root / "product.img").write_bytes(b"")
+        self.assertEqual(detect_source(self.root), "images")
+
+    def test_extracted_tree(self) -> None:
+        (self.root / "system/etc").mkdir(parents=True)
+        self.assertEqual(detect_source(self.root), "tree")
+
+    def test_unknown_directory_is_an_error(self) -> None:
+        from font_patch.errors import FontPatchError
+
+        with self.assertRaises(FontPatchError):
+            detect_source(self.root)
+
+
+class ConfigTest(unittest.TestCase):
+    def test_parse_counts(self) -> None:
+        config = parse_config("system", "etc/fonts.xml", FONTS_XML)
+        self.assertEqual(config.family_count, 6)
+        self.assertEqual(len(config.fonts), 8)
+        self.assertEqual(config.root_tag, "familyset")
+        cjk = [ref for ref in config.fonts if ref.filename.endswith(".ttc")]
+        self.assertEqual(cjk[0].index, None)
+        self.assertEqual(cjk[1].index, 1)
+
+    def test_patch_removes_unsupported_axes(self) -> None:
+        config = parse_config("system", "etc/fonts.xml", FONTS_XML)
+        from font_patch.config import PatchDecision
+
+        decisions = {
+            "Roboto-Regular.ttf": PatchDecision(axes={"wght"}),
+            "Roboto-Italic.ttf": PatchDecision(axes=set(), remove_index=True),
+            "NotoSansCJK-Regular.ttc": PatchDecision(axes={"wght"}, face_count=5),
+        }
+        text, _changed = apply_patch(config, decisions)
+        self.assertNotIn("postScriptName", text)
+        self.assertNotIn('tag="wdth"', text)
+        self.assertIn('tag="wght" stylevalue="400"', text)
+        self.assertIn('index="1"', text)
+        self.assertNotIn("<!--", text)  # the sample has no comments
+
+    def test_patch_static_font_strips_all_axes_and_index(self) -> None:
+        config = parse_config("system", "etc/fonts.xml", FONTS_XML)
+        from font_patch.config import PatchDecision
+
+        decisions = {
+            "NotoSansCJK-Regular.ttc": PatchDecision(
+                axes=None, remove_index=True
+            )
+        }
+        text, _changed = apply_patch(config, decisions)
+        self.assertNotIn("<axis", text)
+        self.assertNotIn('index="1"', text)
+
+    def test_variable_font_adds_weight_axis_to_static_slots(self) -> None:
+        from font_patch.config import PatchDecision
+
+        config = parse_config("system", "etc/fonts.xml", FONTS_XML)
+        text, _changed = apply_patch(
+            config, {"NotoSerif-Regular.ttf": PatchDecision(axes={"wght"})}
+        )
+        patched = parse_config("system", "etc/fonts.xml", text)
+        ref = next(
+            item for item in patched.fonts if item.filename == "NotoSerif-Regular.ttf"
+        )
+        self.assertEqual(ref.axes, [("wght", "400")])
+        self.assertEqual(ref.supported_axes, "wght")
+
+    def test_rejects_non_font_xml(self) -> None:
+        from font_patch.config import NotAFontConfig
+
+        with self.assertRaises(NotAFontConfig):
+            parse_config("system", "etc/other.xml", "<other/>")
+
+
+class TreeFixture:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._write("system/etc/fonts.xml", FONTS_XML)
+        self._write("system/product/etc/fonts_customization.xml", CUSTOMIZATION_XML)
+        fonts = {
+            "Roboto-Regular.ttf": make_font(
+                "Roboto", axes=[("wght", 100, 400, 900), ("wdth", 75, 100, 100)]
+            ),
+            "Roboto-Italic.ttf": make_font("Roboto", axes=[("wght", 100, 400, 900)]),
+            "NotoSansCJK-Regular.ttc": wrap_ttc(make_font("Noto Sans CJK JP"), 5),
+            "NotoColorEmoji.ttf": make_font("Noto Color Emoji"),
+            "NotoNaskhArabic.ttf": make_font("Noto Naskh Arabic"),
+            "NotoNaskhArabic-Bold.ttf": make_font("Noto Naskh Arabic"),
+            "NotoSerif-Regular.ttf": make_font("Noto Serif"),
+        }
+        for name, data in fonts.items():
+            self._write(f"system/fonts/{name}", data)
+        for name in ("FancyDisplay.ttf", "GoogleSans-Regular.ttf"):
+            self._write(f"system/product/fonts/{name}", make_font(name))
+
+    def _write(self, rel: str, text: str | bytes) -> None:
+        target = self.root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(text, bytes):
+            target.write_bytes(text)
+        else:
+            target.write_text(text, encoding="utf-8")
+
+
+class PlanTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.fixture = TreeFixture(self.root / "source")
+        self.custom = parse_faces(make_font("Porsche", axes=[("wght", 150, 400, 700)]))[0]
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def plan(self, **overrides):
+        work = self.root / "work"
+        work.mkdir(exist_ok=True)
+        source = open_source(
+            self.fixture.root,
+            None,
+            None,
+            {"system", "product", "system_ext"},
+            work,
+            _EMPTY_LOG,
+        )
+        custom = overrides.pop("custom_face", self.custom)
+        options = dict(
+            scope="main",
+            ttc_mode="wrap",
+            include=[],
+            exclude=[],
+            name_clone=False,
+            theme_fonts=False,
+            log=_EMPTY_LOG,
+        )
+        options.update(overrides)
+        plan = make_plan(
+            source=source,
+            custom=custom,
+            custom_path=self.root / "custom.ttf",
+            **options,
+        )
+        self.addCleanup(source.close)
+        return plan
+
+    def selected(self, plan) -> set[str]:
+        return {slot.logical_path for slot in plan.selected}
+
+    def test_main_scope_replaces_latin_and_cjk(self) -> None:
+        plan = self.plan()
+        selected = self.selected(plan)
+        self.assertIn("system/fonts/Roboto-Regular.ttf", selected)
+        self.assertIn("system/fonts/Roboto-Italic.ttf", selected)
+        self.assertIn("system/fonts/NotoSansCJK-Regular.ttc", selected)
+        self.assertIn("system/fonts/NotoSerif-Regular.ttf", selected)
+        self.assertIn("product/fonts/GoogleSans-Regular.ttf", selected)
+        # Arabic and emoji are kept.
+        self.assertNotIn("system/fonts/NotoNaskhArabic.ttf", selected)
+        self.assertNotIn("system/fonts/NotoColorEmoji.ttf", selected)
+        # Theme catalog fonts are opt-in.
+        self.assertNotIn("product/fonts/FancyDisplay.ttf", selected)
+
+    def test_theme_fonts_opt_in(self) -> None:
+        plan = self.plan(theme_fonts=True)
+        self.assertIn("product/fonts/FancyDisplay.ttf", self.selected(plan))
+
+    def test_include_overrides_scope(self) -> None:
+        plan = self.plan(include=["NotoNaskhArabic*"])
+        selected = self.selected(plan)
+        self.assertIn("system/fonts/NotoNaskhArabic.ttf", selected)
+        self.assertIn("system/fonts/NotoNaskhArabic-Bold.ttf", selected)
+
+    def test_exclude_wins(self) -> None:
+        plan = self.plan(exclude=["Roboto-Italic.ttf"])
+        self.assertNotIn(
+            "system/fonts/Roboto-Italic.ttf", self.selected(plan)
+        )
+
+    def test_ttc_reference_mode_renames(self) -> None:
+        plan = self.plan(ttc_mode="reference")
+        slot = next(
+            item
+            for item in plan.slots
+            if item.basename == "NotoSansCJK-Regular.ttc"
+        )
+        self.assertEqual(slot.output_rel, "fonts/NotoSansCJK-Regular.ttf")
+        config = next(
+            item for item in plan.configs if item.logical_path == "system/etc/fonts.xml"
+        )
+        decision = plan.decisions[config.logical_path]["NotoSansCJK-Regular.ttc"]
+        self.assertEqual(decision.new_filename, "NotoSansCJK-Regular.ttf")
+        self.assertTrue(decision.remove_index)
+
+    def test_missing_glyphs_skip_slot(self) -> None:
+        latin_only = parse_faces(make_font("Latin", cjk=False))[0]
+        plan = self.plan(custom_face=latin_only)
+        self.assertNotIn(
+            "system/fonts/NotoSansCJK-Regular.ttc", self.selected(plan)
+        )
+
+
+class WriteTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.fixture = TreeFixture(self.root / "source")
+        self.custom = parse_faces(make_font("Porsche", axes=[("wght", 150, 400, 700)]))[0]
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def build(self, **overrides):
+        work = self.root / "work"
+        work.mkdir(exist_ok=True)
+        source = open_source(
+            self.fixture.root,
+            None,
+            None,
+            {"system", "product", "system_ext"},
+            work,
+            _EMPTY_LOG,
+        )
+        self.addCleanup(source.close)
+        custom = overrides.pop("custom_face", self.custom)
+        options = dict(
+            scope="main",
+            ttc_mode="wrap",
+            include=[],
+            exclude=[],
+            name_clone=False,
+            theme_fonts=False,
+            log=_EMPTY_LOG,
+        )
+        options.update(overrides)
+        return make_plan(
+            source=source,
+            custom=self.custom,
+            custom_path=self.root / "custom.ttf",
+            **options,
+        )
+
+    def test_writes_partitions_and_hardlinks(self) -> None:
+        plan = self.build()
+        output = self.root / "overrides"
+        report = write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        self.assertEqual(
+            {entry.name for entry in output.iterdir()},
+            {"system", "product"},
+        )
+        self.assertTrue((output / "system/fonts/Roboto-Regular.ttf").is_file())
+        self.assertTrue((output / "system/fonts/NotoSansCJK-Regular.ttc").is_file())
+        self.assertTrue((output / "system/etc/fonts.xml").is_file())
+        self.assertTrue(
+            (output / "product/etc/fonts_customization.xml").is_file()
+        )
+        self.assertFalse((output / "system/fonts/NotoColorEmoji.ttf").exists())
+        self.assertFalse((output / "system/fonts/NotoNaskhArabic.ttf").exists())
+
+        roboto = output / "system/fonts/Roboto-Regular.ttf"
+        italic = output / "system/fonts/Roboto-Italic.ttf"
+        self.assertEqual(roboto.stat().st_ino, italic.stat().st_ino)
+        # Every .ttf slot receives the same bytes, so they share one inode.
+        ttf_slots = [
+            item
+            for item in plan.selected
+            if not item.is_ttc
+        ]
+        self.assertEqual(roboto.stat().st_nlink, len(ttf_slots))
+        self.assertEqual(report.links, len(ttf_slots) - 1)
+
+        ttc = parse_faces(
+            (output / "system/fonts/NotoSansCJK-Regular.ttc").read_bytes()
+        )
+        self.assertEqual(len(ttc), 2)
+        self.assertEqual(ttc[0].family_name(), "Porsche")
+
+        patched = (output / "system/etc/fonts.xml").read_text(encoding="utf-8")
+        self.assertNotIn('tag="wdth"', patched)
+        self.assertIn('tag="wght"', patched)
+
+    def test_ttc_reference_mode_rewrites_config(self) -> None:
+        plan = self.build(ttc_mode="reference")
+        output = self.root / "overrides"
+        write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        self.assertTrue(
+            (output / "system/fonts/NotoSansCJK-Regular.ttf").is_file()
+        )
+        self.assertFalse(
+            (output / "system/fonts/NotoSansCJK-Regular.ttc").exists()
+        )
+        patched = (output / "system/etc/fonts.xml").read_text(encoding="utf-8")
+        self.assertIn("NotoSansCJK-Regular.ttf", patched)
+        self.assertNotIn("NotoSansCJK-Regular.ttc", patched)
+
+    def test_name_clone_produces_separate_copies(self) -> None:
+        plan = self.build(name_clone=True)
+        output = self.root / "overrides"
+        write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        roboto = parse_faces(
+            (output / "system/fonts/Roboto-Regular.ttf").read_bytes()
+        )[0]
+        serif = parse_faces(
+            (output / "system/fonts/NotoSerif-Regular.ttf").read_bytes()
+        )[0]
+        self.assertEqual(roboto.family_name(), "Roboto")
+        self.assertEqual(serif.family_name(), "Noto Serif")
+        self.assertNotEqual(
+            (output / "system/fonts/Roboto-Regular.ttf").stat().st_ino,
+            (output / "system/fonts/NotoSerif-Regular.ttf").stat().st_ino,
+        )
+
+    def test_refuses_non_empty_output_without_force(self) -> None:
+        plan = self.build()
+        output = self.root / "overrides"
+        output.mkdir()
+        (output / "system").mkdir()
+        (output / "system/old.txt").write_text("x")
+        with self.assertRaises(FontPatchError):
+            write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        write_overrides(plan, output, force=True, log=_EMPTY_LOG)
+        self.assertTrue((output / "system/etc/fonts.xml").is_file())
+        self.assertTrue((output / "system/old.txt").is_file())
+
+    def test_rejects_unknown_top_level_items(self) -> None:
+        plan = self.build()
+        output = self.root / "overrides"
+        output.mkdir()
+        (output / "report.json").write_text("{}")
+        with self.assertRaises(FontPatchError):
+            write_overrides(plan, output, force=True, log=_EMPTY_LOG)
+
+    def test_refuses_symlinked_subdirectory(self) -> None:
+        plan = self.build()
+        output = self.root / "overrides"
+        outside = self.root / "outside"
+        outside.mkdir()
+        output.mkdir()
+        (output / "system").symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(FontPatchError):
+            write_overrides(plan, output, force=True, log=_EMPTY_LOG)
+        self.assertEqual(list(outside.iterdir()), [])
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.fixture = TreeFixture(self.root / "source")
+        self.font = self.root / "custom.ttf"
+        self.font.write_bytes(make_font("Porsche", axes=[("wght", 150, 400, 700)]))
+        self.output = self.root / "overrides"
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def run_cli(self, *args: str) -> tuple[int, str]:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            code = cli.main(list(args))
+        return code, output.getvalue()
+
+    def test_dry_run_writes_nothing(self) -> None:
+        code, text = self.run_cli(
+            "--font",
+            str(self.font),
+            "--source",
+            str(self.fixture.root),
+            "--output",
+            str(self.output),
+            "--work-dir",
+            str(self.root / "work"),
+            "--dry-run",
+        )
+        self.assertEqual(code, 0, text)
+        self.assertIn("selected:", text)
+        self.assertFalse(self.output.exists())
+
+    def test_json_report(self) -> None:
+        report = self.root / "report.json"
+        code, text = self.run_cli(
+            "--font",
+            str(self.font),
+            "--source",
+            str(self.fixture.root),
+            "--output",
+            str(self.output),
+            "--work-dir",
+            str(self.root / "work"),
+            "--json",
+            "--report",
+            str(report),
+        )
+        self.assertEqual(code, 0, text)
+        import json
+
+        payload = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(payload["scope"], "main")
+        self.assertFalse(payload["dry_run"])
+        self.assertTrue(payload["output"]["files"])
+
+    def test_missing_face_is_an_error(self) -> None:
+        code, text = self.run_cli(
+            "--font",
+            str(self.font),
+            "--source",
+            str(self.fixture.root),
+            "--output",
+            str(self.output),
+            "--work-dir",
+            str(self.root / "work"),
+            "--face",
+            "5",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("does not exist", text)
+
+    def test_source_required(self) -> None:
+        code, text = self.run_cli(
+            "--font",
+            str(self.font),
+            "--output",
+            str(self.output),
+            "--work-dir",
+            str(self.root / "work"),
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("pass --source", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
