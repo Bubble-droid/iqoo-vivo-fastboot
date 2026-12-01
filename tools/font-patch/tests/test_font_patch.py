@@ -684,6 +684,21 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertTrue((work / "keep.txt").is_file())
 
+    def test_output_inside_source_is_rejected(self) -> None:
+        code, text = self.run_cli(
+            "--font",
+            str(self.font),
+            "--source",
+            str(self.fixture.root),
+            "--output",
+            str(self.fixture.root / "overrides"),
+            "--work-dir",
+            str(self.root / "work"),
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("must not be inside", text)
+        self.assertFalse((self.fixture.root / "overrides").exists())
+
     def test_missing_face_is_an_error(self) -> None:
         code, text = self.run_cli(
             "--font",

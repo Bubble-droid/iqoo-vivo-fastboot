@@ -134,6 +134,7 @@ GSI 内 `/product`、`/system_ext` 常是指向 `/system/...` 的符号链接。
 ```
 
 - 只含 `system`、`product`、`system_ext` 顶层目录，不写报告等额外顶层文件；
+- 输出目录不能位于来源目录内部，避免写坏只读来源；
 - 字节相同的字体尽量硬链接，避免 60 MiB 级字体按槽位膨胀；
 - 只写出真正改过的 XML，未命中的配置不进入 overrides；
 - 不写 SELinux xattr，由转换器按源文件的 `file_contexts` 统一处理。
