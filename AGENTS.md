@@ -24,6 +24,10 @@
 - 工作区外文件未经授权不得读写；软链接可读，但不得借软链接写工作区外目标。
 - `./out/` 与 `~/Downloads` 不得手动写入，只能作为特定工具声明的输出目录；需要手工整理的文件放 `.agents/works/<任务名>/`。
 
+## 外部访问
+
+- 宿主机已安装 `gh`；访问 GitHub 时优先使用 `gh`（如 `gh repo view`、`gh api`），避免直接调用 API 触发速率限制。
+
 ## 安全
 
 - 未经明确要求，不刷分区、不解锁、不清 userdata、不 `fastboot -w`、不重启到 bootloader / Recovery。
