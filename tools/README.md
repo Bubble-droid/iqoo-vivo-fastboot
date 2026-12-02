@@ -8,6 +8,7 @@ README 和测试，不进入转换器的构建与刷机包。需要复用转换�
 | --- | --- | --- |
 | [ota-sync](ota-sync/README.md) | 在手机更新器下载系统包时提前同步出完整 OTA | `./tools/ota-sync/ota-sync` |
 | [font-patch](font-patch/README.md) | 用指定字体生成 `--overrides` 目录 | `./tools/font-patch/font-patch` |
+| [recovery-patch](recovery-patch/README.md) | 按机型与固件把第三方 recovery 适配成可刷入镜像 | `./tools/recovery-patch/recovery-patch` |
 
 使用方法、依赖、参数和测试命令见各工具自己的 README；转换器本身的用法见
 [根 README](../README.md)。

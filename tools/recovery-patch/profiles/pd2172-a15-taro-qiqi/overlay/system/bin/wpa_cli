@@ -1,0 +1,17 @@
+#!/system/bin/sh
+
+# TWRP's WLAN page drives wpa_cli directly and never calls save_config, so a
+# network added in recovery would be lost on reboot even though
+# wpa_supplicant runs with update_config=1. Save the running configuration
+# right after the commands that make a network current.
+real=/system/bin/wpa_cli.real
+"${real}" "$@"
+status=$?
+
+case " $* " in
+    *" select_network "*|*" enable_network "*|*" reassociate "*)
+        "${real}" -iwlan0 -p/tmp/recovery/sockets save_config >/dev/null 2>&1 || true
+        ;;
+esac
+
+exit "${status}"

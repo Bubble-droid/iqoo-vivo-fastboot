@@ -1,0 +1,32 @@
+<!--
+    Recovery needs a framework main manifest before libvintf will merge the
+    fragments in /system/etc/vintf/manifest. Declaring the HIDL service
+    manager keeps the legacy Qualcomm Keymaster and Gatekeeper stack enabled.
+-->
+<manifest version="4.0" type="framework">
+    <hal format="hidl">
+        <name>android.hidl.manager</name>
+        <transport>hwbinder</transport>
+        <version>1.2</version>
+        <interface>
+            <name>IServiceManager</name>
+            <instance>default</instance>
+        </interface>
+        <fqname>@1.2::IServiceManager/default</fqname>
+    </hal>
+    <!--
+        A15 的 vendor manifest 只声明 AIDL health，TWRP 自带的是 HIDL 2.1 服务。
+        不补这一条，hwservicemanager 会拒绝注册，healthd 在
+        registerAsService() 处 SIGABRT，TWRP 读不到电量。
+    -->
+    <hal format="hidl">
+        <name>android.hardware.health</name>
+        <transport>hwbinder</transport>
+        <version>2.1</version>
+        <interface>
+            <name>IHealth</name>
+            <instance>default</instance>
+        </interface>
+        <fqname>@2.1::IHealth/default</fqname>
+    </hal>
+</manifest>

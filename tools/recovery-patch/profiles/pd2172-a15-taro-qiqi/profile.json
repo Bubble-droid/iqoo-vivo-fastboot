@@ -1,0 +1,59 @@
+{
+  "name": "pd2172-a15-taro-qiqi",
+  "description": "iQOO 9 Pro (PD2172, 国行 PD2172F, Android 15) on the taro-by-qiqi TWRP 3.7.1 ramdisk with the stock A15 recovery kernel.",
+  "device": {
+    "project_codes": ["PD2172", "PD2171"],
+    "models": ["iQOO 9 Pro", "iQOO 9"],
+    "codename": "2022",
+    "platforms": ["ukee", "taro", "sm8450"],
+    "hardware": "qcom"
+  },
+  "donor": {
+    "name": "taro-by-qiqi TWRP 3.7.1 (lingqiqi5211/twrp_device_xiaomi_taro)",
+    "sha256": "86b2db6bca32607505a0c60fdb24d00c9ff66fc1337954e4937ade8fc0e24c23"
+  },
+  "stock": {
+    "name": "PD2172F_EX_A_15.3.19.0.W30 stock recovery",
+    "sha256": "c58ed4cad55d8d98d63950089735066071f5d8d01cf87af79fc24d2137b7245e",
+    "kernel_sha256": "632dc74febb16cd23f514bf1eaaf1ee121e6a9cc2c9d85e708145f0eb0c283b2",
+    "partition_size": 100663296,
+    "fingerprint": "iQOO/2022i/2022:12/SP2A.220305.013/compiler250809163527:user/release-keys"
+  },
+  "avb": {
+    "partition_name": "recovery",
+    "algorithm": "SHA256_RSA2048"
+  },
+  "binary_patches": [
+    {
+      "file": "system/bin/recovery",
+      "find": "adsp_loader",
+      "replace": "vivo_ts.ko",
+      "description": "Load the vivo touch driver instead of the Xiaomi/taro module list compiled into the donor binary."
+    },
+    {
+      "file": "system/bin/recovery",
+      "find": "/mnt/vendor/persist/TWRP",
+      "replace": "/persist/TWRP",
+      "description": "Read TWRP settings from /persist/TWRP, which twrp-early-mounts.sh mounts before the UI starts."
+    }
+  ],
+  "rename": [
+    {
+      "from": "system/bin/wpa_cli",
+      "to": "system/bin/wpa_cli.real",
+      "description": "Keep the donor wpa_cli binary; the overlay installs a wrapper with the same name."
+    }
+  ],
+  "remove": [
+    "vendor/lib/modules/1.1",
+    "vendor/lib/modules/hos1",
+    "vendor/lib/modules/miui14",
+    "vendor/lib/modules/cfg80211.ko",
+    "vendor/lib/modules/qca_cld3_qca6490.ko"
+  ],
+  "optional": {
+    "haptic_firmware": "vendor/firmware/aw8697_haptic.bin",
+    "haptic_source": "stock vendor /firmware/aw8697_haptic.bin (extract with --haptic-firmware or --vendor-dir)"
+  },
+  "overlay": "overlay"
+}
