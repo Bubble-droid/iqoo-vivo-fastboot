@@ -12,3 +12,4 @@
 | [overrides 路径映射与自动扩容](overrides-path-grow/plan.md) | 2026-12-01 | 实现完成，实机验证通过 |
 | [字体修补附属工具](font-patch/plan.md) | 2026-12-01 | 实现完成；构建、AVB 与实机刷入通过，字体显示正常 |
 | [GSI 构建删除未挂载分区](gsi-drop-skipped-partitions/plan.md) | 2026-12-01 | 实现完成；真实构建、AVB 与实机刷入通过 |
+| [可插拔 vendor（--vendor DIR）](pluggable-vendor/plan.md) | 2026-12-02 | 实现完成；离线构建、逐字节比对与实机刷入通过 |
