@@ -88,7 +88,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _default_work_dir() -> Path:
-    repo = Path(__file__).resolve().parents[2]
+    repo = Path(__file__).resolve().parents[3]
     base = repo / ".agents" / "works" / "recovery-patch" / "tmp"
     base.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=f"{int(time.time())}-{os.getpid()}-", dir=base))
