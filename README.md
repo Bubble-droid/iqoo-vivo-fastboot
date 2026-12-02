@@ -83,7 +83,7 @@ unzip -q <full-ota>.zip -d <full-ota>
 - **不支持联发科。** 固件映射、`devcfg` 与分区命名都按高通平台编写。
 - **不自动确定 `super` 大小。** 默认 14 GiB（iQOO 9 / 9 Pro）；其他机型需显式 `--device-size`，或用 `--probe-device` 读取手机。
 - **不保证跨机型、跨版本可开机。** 不同批次的 OEM / VGC 身份、bootloader 与 anti-rollback 状态都可能不同。
-- **GSI 不保证可开机。** `--gsi` 只替换 `system`；`vendor`、`odm` 等仍来自 OTA。GSI 的 `skip_mount.cfg` 声明运行时不挂载的逻辑分区（如 `product`、`system_ext`、`oem`）会从 `super` 删除，释放空间给 `system`；`--keep-skipped-partitions` 可保留旧布局。跨 Android 版本或内核基线不足时可能停在 `bpfloader` 或开机动画。
+- **GSI 不保证可开机。** `--gsi` 只替换 `system`；`vendor`、`odm` 等仍来自 OTA。GSI 的 `skip_mount.cfg` 声明运行时不挂载的逻辑分区（如 `product`、`system_ext`）会从 `super` 删除，释放空间给 `system`；`oem` 始终保留，因为刷机脚本的 OEM 修复步骤需要写入该逻辑分区。`--keep-skipped-partitions` 可保留旧布局。跨 Android 版本或内核基线不足时可能停在 `bpfloader` 或开机动画。
 - **不规避 anti-rollback。** 跨版本降级可能被 bootloader 拒绝。
 - **不自动清空数据。** 刷机脚本只在重启前询问，默认保留；清空会丢失全部应用和文件。
 - **构建端只在 Linux 上验证。** macOS 未验证；Windows 只作为刷机端，不提供构建流程。
@@ -477,7 +477,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 - **分区大小**：优先保留 OTA 的 `system` 逻辑分区大小；GSI 需要更多空间时才按 4 KiB 对齐放大，并重新检查 `super` 总容量。GSI 更小时不缩小分区，保持 `super` 布局稳定；被 `skip_mount.cfg` 删除的分区空间会并入 `system`。
 - **AVB**：GSI 自带的 hashtree / footer 由别的密钥签名，构建会先 `erase_footer`，再按目标分区大小重算 hashtree，并用 `--avb-key` 重签 `system`、`vbmeta_system` 和顶层 `vbmeta`。因此 `--gsi` 不能和 `--keep-avb` 同用。
 - **内核基线**：从 GSI 的 `build.prop` 读取 Android SDK，按 Android 15/16 → 5.10、Android 17+ → 5.15 的基线比较 OTA `boot.img` 的内核版本。设备内核偏低时只打印警告，不阻断出包；这类 GSI 通常会在 `bpfloader` 阶段重启。
-- **删除未挂载分区**：构建读取 GSI 内的 `system_ext/etc/init/config/skip_mount.cfg`，按 AOSP 的 glob 语义匹配逻辑分区挂载点。crDroid GSI 声明跳过 `/product`、`/system_ext`、`/oem`，因此这些 OTA 分区不再写入 `super`，释放的空间全部分配给 `system`（实测约 1.7 GiB）。运行时的 `product` / `system_ext` 来自 GSI 内嵌副本。没有该文件或未匹配时保持旧布局；`--keep-skipped-partitions` 可强制保留全部 OTA 分区。sparse GSI 在 `--dry-run` 下不展开，无法探测，会保留全部分区。
+- **删除未挂载分区**：构建读取 GSI 内的 `system_ext/etc/init/config/skip_mount.cfg`，按 AOSP 的 glob 语义匹配逻辑分区挂载点。crDroid GSI 声明跳过 `/product`、`/system_ext`、`/oem`，因此 `product`、`system_ext` 不再写入 `super`，释放的空间分配给 `system`（实测约 1.7 GiB）；`oem`（约 0.9 MiB）保留，供 `repair_oem` 写入。运行时的 `product` / `system_ext` 来自 GSI 内嵌副本。没有该文件或未匹配时保持旧布局；`--keep-skipped-partitions` 可强制保留全部 OTA 分区。sparse GSI 在 `--dry-run` 下不展开，无法探测，会保留全部分区。
 - **数据**：GSI 与厂商数据/加密状态不兼容时可能无法开机；首次启动前建议清空 `userdata`，刷机脚本会在重启前询问。
 
 参考：AOSP [GSI 刷写要求](https://source.android.com/setup/build/gsi#flashing-gsis) 与 [crDroid GSI Treble README](https://github.com/Doze-off/crdroid_gsi_treble/blob/16.2/README.mkdn)。
