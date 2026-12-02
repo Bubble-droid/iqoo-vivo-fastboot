@@ -45,6 +45,7 @@ from .overrides import (
     load_overrides,
 )
 from .package import check_script_contract, copy_scripts, write_package_env
+from .recovery import RecoveryImage, inspect_recovery, prepare_recovery
 from .report import (
     collect_records,
     render_build_md,
@@ -113,6 +114,8 @@ def build(args: argparse.Namespace) -> int:
         log.add_redaction(str(args.overrides), "<overrides>")
     if getattr(args, "vendor", None):
         log.add_redaction(str(args.vendor), "<vendor>")
+    if getattr(args, "recovery", None):
+        log.add_redaction(str(args.recovery), "<recovery>")
 
     try:
         return _run(args, package, out, display_out, scripts_dir, log)
@@ -764,6 +767,14 @@ def _ota_boot_image(package: Path) -> Path | None:
     return None
 
 
+def _ota_recovery_image(package: Path) -> Path | None:
+    for relative in ("firmware-update/recovery.img", "recovery.img"):
+        path = package / relative
+        if path.is_file():
+            return path
+    return None
+
+
 def _warn_build_age(
     device: DeviceInfo,
     props: dict[str, str],
@@ -829,6 +840,28 @@ def _record(out: Path, path: Path) -> dict:
         "size": path.stat().st_size,
         "sha256": sha256_file(path),
     }
+
+
+def _replace_firmware_record(
+    records: list[dict], partition: str, path: Path, source: str
+) -> list[dict]:
+    for record in records:
+        if record["partition"] == partition:
+            record["file"] = f"firmware-update/{path.name}"
+            record["source"] = source
+            record["size"] = path.stat().st_size
+            record["optional"] = False
+            return records
+    records.append(
+        {
+            "partition": partition,
+            "file": f"firmware-update/{path.name}",
+            "source": source,
+            "size": path.stat().st_size,
+            "optional": False,
+        }
+    )
+    return records
 
 
 def _run(
@@ -907,6 +940,22 @@ def _run(
                 "partitions and the AVB chain"
             )
         blobs = inspect_blobs(args.vendor, log)
+
+    recovery: RecoveryImage | None = None
+    if args.recovery is not None:
+        if args.keep_avb:
+            raise ToolError(
+                "--recovery requires AVB re-signing; drop --keep-avb and pass "
+                "--avb-key"
+            )
+        if not args.avb_key:
+            raise ToolError(
+                "--recovery requires --avb-key to re-sign the replacement "
+                "recovery image"
+            )
+        recovery = inspect_recovery(
+            args.recovery, _ota_recovery_image(package), log
+        )
 
     if args.overrides is not None:
         if args.no_super:
@@ -993,6 +1042,9 @@ def _run(
     out_fw.mkdir(parents=True, exist_ok=True)
     raw_dir = out / ".raw"
     raw_dir.mkdir(exist_ok=True)
+
+    if recovery is not None:
+        prepare_recovery(recovery, raw_dir / "recovery.img", log)
 
     if gsi is not None:
         prepare_gsi(gsi, raw_dir / "system.img", log)
@@ -1083,6 +1135,18 @@ def _run(
         vendor_blobs=bool(blobs),
     )
 
+    if recovery is not None:
+        replacement = raw_dir / "recovery.img"
+        destination = out_fw / "recovery.img"
+        shutil.copyfile(replacement, destination)
+        firmware_copied = _replace_firmware_record(
+            firmware_copied, "recovery", destination, "--recovery"
+        )
+        log(
+            f"  recovery.img: replaced with {recovery.source.name} "
+            f"({fmt_size(destination.stat().st_size)})"
+        )
+
     avb_stripped = not getattr(args, "keep_avb", False)
     avb_key = getattr(args, "avb_key", None)
     avb_patch: dict = {}
@@ -1134,6 +1198,8 @@ def _run(
             Path(avb_key),
             log,
             modified=modified,
+            recovery=recovery is not None,
+            recovery_size=recovery.partition_size if recovery else None,
         )
         if overrides_report:
             avb_patch["overrides"] = overrides_report
@@ -1232,6 +1298,7 @@ def _run(
             gsi_kernel=gsi_kernel,
             gsi_skipped=plan.dropped,
             overrides=overrides_report,
+            recovery=recovery,
         ),
         encoding="utf-8",
     )
@@ -1264,6 +1331,7 @@ def _run(
             if blobs
             else None
         ),
+        "recovery": recovery.to_dict() if recovery else None,
         "devcfg_type": devcfg_type,
         "firmware": firmware_copied,
         "oem_variant": plan.oem_name,

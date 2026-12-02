@@ -1496,6 +1496,8 @@ def resign_chain(
     key: Path,
     log: Log,
     modified: set[str] | None = None,
+    recovery: bool = False,
+    recovery_size: int | None = None,
 ) -> dict:
     """Re-sign the AVB chain with *key*, keeping verity enabled.
 
@@ -1504,7 +1506,8 @@ def resign_chain(
     with a key the bootloader accepts.  ``boot``/``dtbo`` keep their content
     and are only re-signed (this preserves the boot header v4 signature);
     ``vendor_boot`` and the modified logical partitions get new hash or
-    hashtree footers with correct digests.
+    hashtree footers with correct digests.  With ``recovery`` the replaced
+    physical recovery image gets a fresh hash footer as well.
     """
 
     key = key.resolve()
@@ -1543,6 +1546,16 @@ def resign_chain(
         size = _partition_size(vendor_boot, sizes, "vendor_boot")
         _resign_hash_image(vendor_boot, "vendor_boot", size, key, log)
         report["signed"].append("vendor_boot")  # type: ignore[union-attr]
+
+    # --recovery replaces the physical image; give it a fresh footer so the
+    # content, signature and declared partition size agree.  The top-level
+    # vbmeta chain is rebuilt below and picks up the custom key when this OTA
+    # happens to chain recovery.
+    recovery_image = out_fw / "recovery.img"
+    if recovery and recovery_image.is_file():
+        size = recovery_size or recovery_image.stat().st_size
+        _resign_hash_image(recovery_image, "recovery", size, key, log)
+        report["signed"].append("recovery")  # type: ignore[union-attr]
 
     # Logical partitions whose content changed need a fresh hashtree.
     for name in sorted(modified):

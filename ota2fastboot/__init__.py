@@ -62,7 +62,9 @@ What the converter does:
    restore the identity; ``--all-oem`` packages every variant from the OTA;
 6. copies the physical images referenced by the full flash script (boot chain,
    modem, xbl, ...), adding partitions that only exist in newer OTAs from the
-   updater script, and chooses the OTA's devcfg variant;
+   updater script, and chooses the OTA's devcfg variant; with ``--recovery``
+   the physical ``recovery`` image is replaced by the supplied one, checked
+   against the OTA partition size and re-signed with ``--avb-key``;
 7. verifies the original images: ``e2fsck`` on every ext4 image, ``lpdump`` on
    the generated super metadata, and ``avbtool verify_image
    --follow_chain_partitions`` for ``vbmeta``, ``vbmeta_system``,
@@ -91,6 +93,8 @@ masked by default, and the reports use relative names.
 Usage:
     ./ota2fastboot.py /path/to/PD2171_A_12.0.20.11.W10.V000L1-update-full
     python3 -m ota2fastboot /path/to/ota --oem PD2172C_CN-ZH_FULL_SC_CT-BMW --dry-run
+    ./ota2fastboot.py /path/to/ota --recovery recovery-patched.img \\
+        --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
     ./ota2fastboot.py /path/to/ota --target-platform windows \\
         --platform-tools-dir /path/to/platform-tools
 """

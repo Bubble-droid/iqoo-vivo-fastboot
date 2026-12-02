@@ -94,6 +94,7 @@ unzip -q <full-ota>.zip -d <full-ota>
 - 重建全部动态分区：`system`、`vendor`、`product`、`system_ext`、`odm`、`vendor_dlkm`
 - `--gsi`：用 GSI 的 `system.img` 替换 OTA 的 `system`，自动展开 sparse、按需放大逻辑分区、重算并重签 AVB；构建时比较 GSI 与 OTA `boot.img` 的内核基线
 - `--vendor DIR`：用 `DIR` 里的 `vendor.img`、`vendor_dlkm.img`、`odm.img` 整体替换对应逻辑分区（缺的保留 OTA 原样），自动展开 sparse、按需放大分区、重算并重签 AVB
+- `--recovery IMG`：用 `IMG` 整体替换物理 `recovery` 分区，自动展开 sparse、按 OTA recovery 分区大小校验、重算 hash footer 并重签 AVB
 - `--overrides DIR`：构建期把文件覆盖进动态分区镜像，支持 ext4 与 EROFS，覆盖后重算 hashtree 并重签 AVB
 - 支持完整 `*.new.dat`、分段 `*.new.dat.1..N` 与 Brotli `*.new.dat.br`
 - 重建 `vm-bootsys` 等 `super` 之外的块镜像（OTA 提供时）
@@ -382,6 +383,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 | `--gsi PATH` | 用 GSI 替换 `system`：`PATH` 可以是 `system.img`，也可以是包含 `system.img` 的目录。自动展开 sparse、按需放大 `system` 逻辑分区、重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
 | `--keep-skipped-partitions` | 配合 `--gsi`：保留 `skip_mount.cfg` 声明不挂载的 OTA 逻辑分区，不删除也不把空间给 `system` |
 | `--vendor DIR` | 用 `DIR` 里的镜像整体替换 vendor 系逻辑分区：`vendor.img`、`vendor_dlkm.img`、`odm.img` 有哪个换哪个，缺的保留 OTA 原样。自动展开 sparse、按需放大分区、重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb`、`--no-super` 同用 |
+| `--recovery IMG` | 用 `IMG` 整体替换物理 `recovery` 分区：`IMG` 可以是 recovery 镜像，也可以是包含 `recovery.img` 的目录。自动展开 sparse、按 OTA recovery 分区大小校验、重算 hash footer 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
 | `--overrides DIR` | 构建期文件覆盖目录：`DIR` 下按 `system/`、`system_ext/`、`product/`、`vendor/`、`vendor_dlkm/`、`odm/` 组织文件；支持 `.replace` / `.remove` 标记和 `remove.txt` / `replace.txt` 清单。修改后的分区会重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb`、`--no-super` 同用 |
 | `--no-grow-overrides` | 配合 `--overrides`：不要为容纳覆盖内容而扩大逻辑分区；空间不足时直接报错 |
 | `--devcfg-type auto\|0\|1` | 选择 `devcfg` 镜像：`0` 用 `devcfg.mbn`，`1` 用 `devcfg_overlay1.mbn`；`auto` 在探测时读取 `ro.vivo.boot.devcfg_type`，否则按 `0` |
@@ -451,6 +453,11 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
     --vendor /path/to/vendor-blobs \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
 
+# 用第三方 recovery（例如 tools/recovery-patch 的产物）替换原厂 recovery
+./ota2fastboot.py /path/to/<full-ota> \
+    --recovery /path/to/recovery-patched.img \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
+
 # 包内保留全部 OEM 修复变体
 ./ota2fastboot.py /path/to/<full-ota> --all-oem
 ```
@@ -491,6 +498,23 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 - **分区大小**：优先保留 OTA 的计划大小；镜像放不下时才按 4 KiB 对齐放大，并重新检查 `super` 总容量。
 - **AVB**：替换后的分区会重算 hashtree，并重签 `vbmeta_system` 和顶层 `vbmeta`；因此需要 `--avb-key`，不能和 `--keep-avb` 同用。
 - **与 `--overrides` 的关系**：先整体替换，再应用文件级覆盖。
+
+## 替换 recovery 分区（--recovery）
+
+`--recovery IMG` 用整块镜像替换 OTA 的物理 `recovery` 分区，和 `--gsi` / `--vendor` 对称：
+
+```bash
+./ota2fastboot.py /path/to/<full-ota> \
+    --recovery /path/to/recovery-patched.img \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+    --output out/<full-ota>-recovery-fastboot
+```
+
+- **输入形式**：`IMG` 可以是 recovery 镜像，也可以是包含 `recovery.img` 的目录。镜像可以是 sparse 或 raw；sparse 会自动用 `simg2img` 展开，不会改动原始文件。
+- **分区大小**：以 OTA 的 `recovery.img` 大小作为物理分区大小；替换镜像展开后不得超过该值，否则构建直接报错。镜像偏小时由新的 AVB footer 补齐到分区大小。
+- **AVB**：替换后的 `recovery.img` 会重算 hash footer，并用 `--avb-key` 重签；需要 `--avb-key`，不能和 `--keep-avb` 同用。若顶层 `vbmeta` 存在 recovery chain，会一并改用自建 key。
+- **与 `--no-super`**：recovery 不在 `super` 内，因此可以单独替换，不受 `--no-super` 限制。
+- **典型用法**：先用 `tools/recovery-patch` 生成已适配的 `recovery-patched.img`，再交给 `--recovery` 打进完整刷机包。
 
 ## 构建期文件覆盖（--overrides）
 

@@ -94,6 +94,7 @@ All five must hold before the package is a good fit for this tool.
 - Rebuilds every dynamic partition: `system`, `vendor`, `product`, `system_ext`, `odm`, `vendor_dlkm`
 - `--gsi` replaces the OTA `system` with a GSI image, expands sparse images, grows the logical partition when needed, recomputes and re-signs AVB, and compares the GSI kernel baseline with the OTA `boot.img`
 - `--vendor DIR` swaps the vendor blob partitions with the `vendor.img`, `vendor_dlkm.img` and `odm.img` found in `DIR` (missing ones keep the OTA image), expands sparse images, grows the partitions when needed, and recomputes and re-signs AVB
+- `--recovery IMG` replaces the physical `recovery` partition with `IMG`, expands sparse images, checks the image against the OTA recovery partition size, and recomputes and re-signs its AVB hash footer
 - `--overrides DIR` merges files into the dynamic partition images at build time, for both ext4 and EROFS, then recomputes the hashtrees and re-signs AVB
 - Supports a complete `*.new.dat`, split `*.new.dat.1..N` and Brotli `*.new.dat.br` streams
 - Rebuilds block images outside `super`, such as `vm-bootsys` (when the OTA provides them)
@@ -382,6 +383,7 @@ When diagnosing, note that vivo retail builds hide the IMEI from plain `adb shel
 | `--gsi PATH` | Replace `system` with a GSI: `PATH` is a `system.img` or a directory containing it. Sparse images are expanded, the logical `system` partition grows when needed, and the hashtree / AVB chain is re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
 | `--keep-skipped-partitions` | With `--gsi`: keep OTA logical partitions that `skip_mount.cfg` says not to mount instead of dropping them and giving their space to `system` |
 | `--vendor DIR` | Replace the vendor blob partitions with the images in `DIR`: any of `vendor.img`, `vendor_dlkm.img` and `odm.img`; missing ones keep the OTA image. Sparse images are expanded, the partitions grow when needed, and the hashtrees / AVB chain are re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` or `--no-super` |
+| `--recovery IMG` | Replace the physical `recovery` partition with `IMG`: a recovery image or a directory containing `recovery.img`. Sparse images are expanded, the image is checked against the OTA recovery partition size, and its AVB hash footer is recomputed and re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
 | `--overrides DIR` | Build-time file overrides: `DIR` contains `system/`, `system_ext/`, `product/`, `vendor/`, `vendor_dlkm/` and/or `odm/`; `.replace` / `.remove` markers and top-level `remove.txt` / `replace.txt` are supported. Changed partitions get fresh hashtrees and a re-signed AVB chain; requires `--avb-key` and cannot be combined with `--keep-avb` or `--no-super` |
 | `--no-grow-overrides` | With `--overrides`: do not grow a logical partition to fit the payload; fail instead when the free space is too small |
 | `--devcfg-type auto\|0\|1` | `0` packages `devcfg.mbn`, `1` packages `devcfg_overlay1.mbn`; `auto` reads `ro.vivo.boot.devcfg_type` when probing, otherwise uses `0` |
@@ -446,6 +448,11 @@ Examples:
     --overrides ./overrides \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
 
+# Replace the stock recovery (for example the output of tools/recovery-patch)
+./ota2fastboot.py /path/to/<full-ota> \
+    --recovery /path/to/recovery-patched.img \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
+
 # Keep every OEM repair variant in the package
 ./ota2fastboot.py /path/to/<full-ota> --all-oem
 ```
@@ -486,6 +493,23 @@ References: AOSP [GSI flashing requirements](https://source.android.com/setup/bu
 - **Partition size**: the OTA planned size is kept when it fits; the partition grows on 4 KiB boundaries only when the image needs more room, and the total `super` size is re-checked.
 - **AVB**: replaced partitions get fresh hashtrees, and `vbmeta_system` plus the top-level `vbmeta` are re-signed; `--avb-key` is required and `--keep-avb` cannot be combined.
 - **With `--overrides`**: the whole-image swap runs first, then the file-level overrides are applied.
+
+## Replacing the recovery partition (--recovery)
+
+`--recovery IMG` swaps the OTA physical `recovery` partition for a whole image, mirroring `--gsi` / `--vendor`:
+
+```bash
+./ota2fastboot.py /path/to/<full-ota> \
+    --recovery /path/to/recovery-patched.img \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+    --output out/<full-ota>-recovery-fastboot
+```
+
+- **Input**: `IMG` is a recovery image or a directory containing `recovery.img`. Sparse images are expanded with `simg2img`; the inputs are never modified.
+- **Partition size**: the OTA `recovery.img` size is treated as the physical partition size. The expanded image must fit; a smaller image is padded by the new AVB footer.
+- **AVB**: the replacement gets a fresh hash footer signed with `--avb-key`; `--avb-key` is required and `--keep-avb` cannot be combined. If the top-level `vbmeta` chains recovery, that chain entry also switches to the custom key.
+- **With `--no-super`**: recovery is outside `super`, so it can be replaced on its own.
+- **Typical use**: build `recovery-patched.img` with `tools/recovery-patch`, then hand it to `--recovery` for the full flash package.
 
 ## Build-time file overrides (--overrides)
 
