@@ -195,6 +195,19 @@ python3 -m unittest discover -s tools/font-patch/tests -v
   --dry-run --json
 ```
 
+## 参考项目
+
+本工具的设计参考了以下项目，但不直接复用其运行时代码：
+
+| 项目 | 参考内容 |
+| --- | --- |
+| [PymStu/FontLayers](https://github.com/PymStu/FontLayers) | 区分 `font_fallback.xml` 与 `fonts_customization.xml`；静态字体要剥离 `axis` 声明；保留其他语言与 emoji 的回退家族，避免缺字变方块。 |
+| [ayss2188/porsche-font](https://github.com/ayss2188/porsche-font) | 按设备真实存在的字体槽替换；`slots.sh` 的槽位发现、`ttcwrap.sh` 的多 face TTC 包装、`nameclone.sh` 的 name 表克隆思路；保时捷字体样本。 |
+| [ayss2188/custom-font-switcher](https://github.com/ayss2188/custom-font-switcher) | 按字体实际字符覆盖范围决定替换范围；只替换真实存在的槽位；默认保护 emoji、符号、时钟等高风险槽位；区分可变字体与静态字体的处理。 |
+
+这些项目是 Magisk / KernelSU 运行期模块；本工具只借鉴其字体配置与槽位处理思路，
+产物是交给 [`ota2fastboot --overrides`](../../README.md) 的构建期目录。
+
 ## 限制
 
 - 不同 ROM 的字体配置结构可能不同；工具遇到非 `familyset` /
