@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 
-# Build the fastboot package with a fixed OTA/GSI default.
+# Generic build wrapper for ota2fastboot.
 #
-# Any option of the same name passed to this script replaces the default, and
-# a positional OTA directory replaces DEFAULT_PACKAGE.
+# This script carries no machine-specific defaults.  Pass the OTA directory and
+# every option explicitly, or keep a local wrapper that fills them in and calls
+# this script (for example an untracked .agents/scripts/build-local.sh).
 #
 # Tools under tools/ can run before the build. Pass one --tool per step, in
 # order; each string starts with the tool name and is split like a shell
 # command line (quotes and ~ are honoured, globbing and $VAR expansion are
 # not):
 #
-#   build.sh --tool \
-#     'font-patch --font ~/fonts/my-font.ttf --ota {package} --gsi {gsi} --output {overrides}' \
+#   build.sh /path/to/ota \
+#     --gsi /path/to/system.img \
+#     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+#     --tool \
+#       'font-patch --font ~/fonts/my-font.ttf --ota {package} --gsi {gsi} --output {overrides}' \
 #     --output ./out/my-build
 #
 # Placeholders resolve to the values this build uses: {package}, {gsi},
@@ -22,15 +26,6 @@ set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
-
-DEFAULT_PACKAGE="./.android/firmwares/update-full/PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full"
-
-DEFAULTS=(
-  --gsi "./.android/gsi/cr-droid/crDroid-12.12-GSI_treble_arm64-ab-VANILLA-20260922.img"
-  --overrides ./overrides
-  --avb-key "$HOME/.config/iqoo-vivo-fastboot/avb.pem"
-  --output "./out/PD2172F_EX_A_15.3.19.0.W30.V000L1-crdroid-gsi-vanilla-fastboot"
-)
 
 die() {
   printf 'build.sh: %s\n' "$*" >&2
@@ -92,17 +87,6 @@ for arg in "${BUILD_ARGS[@]}"; do
   fi
 done
 
-user_has_option() {
-  local flag="$1" arg
-  shift
-  for arg in "$@"; do
-    if [[ "$arg" == "$flag" || "$arg" == "$flag="* ]]; then
-      return 0
-    fi
-  done
-  return 1
-}
-
 # Last occurrence wins, matching argparse.
 option_value() {
   local flag="$1" i
@@ -121,23 +105,11 @@ option_value() {
   return 1
 }
 
-ARGS=()
-if [[ -z "$user_package" ]]; then
-  ARGS+=("$DEFAULT_PACKAGE")
-fi
-for ((i = 0; i < ${#DEFAULTS[@]}; i += 2)); do
-  option="${DEFAULTS[i]}"
-  if ! user_has_option "$option" "${BUILD_ARGS[@]}"; then
-    ARGS+=("$option" "${DEFAULTS[i + 1]}")
-  fi
-done
-ARGS+=("${BUILD_ARGS[@]}")
-
 declare -A PLACEHOLDERS=(
-  [package]="${user_package:-$DEFAULT_PACKAGE}"
-  [gsi]="$(option_value --gsi "${ARGS[@]}" || true)"
-  [overrides]="$(option_value --overrides "${ARGS[@]}" || true)"
-  [output]="$(option_value --output "${ARGS[@]}" || true)"
+  [package]="$user_package"
+  [gsi]="$(option_value --gsi "${BUILD_ARGS[@]}" || true)"
+  [overrides]="$(option_value --overrides "${BUILD_ARGS[@]}" || true)"
+  [output]="$(option_value --output "${BUILD_ARGS[@]}" || true)"
 )
 
 for raw in "${TOOL_STRINGS[@]}"; do
@@ -180,7 +152,7 @@ sys.stdout.write("\0".join(os.path.expanduser(a) for a in parts))
 done
 
 printf '+ '
-printf '%q ' python3 -m ota2fastboot "${ARGS[@]}"
+printf '%q ' python3 -m ota2fastboot "${BUILD_ARGS[@]}"
 printf '\n'
 
-python3 -m ota2fastboot "${ARGS[@]}"
+python3 -m ota2fastboot "${BUILD_ARGS[@]}"

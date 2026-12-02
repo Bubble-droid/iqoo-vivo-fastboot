@@ -716,14 +716,14 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/verify.ps1` | Package integrity verification template |
 | `scripts/windows/resign.ps1` | AVB re-sign template for locally modified images |
 | `scripts/windows/*.cmd` | Launchers that bypass the execution policy |
-| `dev/build.sh` | Local build wrapper: fixed OTA/GSI defaults, same-name overrides, pre-build tool steps |
+| `dev/build.sh` | Generic build wrapper: forwards `ota2fastboot` options and can run tool steps before the build; keep personal defaults in an untracked local script |
 | `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](tools/README.md) |
 | `docs/plans/` | Archived development plans and experiment records; index in [`docs/plans/README.md`](docs/plans/README.md) |
 | `out/` | Generated fastboot packages (git ignored) |
 
 Tools under `tools/` are not part of the conversion pipeline; see [`tools/README.md`](tools/README.md) for the list and usage.
 
-`dev/build.sh` wraps the usual local build: the default OTA, GSI, AVB key and output directory live at the top of the script, same-name options replace them, and a positional directory replaces the OTA. `--tool 'name args...'` runs `tools/<name>/<name>` before the build in command-line order, and `{package}`, `{gsi}`, `{overrides}`, `{output}` in the argument string resolve to this build's values. See the script header for a full example.
+`dev/build.sh` is a generic wrapper with no device defaults: it forwards its arguments to `ota2fastboot` unchanged, and `--tool 'name args...'` runs `tools/<name>/<name>` before the build in command-line order, with `{package}`, `{gsi}`, `{overrides}` and `{output}` in the argument string resolved to this build's values. Keep personal OTA, GSI, key and output defaults in an untracked local script (for example `.agents/scripts/build-local.sh`) that fills them in and calls `dev/build.sh`. See the script header for a full example.
 
 The converter can also be run as a module:
 
