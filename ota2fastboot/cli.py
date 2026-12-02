@@ -80,6 +80,18 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--recovery",
+        type=Path,
+        metavar="IMG",
+        help=(
+            "replace the physical recovery partition with IMG (a recovery "
+            "image or a directory containing recovery.img); sparse images are "
+            "expanded, the image must fit the OTA recovery partition, and its "
+            "AVB footer is re-signed with --avb-key (requires --avb-key, "
+            "incompatible with --keep-avb)"
+        ),
+    )
+    parser.add_argument(
         "--overrides",
         type=Path,
         metavar="DIR",

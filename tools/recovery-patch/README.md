@@ -70,6 +70,9 @@ adb shell getprop > .agents/works/recovery-patch/tmp/props.txt
 - `recovery-patched.sha256`：镜像哈希；
 - `recovery-patched.report.md`：输入哈希、应用的补丁、警告与适用范围。
 
+生成后可交给 `ota2fastboot --recovery recovery-patched.img --avb-key …`
+打进完整刷机包；该参数会按 OTA 的 recovery 分区大小校验并重算 hash footer。
+
 ## 校验与拒绝条件
 
 1. `--donor` 的 sha256 必须匹配 profile。

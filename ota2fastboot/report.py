@@ -11,6 +11,7 @@ from .constants import METADATA_SLOTS, SUPER_GROUP
 from .device import DeviceInfo
 from .gsi import GsiInfo
 from .log import Log
+from .recovery import RecoveryImage
 
 # The build log is written while the manifest is generated and is therefore
 # excluded, together with the manifest files themselves.  Every other file is
@@ -389,6 +390,7 @@ def render_build_md(
     gsi_kernel: dict | None = None,
     gsi_skipped: dict[str, int] | None = None,
     overrides: dict | None = None,
+    recovery: RecoveryImage | None = None,
 ) -> str:
     del log  # kept for call-site symmetry with the other builders
     lines = [
@@ -521,6 +523,22 @@ def render_build_md(
                 "listed in the GSI `skip_mount.cfg`.",
                 "",
             ]
+
+    if recovery is not None:
+        lines += [
+            "",
+            "## Recovery",
+            "",
+            f"Source: `{recovery.source.name}` / `{recovery.image.name}`.",
+            f"Image: {'sparse' if recovery.sparse else 'raw'}, "
+            f"{fmt_size(recovery.data_size)} data, partition "
+            f"{fmt_size(recovery.partition_size)}.",
+            f"AVB footer: {'present' if recovery.signed else 'none'} "
+            "(re-signed with the custom key).",
+            "",
+            "The flash scripts write `recovery.img` as a physical partition.",
+            "",
+        ]
 
     if overrides:
         partitions = overrides.get("partitions") or {}
