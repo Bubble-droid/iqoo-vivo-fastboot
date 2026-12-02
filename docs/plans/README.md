@@ -16,4 +16,4 @@
 | [替换 recovery 分区（--recovery IMG）](recovery-arg/plan.md) | 2026-12-02 | 实现完成；单元测试与离线重签验证通过，未用真实 OTA 完整构建 |
 | [iQOO 9 Pro TWRP 移植与修复](twrp-port/plan.md) | 2026-12-02 | 移植完成；触摸、亮度、电量、MTP、Wi-Fi、振动等实机验证通过；`recovery-patch` 已实现 |
 | [拆分 dev/build.sh 的个人默认值](build-wrapper/plan.md) | 2026-12-02 | 实现完成；通用封装、本地默认值与缺失输入已就绪，未跑完整构建 |
-| [GSI 构建保留 oem 逻辑分区](gsi-oem-retain/plan.md) | 2026-12-02 | 修复完成；单元测试与 dry-run 通过，待重新出包并实机验证 |
+| [GSI 构建保留 oem 逻辑分区](gsi-oem-retain/plan.md) | 2026-12-02 | 修复完成；重建整包并从 bootloader 实机刷入通过，GSI 正常启动 |

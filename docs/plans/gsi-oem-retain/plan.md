@@ -40,10 +40,13 @@
   - `super partitions` 含 `oem=900.0 KiB`
   - 仍删除 `product`、`system_ext`
 - 设备侧只读确认：旧包刷入后 `oem` 逻辑分区不存在。
+- 用修复后的代码重新构建整包，并从 TWRP fastbootd 进入 bootloader 执行 `flash.sh`：
+  - `super` 写入成功，`fastboot flash oem` 显示 `Resizing 'oem'` 后写入成功；
+  - 未清数据，设备重启后 `sys.boot_completed=1`，Android 16 GSI 正常启动。
+  - `ro.vivo.oem.name` 为空，符合 GSI 不挂载 `/oem` 的预期；分区本身仍保留在 `super` 中。
 
-## 未验证
+## 已知限制
 
-- 尚未用修复后的包重新刷入验证。
 - 已有旧包无法原地补回 `oem`；需要重建 `super` 后重刷。
 
 ## 约束
