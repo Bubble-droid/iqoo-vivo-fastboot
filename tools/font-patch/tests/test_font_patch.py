@@ -29,6 +29,7 @@ from font_patch.sfnt import (  # noqa: E402
     _build_name_table,
     build_sfnt,
     extract_face,
+    filter_cmap,
     merge_name,
     NameRecord,
     parse_faces,
@@ -124,18 +125,20 @@ def make_font(
     axes: list[tuple[str, float, float, float]] | None = None,
     extra_names: dict[int, str] | None = None,
     cjk: bool = True,
+    groups: list[tuple[int, int, int]] | None = None,
 ) -> bytes:
-    groups = [
-        (0x41, 0x5A, 3),
-        (0x61, 0x7A, 30),
-        (0x30, 0x39, 60),
-    ]
-    if cjk:
-        groups += [
-            (0x4E00, 0x9FFF, 100),
-            (0x3040, 0x30FF, 200),
-            (0xAC00, 0xD7A3, 300),
+    if groups is None:
+        groups = [
+            (0x41, 0x5A, 3),
+            (0x61, 0x7A, 30),
+            (0x30, 0x39, 60),
         ]
+        if cjk:
+            groups += [
+                (0x4E00, 0x9FFF, 100),
+                (0x3040, 0x30FF, 200),
+                (0xAC00, 0xD7A3, 300),
+            ]
     tables = {
         "head": head_table(),
         "name": name_table(family, extra_names),
@@ -170,6 +173,28 @@ class SfntTest(unittest.TestCase):
         self.assertTrue(face.has_codepoint(0x4E05))
         self.assertFalse(face.has_codepoint(0x61))
         self.assertFalse(face.has_codepoint(0x4E20))
+
+    def test_filter_cmap_removes_only_blocked_codepoints(self) -> None:
+        data = make_font(
+            groups=[
+                (0x41, 0x5A, 3),
+                (0x30, 0x39, 60),
+                (0x1F1E6, 0x1F1FF, 100),
+            ]
+        )
+        filtered, removed = filter_cmap(
+            parse_faces(data)[0], {0x41, 0x1F1E6, 0x1F1E7}
+        )
+        self.assertEqual(removed, 3)
+        self.assertEqual(table_checksum(filtered), 0xB1B0AFBA)
+        face = parse_faces(filtered)[0]
+        self.assertFalse(face.has_codepoint(0x41))
+        self.assertTrue(face.has_codepoint(0x42))
+        self.assertFalse(face.has_codepoint(0x1F1E6))
+        self.assertFalse(face.has_codepoint(0x1F1E7))
+        self.assertTrue(face.has_codepoint(0x1F1E8))
+        self.assertTrue(face.has_codepoint(0x30))
+        self.assertFalse(face.has_codepoint(0x7A))
 
     def test_format4_cmap_with_glyph_array(self) -> None:
         # One segment A-C whose glyphs live in the shared glyphIdArray.
@@ -526,7 +551,15 @@ class TreeFixture:
             ),
             "Roboto-Italic.ttf": make_font("Roboto", axes=[("wght", 100, 400, 900)]),
             "NotoSansCJK-Regular.ttc": wrap_ttc(make_font("Noto Sans CJK JP"), 5),
-            "NotoColorEmoji.ttf": make_font("Noto Color Emoji"),
+            "NotoColorEmoji.ttf": make_font(
+                "Noto Color Emoji",
+                groups=[
+                    (0x20, 0x20, 1),
+                    (0x30, 0x39, 2),
+                    (0x1F1E6, 0x1F1FF, 20),
+                    (0x1F600, 0x1F64F, 40),
+                ],
+            ),
             "NotoNaskhArabic.ttf": make_font("Noto Naskh Arabic"),
             "NotoNaskhArabic-Bold.ttf": make_font("Noto Naskh Arabic"),
             "NotoSerif-Regular.ttf": make_font("Noto Serif"),
@@ -677,7 +710,7 @@ class WriteTest(unittest.TestCase):
         options.update(overrides)
         return make_plan(
             source=source,
-            custom=self.custom,
+            custom=custom,
             custom_path=self.root / "custom.ttf",
             **options,
         )
@@ -720,6 +753,37 @@ class WriteTest(unittest.TestCase):
         patched = (output / "system/etc/fonts.xml").read_text(encoding="utf-8")
         self.assertNotIn('tag="wdth"', patched)
         self.assertIn('tag="wght"', patched)
+
+    def test_keeps_emoji_codepoints_on_fallback_fonts(self) -> None:
+        custom = parse_faces(
+            make_font(
+                "Porsche",
+                groups=[
+                    (0x41, 0x5A, 3),
+                    (0x30, 0x39, 60),
+                    (0x1F1E6, 0x1F1FF, 100),
+                ],
+            )
+        )[0]
+        plan = self.build(custom_face=custom)
+        self.assertIn(0x1F1E6, plan.fallback_codepoints)
+        self.assertIn(0x1F600, plan.fallback_codepoints)
+        # ASCII digits / space are covered by the emoji font for keycaps, but
+        # must stay on the custom face.
+        self.assertNotIn(0x30, plan.fallback_codepoints)
+        self.assertNotIn(0x20, plan.fallback_codepoints)
+
+        output = self.root / "overrides"
+        report = write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        self.assertGreater(report.dropped_codepoints, 0)
+
+        patched = parse_faces(
+            (output / "system/fonts/Roboto-Regular.ttf").read_bytes()
+        )[0]
+        self.assertFalse(patched.has_codepoint(0x1F1E6))
+        self.assertFalse(patched.has_codepoint(0x1F600))
+        self.assertTrue(patched.has_codepoint(0x41))
+        self.assertTrue(patched.has_codepoint(0x30))
 
     def test_ttc_reference_mode_rewrites_config(self) -> None:
         plan = self.build(ttc_mode="reference")

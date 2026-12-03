@@ -13,6 +13,7 @@ import sys
 from array import array
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 from .errors import FontPatchError
 
@@ -470,6 +471,203 @@ def extract_face(face: Face) -> bytes:
             continue
         tables[tag] = data
     return build_sfnt(face.version, tables)
+
+
+def iter_cmap_ranges(cmap: Cmap) -> list[tuple[int, int, int]]:
+    """Return ``(start, end, first_glyph)`` runs with consecutive glyph IDs."""
+
+    ranges: list[tuple[int, int, int]] = []
+
+    def add(start: int, end: int, glyph: int) -> None:
+        if start > end or glyph <= 0:
+            return
+        if ranges:
+            prev_start, prev_end, prev_glyph = ranges[-1]
+            if (
+                start == prev_end + 1
+                and glyph == prev_glyph + (start - prev_start)
+            ):
+                ranges[-1] = (prev_start, end, prev_glyph)
+                return
+        ranges.append((start, end, glyph))
+
+    def add_run(start: int, end: int, glyph_at: Callable[[int], int]) -> None:
+        run_start = None
+        run_glyph = 0
+        for codepoint in range(start, end + 1):
+            glyph = glyph_at(codepoint)
+            if glyph <= 0 or glyph > 0xFFFF:
+                if run_start is not None:
+                    add(run_start, codepoint - 1, run_glyph)
+                    run_start = None
+                continue
+            if run_start is None:
+                run_start, run_glyph = codepoint, glyph
+            elif glyph != run_glyph + (codepoint - run_start):
+                add(run_start, codepoint - 1, run_glyph)
+                run_start, run_glyph = codepoint, glyph
+        if run_start is not None:
+            add(run_start, end, run_glyph)
+
+    if cmap.groups is not None:
+        for start, end, glyph in cmap.groups:
+            if start > end or glyph <= 0:
+                continue
+            if glyph + (end - start) > 0xFFFF:
+                add_run(start, end, lambda cp, s=start, g=glyph: g + (cp - s))
+            else:
+                add(start, end, glyph)
+        return ranges
+    if cmap.segments is not None:
+        for start, end, delta, range_offset in cmap.segments:
+            if start > end:
+                continue
+            if range_offset == 0:
+                add_run(start, end, lambda cp, d=delta: (cp + d) & 0xFFFF)
+            else:
+                glyphs = cmap._format4_glyphs
+
+                def glyph_at(cp: int, s: int = start, ro: int = range_offset) -> int:
+                    index = ro + (cp - s)
+                    return glyphs[index] if 0 <= index < len(glyphs) else 0
+
+                add_run(start, end, glyph_at)
+        return ranges
+    if cmap.glyph_array is not None:
+        add_run(
+            min(cmap.glyph_array),
+            max(cmap.glyph_array),
+            lambda cp: cmap.glyph_array.get(cp, 0),
+        )
+        return ranges
+    return ranges
+
+
+def iter_cmap_codepoints(cmap: Cmap) -> list[int]:
+    codepoints: list[int] = []
+    for start, end, _glyph in iter_cmap_ranges(cmap):
+        codepoints.extend(range(start, end + 1))
+    return codepoints
+
+
+def _build_cmap_format12(ranges: list[tuple[int, int, int]]) -> bytes:
+    groups = []
+    for start, end, glyph in ranges:
+        if start > 0x10FFFF:
+            continue
+        end = min(end, 0x10FFFF)
+        if start > end:
+            continue
+        groups.append((start, end, glyph))
+    groups.sort()
+    body = b"".join(struct.pack(">III", *group) for group in groups)
+    length = 16 + len(body)
+    return (
+        struct.pack(">HHIII", 12, 0, length, 0, len(groups))
+        + body
+    )
+
+
+def _build_cmap_format4(ranges: list[tuple[int, int, int]]) -> bytes | None:
+    segments: list[tuple[int, int, int]] = []
+    for start, end, glyph in ranges:
+        if start > 0xFFFF:
+            continue
+        end = min(end, 0xFFFE)
+        if start > end:
+            continue
+        if glyph + (end - start) > 0xFFFF:
+            # The BMP subset cannot represent this run; format 12 still can.
+            continue
+        segments.append((start, end, glyph))
+    segments.sort()
+    if len(segments) >= 0x3FFF:
+        return None
+    segments.append((0xFFFF, 0xFFFF, 0))
+    count = len(segments)
+    seg_x2 = count * 2
+    entry_selector = 0
+    while (1 << (entry_selector + 1)) <= count:
+        entry_selector += 1
+    search_range = 2 * (1 << entry_selector)
+    range_shift = seg_x2 - search_range
+
+    ends = b"".join(struct.pack(">H", end) for _start, end, _glyph in segments)
+    starts = b"".join(
+        struct.pack(">H", start) for start, _end, _glyph in segments
+    )
+    deltas = b""
+    for start, _end, glyph in segments:
+        delta = 1 if start == 0xFFFF else (glyph - start) & 0xFFFF
+        deltas += struct.pack(">H", delta)
+    offsets = b"\0\0" * count
+    length = 16 + count * 8
+    body = (
+        struct.pack(">HHH", search_range, entry_selector, range_shift)
+        + ends
+        + b"\0\0"
+        + starts
+        + deltas
+        + offsets
+    )
+    return struct.pack(">HHHH", 4, length, 0, seg_x2) + body
+
+
+def _build_cmap_table(ranges: list[tuple[int, int, int]]) -> bytes:
+    subtables: list[tuple[int, int, bytes]] = []
+    format4 = _build_cmap_format4(ranges)
+    if format4 is not None:
+        subtables.append((0, 3, format4))
+        subtables.append((3, 1, format4))
+    format12 = _build_cmap_format12(ranges)
+    subtables.append((0, 4, format12))
+    subtables.append((3, 10, format12))
+
+    offset = 4 + len(subtables) * 8
+    records = b""
+    data = b""
+    for platform, encoding, subtable in subtables:
+        records += struct.pack(">HHI", platform, encoding, offset)
+        data += subtable
+        offset += len(subtable)
+    return struct.pack(">HH", 0, len(subtables)) + records + data
+
+
+def filter_cmap(face: Face, blocked: set[int]) -> tuple[bytes, int]:
+    """Return the face with *blocked* codepoints removed from its cmap."""
+
+    if face.cmap is None:
+        return extract_face(face), 0
+    kept: list[tuple[int, int, int]] = []
+    removed = 0
+    for start, end, glyph in iter_cmap_ranges(face.cmap):
+        run_start = None
+        run_glyph = 0
+        for codepoint in range(start, end + 1):
+            current = glyph + (codepoint - start)
+            if codepoint in blocked or current <= 0 or current > 0xFFFF:
+                if run_start is not None:
+                    kept.append((run_start, codepoint - 1, run_glyph))
+                    run_start = None
+                if codepoint in blocked:
+                    removed += 1
+                continue
+            if run_start is None:
+                run_start, run_glyph = codepoint, current
+            elif current != run_glyph + (codepoint - run_start):
+                kept.append((run_start, codepoint - 1, run_glyph))
+                run_start, run_glyph = codepoint, current
+        if run_start is not None:
+            kept.append((run_start, end, run_glyph))
+
+    tables = {}
+    for tag in face.records:
+        data = face.table(tag)
+        if data is None:
+            continue
+        tables[tag] = data
+    tables["cmap"] = _build_cmap_table(kept)
+    return build_sfnt(face.version, tables), removed
 
 
 def wrap_ttc(font: bytes, face_count: int) -> bytes:
