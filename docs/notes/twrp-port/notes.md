@@ -535,7 +535,7 @@ mkdir stock/rd && cd stock/rd && cpio -idm --quiet < ../rd.cpio
 
 本记录中可重复的步骤已收敛到 `tools/recovery-patch`，默认只产出镜像与报告，
 不刷机。命令形态、输入、探测规则、拒绝条件、实现状态与测试见
-[recovery-patch 工具规格与实现](../recovery-patch/plan.md)。
+[recovery-patch 工具规格与实现](../recovery-patch/notes.md)。
 
 ---
 

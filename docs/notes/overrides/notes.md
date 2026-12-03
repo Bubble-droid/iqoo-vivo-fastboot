@@ -1,4 +1,4 @@
-# ota2fastboot 分区文件覆盖（overrides）计划与 TODO
+# ota2fastboot 分区文件覆盖（overrides）
 
 > 本文为本地开发记录，设备序列号与本机路径已脱敏；文中构建产物路径可能已清理。
 

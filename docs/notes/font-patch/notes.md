@@ -1,4 +1,4 @@
-# tools/font-patch 字体修补附属工具计划
+# tools/font-patch 字体修补附属工具
 
 > 本文为本地开发记录，设备序列号与本机绝对路径不写入正文；实施中的产物放在
 > `.agents/works/font-patch/`，一次性文件放 `.agents/works/font-patch/tmp/`。
@@ -548,7 +548,7 @@ python3 -m ota2fastboot \
   - `tools/` 表格增加 `tools/font-patch/`；
   - tools 段落补一句用途；
   - 不改变转换器 CLI 文档。
-- 计划完工后脱敏移入 `docs/plans/font-patch/plan.md`，补 `docs/plans/README.md` 索引。
+- 计划完工后脱敏移入 `docs/notes/font-patch/notes.md`，补 `docs/notes/README.md` 索引。
 - 提交拆分（每个只做一件事）：
   1. `feat(font-patch): add sfnt and font config parsing`
   2. `feat(font-patch): plan and emit font overrides`
