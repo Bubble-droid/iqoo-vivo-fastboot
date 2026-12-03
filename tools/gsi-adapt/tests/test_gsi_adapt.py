@@ -1,0 +1,303 @@
+"""Tests for the standalone GSI adaptation tool (no device needed)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TOOL_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = TOOL_DIR.parents[1]
+for path in (str(TOOL_DIR), str(REPO_ROOT)):
+    if path not in sys.path:
+        sys.path.insert(0, path)
+
+from gsi_adapt import cli  # noqa: E402
+from gsi_adapt.errors import GsiAdaptError  # noqa: E402
+from gsi_adapt.patch import write_overrides  # noqa: E402
+from gsi_adapt.power import (  # noqa: E402
+    PowerProfile,
+    apply,
+    parse_aapt2_xmltree,
+    render_xml,
+)
+from gsi_adapt.probe import (  # noqa: E402
+    battery_report,
+    diff_power_profile,
+    parse_uevent,
+)
+from gsi_adapt.profile import (  # noqa: E402
+    check_device,
+    check_gsi,
+    list_profiles,
+    load_profile,
+    parse_props,
+)
+
+XMLTREE = """\
+E: device (line=20)
+  A: name="Android" (Raw: "Android")
+    E: item (line=30)
+      A: name="screen.on.display0" (Raw: "screen.on.display0")
+        T: '0.1'
+    E: array (line=40)
+      A: name="radio.on" (Raw: "radio.on")
+        E: value (line=41)
+            T: '0.2'
+        E: value (line=42)
+            T: '0.1'
+    E: item (line=50)
+      A: name="battery.capacity" (Raw: "battery.capacity")
+        T: '1000'
+    E: modem (line=60)
+        E: sleep (line=61)
+            T: '0'
+        E: active (line=62)
+          A: rat="DEFAULT" (Raw: "DEFAULT")
+            E: receive (line=63)
+                T: '0'
+            E: transmit (line=64)
+              A: level=0
+                T: '0'
+    E: item (line=70)
+      A: name="gps.on" (Raw: "gps.on")
+        T: '0.1'
+"""
+
+PROPS = """\
+[ro.board.platform]: [taro]
+[ro.vndk.version]: [32]
+[ro.build.version.release]: [16]
+[ro.build.version.sdk]: [36]
+[ro.crdroid.version]: [16.0]
+[ro.crdroid.build.version]: [12.12]
+[ro.product.vendor.device]: [2022]
+[ro.product.model]: [I2022]
+[ro.vendor.build.fingerprint]: [iQOO/2022i/2022:12/SP2A.220305.013/compiler250809163527:user/release-keys]
+"""
+
+
+class PowerProfileTest(unittest.TestCase):
+    def test_parse_items_and_arrays(self) -> None:
+        profile = parse_aapt2_xmltree(XMLTREE)
+        self.assertEqual(profile.values["battery.capacity"], 1000)
+        self.assertEqual(profile.values["screen.on.display0"], 0.1)
+        self.assertEqual(profile.values["gps.on"], 0.1)
+        self.assertEqual(profile.arrays["radio.on"], [0.2, 0.1])
+        self.assertNotIn("Android", profile.values)
+
+    def test_modem_values_do_not_leak_into_arrays(self) -> None:
+        profile = parse_aapt2_xmltree(XMLTREE)
+        self.assertEqual(profile.arrays["radio.on"], [0.2, 0.1])
+        self.assertNotIn("wifi.batchedscan", profile.arrays)
+
+    def test_apply_overrides_arrays_and_remove(self) -> None:
+        base = parse_aapt2_xmltree(XMLTREE)
+        merged = apply(
+            base,
+            values={"battery.capacity": 4700},
+            arrays={"radio.on": [5, 4.5]},
+            remove=["gps.on"],
+        )
+        self.assertEqual(merged.values["battery.capacity"], 4700)
+        self.assertEqual(merged.arrays["radio.on"], [5, 4.5])
+        self.assertNotIn("gps.on", merged.values)
+        # The base object is not modified.
+        self.assertEqual(base.values["battery.capacity"], 1000)
+
+    def test_apply_rejects_unsafe_keys(self) -> None:
+        base = PowerProfile()
+        with self.assertRaises(GsiAdaptError):
+            apply(base, values={"bad key": 1}, arrays={}, remove=[])
+
+    def test_apply_rejects_empty_array(self) -> None:
+        with self.assertRaises(GsiAdaptError):
+            apply(PowerProfile(), values={}, arrays={"radio.on": []}, remove=[])
+
+    def test_render_xml_round_trip(self) -> None:
+        profile = PowerProfile(
+            values={"battery.capacity": 4700, "wifi.on": 4.7},
+            arrays={"radio.on": [5, 4.5]},
+        )
+        text = render_xml(profile)
+        self.assertIn('<item name="battery.capacity">4700</item>', text)
+        self.assertIn('<item name="wifi.on">4.7</item>', text)
+        self.assertIn('<array name="radio.on">', text)
+        self.assertIn("<value>4.5</value>", text)
+
+    def test_diff_lists_only_changed_keys(self) -> None:
+        base = parse_aapt2_xmltree(XMLTREE)
+        changes = diff_power_profile(
+            base,
+            values={"battery.capacity": 4700, "gps.on": 0.1},
+            arrays={},
+            remove=["screen.on.display0"],
+        )
+        by_key = {change.key: change for change in changes}
+        self.assertEqual(sorted(by_key), ["battery.capacity", "screen.on.display0"])
+        self.assertEqual(by_key["battery.capacity"].target, "4700")
+        self.assertEqual(by_key["screen.on.display0"].target, "(removed)")
+
+
+class ProfileTest(unittest.TestCase):
+    def test_builtin_profile_is_listed(self) -> None:
+        self.assertIn("pd2172f-a16-crdroid", list_profiles())
+
+    def test_load_builtin_profile(self) -> None:
+        profile, directory = load_profile("pd2172f-a16-crdroid")
+        self.assertEqual(profile["name"], "pd2172f-a16-crdroid")
+        self.assertTrue((directory / "profile.json").is_file())
+        self.assertIn("battery.capacity", profile["power_profile"]["values"])
+
+    def test_parse_props_accepts_both_formats(self) -> None:
+        props = parse_props("[ro.a]: [1]\nro.b=2\n\n")
+        self.assertEqual(props, {"ro.a": "1", "ro.b": "2"})
+
+    def test_profile_matches_this_device(self) -> None:
+        profile, _ = load_profile("pd2172f-a16-crdroid")
+        props = parse_props(PROPS)
+        self.assertEqual(check_device(profile, props), ([], []))
+        self.assertEqual(check_gsi(profile, props), ([], []))
+
+    def test_profile_rejects_other_device(self) -> None:
+        profile, _ = load_profile("pd2172f-a16-crdroid")
+        props = parse_props(PROPS)
+        props["ro.vendor.build.fingerprint"] = "google/oriole/oriole:16/1/2:user/release-keys"
+        props["ro.board.platform"] = "gs101"
+        warnings, errors = check_device(profile, props)
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(errors), 2)
+
+    def test_profile_rejects_other_gsi(self) -> None:
+        profile, _ = load_profile("pd2172f-a16-crdroid")
+        props = parse_props(PROPS)
+        props["ro.build.version.release"] = "15"
+        props["ro.build.version.sdk"] = "35"
+        props["ro.crdroid.build.version"] = "11.2"
+        warnings, errors = check_gsi(profile, props)
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(errors), 3)
+
+
+class BatteryTest(unittest.TestCase):
+    def test_battery_report_computes_ratio(self) -> None:
+        uevent = "\n".join(
+            [
+                "POWER_SUPPLY_NAME=battery",
+                "POWER_SUPPLY_STATUS=Discharging",
+                "POWER_SUPPLY_CAPACITY=64",
+                "POWER_SUPPLY_CHARGE_FULL=1966000",
+                "POWER_SUPPLY_CHARGE_FULL_DESIGN=2290000",
+                "POWER_SUPPLY_CYCLE_COUNT=949",
+                "POWER_SUPPLY_TEMP=252",
+            ]
+        )
+        self.assertEqual(parse_uevent(uevent)["POWER_SUPPLY_CAPACITY"], "64")
+        report = battery_report(uevent)
+        assert report is not None
+        self.assertEqual(report["capacity"], 64)
+        self.assertEqual(report["charge_full_ratio"], 85.9)
+        self.assertEqual(report["temperature"], 25.2)
+
+    def test_battery_report_without_input(self) -> None:
+        self.assertIsNone(battery_report(None))
+
+
+class OverridesTest(unittest.TestCase):
+    def test_write_overrides_layout_and_force(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk = root / "power.apk"
+            apk.write_bytes(b"apk")
+            output = root / "overrides"
+            relative = "product/overlay/dev.gsiadapt.test.apk"
+            written = write_overrides(apk, relative, output, force=False)
+            self.assertEqual(written.logical, "product/overlay/dev.gsiadapt.test.apk")
+            self.assertTrue((output / written.logical).is_file())
+            with self.assertRaises(GsiAdaptError):
+                write_overrides(apk, relative, output, force=False)
+            write_overrides(apk, relative, output, force=True)
+
+
+class CliTest(unittest.TestCase):
+    def test_dry_run_prints_plan_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            props = root / "props.txt"
+            props.write_text(PROPS, encoding="utf-8")
+            framework = root / "framework-res.apk"
+            framework.write_bytes(b"stub")
+            output = root / "overrides"
+            base = parse_aapt2_xmltree(XMLTREE)
+            buffer = io.StringIO()
+            with mock.patch.object(cli, "read_power_profile", return_value=base):
+                with contextlib.redirect_stdout(buffer):
+                    code = cli.main(
+                        [
+                            "build",
+                            "--profile",
+                            "pd2172f-a16-crdroid",
+                            "--device-props",
+                            str(props),
+                            "--framework-res",
+                            str(framework),
+                            "--output",
+                            str(output),
+                            "--dry-run",
+                        ]
+                    )
+            self.assertEqual(code, 0)
+            self.assertFalse(output.exists())
+            self.assertIn("battery.capacity", buffer.getvalue())
+
+    def test_mismatch_fails_without_allow_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            props = root / "props.txt"
+            props.write_text(PROPS.replace("[taro]", "[gs101]"), encoding="utf-8")
+            framework = root / "framework-res.apk"
+            framework.write_bytes(b"stub")
+            with mock.patch(
+                "gsi_adapt.probe.read_power_profile", return_value=PowerProfile()
+            ):
+                code = cli.main(
+                    [
+                        "probe",
+                        "--profile",
+                        "pd2172f-a16-crdroid",
+                        "--device-props",
+                        str(props),
+                        "--framework-res",
+                        str(framework),
+                    ]
+                )
+            self.assertEqual(code, 1)
+
+    def test_unknown_profile_is_an_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            props = root / "props.txt"
+            props.write_text(PROPS, encoding="utf-8")
+            with self.assertRaises(GsiAdaptError):
+                cli._run(
+                    cli._parser().parse_args(
+                        [
+                            "probe",
+                            "--profile",
+                            "nope",
+                            "--device-props",
+                            str(props),
+                            "--framework-res",
+                            str(root / "x.apk"),
+                        ]
+                    ),
+                    cli.Log(quiet=True),
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
