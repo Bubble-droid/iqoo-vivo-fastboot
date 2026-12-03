@@ -3,8 +3,9 @@
 > 本文为本地开发记录，设备序列号与本机绝对路径不写入正文；实施中的产物放在
 > `.agents/works/font-patch/`，一次性文件放 `.agents/works/font-patch/tmp/`。
 
-日期：2026-12-01
-状态：实现、构建与实机刷入验证完成；字体显示正常
+日期：2026-12-01（主体）、2026-12-03（emoji / 符号回退）
+状态：实现、构建与实机刷入验证完成；字体显示正常。2026-12-03 修复旗帜等
+emoji 被自定义字体遮蔽的问题，单测、构建与实机验证通过。
 目标目录：`tools/font-patch/`
 
 ## 1. 目标
@@ -702,3 +703,61 @@ exec "./dev/build.sh" \
 - 完整线刷包构建、AVB 重签与校验通过；
 - 实机刷入成功并进入系统，字体显示正常；
 - `/proc/mounts` 下的 product / system_ext 来源尚未逐项复核。
+
+## 20. 后续修正：旗帜 emoji 被自定义字体遮蔽（2026-12-03）
+
+### 20.1 现象与根因
+
+- 现象：完全跟随系统字体的应用把旗帜显示成两个字母（如 `J P`）；
+  输入法 emoji 面板缺少地区旗帜。
+- 自定义字体 `.android/fonts/porsche-none.ttf` 覆盖
+  `U+1F1E6..U+1F1FF`（26 个 Regional Indicator），字形是方框字母。
+- 该设备的 emoji 字体拆分：
+  - `NotoColorEmoji.ttf` 不覆盖 RI；
+  - `NotoColorEmojiFlags.ttf` 覆盖 26 个 RI。
+- 默认 `sans-serif` 家族被替换成自定义字体后，Android 的逐字符回退直接选中
+  自定义字体，不再回退到 `NotoColorEmojiFlags.ttf`。
+- 输入法 emoji 面板按系统主字体判断 emoji 可用性；RI 被主字体“支持”但只有
+  文本字形，旗帜项被过滤或显示为字母。
+
+### 20.2 修复
+
+生成 overrides 时，从自定义字体的 cmap 删除“受保护 emoji / 符号回退字体
+实际提供”的码点：
+
+- 受保护回退字体：文件名匹配 `emoji|symbols?|math` 的保护槽位；
+- 不包含 `clock` / `digit`，避免锁屏时钟字体把普通数字、空格、冒号抢走；
+- 只处理 emoji / 符号 Unicode 范围，ASCII 永不删除；
+- 回退字体文件本身不改动；
+- 计划新增 `fallback_codepoints`，报告新增 `dropped_codepoints`。
+
+实现：
+
+- `sfnt.py`：`iter_cmap_ranges()`、`iter_cmap_codepoints()`、
+  `filter_cmap()`；重建 format 4 + format 12 cmap，保留其他表与校验和。
+- `plan.py`：`_FALLBACK_RANGES`、`collect_fallback_codepoints()`、
+  `Plan.fallback_codepoints`。
+- `patch.py`：写入前过滤一次，所有 ttf / ttc 槽位复用过滤后的字体；
+  name 克隆也使用过滤后的 face。
+- `cli.py`：计划与 JSON 报告输出去除数量。
+
+### 20.3 验证
+
+- 单测 46 项通过；新增合成用例确认 RI 被删除、ASCII 数字保留。
+- 真实字体离线验证：用设备上的 `NotoColorEmoji.ttf`、
+  `NotoColorEmojiFlags.ttf`、`NotoSansSymbols-Regular-Subsetted2.ttf`
+  收集 1374 个回退码点，过滤自定义字体后删除 435 个；
+  RI、`U+2764` 等不再覆盖，ASCII、CJK、`©`、`→` 保留，`fc-scan` 与校验和正常。
+- 真实 OTA + GSI 构建：识别 6 个保护槽位，计划保留 2121 个回退码点，
+  从自定义字体删除 1180 个；生成的 26 个 overrides 文件与旧布局一致。
+
+### 20.4 构建与实机验证
+
+- [x] 重新生成 `./overrides`（26 个文件）。
+- [x] 用 `.agents/scripts/build-local.sh` 重建完整线刷包，`verify.sh` 通过。
+- [x] 从最终 `super.img` 提取 `system` 复核：包内 `Roboto-Regular.ttf`、
+  `NotoSansCJK-Regular.ttc` 与 overrides 逐字节一致；RI、emoji、符号码点
+  已移除，ASCII 与 CJK 保留。
+- [x] 用包内安全流程刷入（未清数据），设备正常启动；`/system/fonts` 下
+  字体哈希与 overrides 一致。
+- [x] 通知栏文本与 Fcitx5 emoji 面板均显示彩色地区旗帜，其他 emoji 正常。
