@@ -1,0 +1,179 @@
+"""Build and sign a static resource overlay APK for ``framework-res``."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import shutil
+import subprocess
+from pathlib import Path
+
+from .errors import GsiAdaptError
+
+_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="{package}"
+    android:versionCode="1"
+    android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="{target_sdk}" />
+    <overlay android:targetPackage="android"
+        android:priority="{priority}"
+        android:isStatic="{static}"{target_name} />
+    <application android:hasCode="false" />
+</manifest>
+"""
+
+
+def require_tools(*, need_keytool: bool = False) -> None:
+    required = ["aapt2", "apksigner"]
+    if need_keytool:
+        required.append("keytool")
+    missing = [name for name in required if shutil.which(name) is None]
+    if missing:
+        raise GsiAdaptError(
+            "missing host tools: "
+            + ", ".join(missing)
+            + " (install android-sdk-build-tools and a JDK)"
+        )
+
+
+def ensure_keystore(path: Path) -> Path:
+    """Create a local self-signed APK signing key if it does not exist."""
+
+    password_file = path.with_name(path.name + ".pass")
+    if path.is_file():
+        if not password_file.is_file():
+            raise GsiAdaptError(
+                f"keystore {path} exists but its password file {password_file} "
+                "is missing"
+            )
+        return path
+    if password_file.exists():
+        raise GsiAdaptError(
+            f"password file {password_file} exists without keystore {path}"
+        )
+    require_tools(need_keytool=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    password = secrets.token_urlsafe(24)
+    result = subprocess.run(
+        [
+            "keytool",
+            "-genkeypair",
+            "-keystore",
+            str(path),
+            "-storetype",
+            "PKCS12",
+            "-storepass",
+            password,
+            "-alias",
+            "gsi-adapt",
+            "-keyalg",
+            "RSA",
+            "-keysize",
+            "2048",
+            "-validity",
+            "10000",
+            "-dname",
+            "CN=gsi-adapt",
+            "-keypass",
+            password,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise GsiAdaptError(
+            "cannot generate signing key: "
+            + (result.stderr or result.stdout).strip()
+        )
+    password_file.write_text(password + "\n", encoding="utf-8")
+    os.chmod(password_file, 0o600)
+    return path
+
+
+def build_power_rro(
+    package: str,
+    priority: int,
+    xml_text: str,
+    framework_res: Path,
+    workdir: Path,
+    keystore: Path,
+    *,
+    static: bool = True,
+    target_sdk: int = 36,
+) -> Path:
+    """Compile *xml_text* into a signed overlay APK and return its path."""
+
+    require_tools()
+    if not framework_res.is_file():
+        raise GsiAdaptError(f"framework-res APK not found: {framework_res}")
+    keystore = ensure_keystore(keystore)
+
+    res = workdir / "res" / "xml"
+    res.mkdir(parents=True)
+    (res / "power_profile.xml").write_text(xml_text, encoding="utf-8")
+    manifest = workdir / "AndroidManifest.xml"
+    manifest.write_text(
+        _MANIFEST.format(
+            package=package,
+            priority=int(priority),
+            static="true" if static else "false",
+            target_sdk=int(target_sdk),
+            target_name='' if static else ' android:targetName="public"',
+        ),
+        encoding="utf-8",
+    )
+
+    compiled = workdir / "compiled.zip"
+    unsigned = workdir / "unsigned.apk"
+    signed = workdir / "power.apk"
+    _run(
+        [
+            "aapt2",
+            "compile",
+            "--dir",
+            str(workdir / "res"),
+            "-o",
+            str(compiled),
+        ]
+    )
+    _run(
+        [
+            "aapt2",
+            "link",
+            "-o",
+            str(unsigned),
+            "--manifest",
+            str(manifest),
+            "-I",
+            str(framework_res),
+            "--auto-add-overlay",
+            str(compiled),
+        ]
+    )
+    password_file = keystore.with_name(keystore.name + ".pass")
+    # apksigner consumes one line per password request, so rely on --key-pass
+    # defaulting to the store password instead of passing the same file twice.
+    _run(
+        [
+            "apksigner",
+            "sign",
+            "--ks",
+            str(keystore),
+            "--ks-pass",
+            f"file:{password_file}",
+            "--out",
+            str(signed),
+            str(unsigned),
+        ]
+    )
+    if not signed.is_file():
+        raise GsiAdaptError("apksigner did not produce an APK")
+    return signed
+
+
+def _run(command: list[str]) -> None:
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise GsiAdaptError(f"{command[0]} failed: {detail}")
