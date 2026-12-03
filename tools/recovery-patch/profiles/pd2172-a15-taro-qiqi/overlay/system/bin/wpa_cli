@@ -1,17 +1,63 @@
 #!/system/bin/sh
 
-# TWRP's WLAN page drives wpa_cli directly and never calls save_config, so a
-# network added in recovery would be lost on reboot even though
-# wpa_supplicant runs with update_config=1. Save the running configuration
-# right after the commands that make a network current.
+# TWRP's WLAN page calls wpa_cli directly. Keep the supplicant configuration
+# volatile (networks only live for this recovery session), but make scanning
+# tolerant of the driver still being busy with the previous scan. The donor
+# wpa_cli is kept as wpa_cli.real by the profile.
 real=/system/bin/wpa_cli.real
-"${real}" "$@"
-status=$?
+iface=wlan0
+ctrl_dir=/tmp/recovery/sockets
 
 case " $* " in
-    *" select_network "*|*" enable_network "*|*" reassociate "*)
-        "${real}" -iwlan0 -p/tmp/recovery/sockets save_config >/dev/null 2>&1 || true
+    *" scan "*)
+        attempt=0
+        while [ "${attempt}" -lt 6 ]; do
+            output=$("${real}" "$@" 2>&1)
+            status=$?
+            case "${output}" in
+                *FAIL-BUSY*)
+                    attempt=$((attempt + 1))
+                    /system/bin/sleep 1
+                    continue
+                    ;;
+            esac
+
+            printf '%s\n' "${output}"
+            if [ "${status}" -eq 0 ]; then
+                # scan only queues the request; wait until the supplicant leaves
+                # SCANNING so the caller's following scan_results is populated.
+                tries=0
+                while [ "${tries}" -lt 24 ]; do
+                    state=$("${real}" -i"${iface}" -p"${ctrl_dir}" status 2>/dev/null |
+                        /system/bin/sed -n 's/^wpa_state=//p' | /system/bin/head -n 1)
+                    [ "${state}" != "SCANNING" ] && break
+                    tries=$((tries + 1))
+                    /system/bin/sleep 0.5
+                done
+                /system/bin/sleep 0.5
+            fi
+            exit "${status}"
+        done
+        printf '%s\n' "${output}"
+        exit "${status}"
+        ;;
+    *" scan_results "*)
+        attempt=0
+        while [ "${attempt}" -lt 6 ]; do
+            output=$("${real}" "$@" 2>&1)
+            status=$?
+            lines=$(printf '%s\n' "${output}" | /system/bin/wc -l)
+            if [ "${status}" -ne 0 ] || [ "${lines}" -gt 1 ]; then
+                printf '%s\n' "${output}"
+                exit "${status}"
+            fi
+            attempt=$((attempt + 1))
+            /system/bin/sleep 0.5
+        done
+        printf '%s\n' "${output}"
+        exit "${status}"
+        ;;
+    *)
+        exec "${real}" "$@"
         ;;
 esac
-
-exit "${status}"
