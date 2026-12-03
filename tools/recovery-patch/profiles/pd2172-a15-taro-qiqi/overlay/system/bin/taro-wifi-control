@@ -140,27 +140,25 @@ clear_network_state() {
     /system/bin/chmod 0644 /etc/resolv.conf
 }
 
-# TWRP's WLAN page adds networks with wpa_cli but never asks wpa_supplicant to
-# write its configuration. Keep that configuration on persist instead of the
-# read-only vendor image so networks survive a reboot, and let wpa_supplicant
-# update it (update_config=1).
+# Keep the supplicant configuration volatile: networks added in recovery are
+# only meant to work until this recovery session ends, so store it on tmpfs
+# instead of persist. Copy the template on every start so a stale network list
+# can never leak into the next boot.
 prepare_wpa_config() {
-    config=/persist/TWRP/wpa_supplicant.conf
+    config=/tmp/recovery/wpa_supplicant.conf
     template=/system/etc/taro_recovery_wpa_supplicant.conf
 
-    if ! is_mounted /persist; then
-        persist_dev=/dev/block/bootdevice/by-name/persist
-        if [ -e "${persist_dev}" ]; then
-            /system/bin/mkdir -p /persist
-            /system/bin/mount -t ext4 -o rw,nosuid,nodev "${persist_dev}" /persist 2>/dev/null || true
-        fi
-    fi
-
-    [ -d /persist/TWRP ] || /system/bin/mkdir -p /persist/TWRP
-    if [ ! -f "${config}" ] && [ -r "${template}" ]; then
+    /system/bin/mkdir -p /tmp/recovery/sockets
+    if [ -r "${template}" ]; then
         /system/bin/cp -f "${template}" "${config}" 2>/dev/null || true
-        /system/bin/chmod 0600 "${config}" 2>/dev/null || true
+    else
+        printf 'ctrl_interface=DIR=/tmp/recovery/sockets\nupdate_config=1\nap_scan=1\n' > "${config}"
     fi
+    /system/bin/chmod 0600 "${config}" 2>/dev/null || true
+    # wpa_supplicant drops to the wifi user before it reads the config, so the
+    # file must be owned by that user even though init starts the service as
+    # root.
+    /system/bin/chown wifi:wifi "${config}" 2>/dev/null || true
 }
 
 wait_for_iface() {
@@ -211,17 +209,23 @@ start_wifi() {
     fi
 
     /system/bin/setprop wifi.interface "${iface}"
-    if [ "$(/system/bin/getprop init.svc.vendor.wifi_hal_legacy)" != "running" ]; then
+    hal_state="$(/system/bin/getprop init.svc.vendor.wifi_hal_legacy)"
+    if [ "${hal_state}" != "running" ]; then
         /system/bin/start vendor.wifi_hal_legacy
         attempt=0
         while [ "$(/system/bin/getprop init.svc.vendor.wifi_hal_legacy)" != "running" ]; do
             attempt=$((attempt + 1))
             if [ "${attempt}" -ge 50 ]; then
-                log_message "Wi-Fi HAL service did not start"
-                return 1
+                break
             fi
             /system/bin/sleep 0.1
         done
+        hal_state="$(/system/bin/getprop init.svc.vendor.wifi_hal_legacy)"
+        if [ "${hal_state}" != "running" ]; then
+            # Some recovery HAL builds exit after creating the interface; do not
+            # fail the whole start when wlan0 is already usable.
+            log_message "Wi-Fi HAL service state is '${hal_state}'; continuing with the existing interface"
+        fi
     fi
 
     if [ ! -e "/sys/class/net/${iface}" ]; then
@@ -237,17 +241,39 @@ start_wifi() {
     /system/bin/mkdir -p /tmp/recovery/sockets
     /system/bin/chown wifi:wifi /tmp/recovery/sockets
     /system/bin/chmod 0770 /tmp/recovery/sockets
+    /system/bin/chmod 0711 /tmp/recovery
 
     # TWRP's wpa_cli drops to the wifi user and puts its client socket straight
     # in /tmp, which the ramdisk leaves root:shell 0775. Sticky bit kept so one
     # user cannot remove another's socket.
     /system/bin/chmod 1777 /tmp
+
+    # A service can be marked running after its socket disappeared (for example
+    # when wpa_supplicant exits during a previous scan). Restart it instead of
+    # waiting for a socket that will never appear.
+    if [ "$(/system/bin/getprop init.svc.wpa_supplicant_recovery)" = "running" ] &&
+       [ ! -S "${ctrl_socket}" ]; then
+        log_message "wpa_supplicant control socket missing; restarting"
+        /system/bin/stop wpa_supplicant_recovery || true
+        attempt=0
+        while [ "$(/system/bin/getprop init.svc.wpa_supplicant_recovery)" = "running" ] &&
+              [ "${attempt}" -lt 20 ]; do
+            attempt=$((attempt + 1))
+            /system/bin/sleep 0.1
+        done
+    fi
+
     if [ "$(/system/bin/getprop init.svc.wpa_supplicant_recovery)" != "running" ]; then
         /system/bin/rm -f "${ctrl_socket}"
         /system/bin/start wpa_supplicant_recovery
         attempt=0
         while [ ! -S "${ctrl_socket}" ]; do
             attempt=$((attempt + 1))
+            state="$(/system/bin/getprop init.svc.wpa_supplicant_recovery)"
+            if [ "${state}" = "stopped" ] || [ "${state}" = "dead" ]; then
+                log_message "wpa_supplicant exited before its control socket appeared (state=${state})"
+                return 1
+            fi
             if [ "${attempt}" -ge 100 ]; then
                 log_message "wpa_supplicant control socket did not appear"
                 return 1
@@ -260,15 +286,12 @@ start_wifi() {
 }
 
 stop_wifi() {
-    if [ -S "${ctrl_socket}" ]; then
-        /system/bin/wpa_cli -i "${iface}" -p "${ctrl_socket%/*}" save_config >/dev/null 2>&1 || true
-    fi
     /system/bin/stop wpa_supplicant_recovery || true
     if [ -e "/sys/class/net/${iface}" ]; then
         /system/bin/ifconfig "${iface}" down || true
     fi
     clear_network_state
-    /system/bin/rm -f "${ctrl_socket}"
+    /system/bin/rm -f "${ctrl_socket}" /tmp/recovery/wpa_supplicant.conf
     log_message "Wi-Fi stopped and network state cleared; HAL and kernel modules retained"
 }
 
