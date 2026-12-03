@@ -1,5 +1,12 @@
 <?xml version="1.0"?>
 <recovery>
+	<!-- ui.xml declares this as persist="1" value="0"; a theme reload (for
+	     example after restoring defaults) would otherwise reset the inverted
+	     navbar. portrait.xml is included after ui.xml, so this value wins. -->
+	<variables>
+		<variable name="tw_samsung_navbar" value="1" persist="1"/>
+	</variables>
+
 	<styles>
 		<style name="text_l">
 			<font resource="font_l" color="%text_color%"/>
@@ -3372,9 +3379,28 @@
 				<placement x="%center_x%" y="%row21a_y%"/>
 				<text>{@restore_defaults_btn=Restore Defaults}</text>
 				<actions>
-					<action function="set">tw_samsung_navbar=0</action>
-					<action function="set">tw_tab_icons=0</action>
 					<action function="restoredefaultsettings"/>
+					<!-- Reapply the values this port overrides. ResetDefaults()
+					     restores TWRP's compiled 80/40/160 buzz lengths,
+					     tw_mount_system_ro=2, a 12-hour clock, the normal
+					     navbar, UTC-6 and the donor brightness. -->
+					<action function="set">tw_button_vibrate=20</action>
+					<action function="set">tw_keyboard_vibrate=20</action>
+					<action function="set">tw_action_vibrate=20</action>
+					<action function="set">tw_mount_system_ro=1</action>
+					<action function="set">tw_military_time=1</action>
+					<action function="set">tw_samsung_navbar=1</action>
+					<action function="set">tw_time_zone_guisel=TAIST-8;TAIDT</action>
+					<action function="set">tw_time_zone_guidst=0</action>
+					<action function="set">tw_time_zone_guioffset=0</action>
+					<action function="setguitimezone"/>
+					<action function="set">tw_language=zh_CN</action>
+					<action function="set">tw_brightness_pct=60</action>
+					<action function="set">tw_brightness=2047</action>
+					<action function="compute">tw_brightness*%tw_brightness_pct%</action>
+					<action function="compute">tw_brightness/100</action>
+					<action function="setbrightness">%tw_brightness%</action>
+					<action function="setlanguage"/>
 				</actions>
 			</button>
 
