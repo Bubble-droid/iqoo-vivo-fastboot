@@ -2,7 +2,7 @@
 
 > 本文为本地开发记录，设备序列号与本机路径已脱敏；文中构建产物路径可能已清理。
 
-日期：2026-11-30
+日期：2026-11-30（主体）、2026-12-01（路径映射与扩容）
 状态：实现完成，实机验证通过，文档已更新
 任务目录：`.agents/works/overrides/`
 
@@ -474,3 +474,65 @@ overrides/
   - `/vendor`、`/vendor_dlkm`、`/odm` 的 `etc/overrides-test.txt` 内容与源一致。
 - 发现 GSI 布局差异：`/product -> /system/product`、`/system_ext -> /system/system_ext`，逻辑 `product` / `system_ext` 分区未挂载。因此 `overrides/product`、`overrides/system_ext` 写入的镜像在该 GSI 上不会出现在 `/product`、`/system_ext`；需要覆盖这两个路径时应改用 `overrides/system/product`、`overrides/system/system_ext`。
 - 已同步到中英文 README。
+
+---
+
+## 6. 路径自动映射与分区自动扩容（2026-12-01）
+
+> 本节合并自原 `overrides-path-grow` 记录。它把上一节发现的手工路径调整
+> （`overrides/product` → `overrides/system/product`）改为自动映射。
+
+### 6.1 目标
+
+1. system-as-root 构建（含 GSI）自动把直观的覆盖路径映射到镜像内实际路径：
+   - `overrides/system/fonts/...` → 镜像 `system/fonts/...`
+   - `/product` 指向 `/system/product` 时，`overrides/product/...` →
+     `system` 镜像的 `system/product/...`
+   - `/system_ext` 同理；
+   - 非 system-as-root、根目录是真实目录的分区保持原行为；
+   - 已写成 `system/...` 的路径不再重复加前缀，兼容旧布局。
+2. 覆盖目标在 `super` 剩余空间内自动扩容，避免 ext4 写满后静默产生零洞，
+   也允许 EROFS 重建后超过原大小：
+   - 默认开启；
+   - `--no-grow-overrides` 拒绝扩容，空间不足时明确报错；
+   - 扩容同时预留 AVB hashtree / footer 空间，避免签名阶段失败。
+
+### 6.2 设计要点
+
+- 路径映射在分区镜像提取之后执行，因为需要读取真实 system 镜像布局。
+- 目标路径以镜像内路径为准；报告与 `meta/build.json` 记录映射后的分区和路径。
+- ext4 扩容分两级：
+  1. 文件小于已分配分区大小时，先扩到分区大小（GSI 常见）；
+  2. 仍不足时，在 `device_size - 其它分区 - 元数据预留` 范围内扩大逻辑分区。
+- 扩容后的分区大小写回 `plan.sizes`，后续 hashtree、`lpmake`、报告统一使用新值。
+- AVB 预留按 avbtool 规则计算：`MAX_VBMETA_SIZE` 64 KiB + `MAX_FOOTER_SIZE` 4 KiB
+  + 按整个分区估算的 hashtree；用 `_min_avb_partition_size()` 反推新分区大小。
+
+### 6.3 验证
+
+- 合成 ext4：小分区写大文件，默认扩容后哈希一致；`--no-grow-overrides` 明确失败。
+- 合成 system-as-root：验证 `fonts/...` 映射到 `system/fonts/...`。
+- 合成 GSI：根目录 `/product -> /system/product`、`/system_ext -> /system/system_ext`，
+  验证分区覆盖被搬到 system。
+- 合成 EROFS：重建后超过原分区时自动扩容；`--no-grow-overrides` 明确失败。
+- 真实 GSI：`porsche-none.ttf`（63,266,988 B）写入 `overrides/system/fonts/`，
+  映射到 `system/fonts/`，3.2 GiB system 分区成功；回读 SHA-256 一致，
+  `/fonts` 不存在，`e2fsck -fn` 干净。
+- AVB：扩容后的 ext4 / EROFS 测试镜像通过 `add_hashtree_footer`；
+  包内 `system.img` 的 `avbtool verify_image` 通过。
+- 真实构建：53 个文件、7.2 GiB；`super.img` 解出的 `system.img` 为
+  3,393,077,248 B，`e2fsck -fn` 干净，字体哈希一致，`verify.sh` 通过。
+- 实机：完整包刷入后正常开机，覆盖文件在目标路径生效。
+
+### 6.4 风险与待确认
+
+- 自动重定向 product/system_ext 依赖 system 根目录符号链接；若某机型根目录是
+  真实目录但实际分区未挂载，仍会写原分区。
+- 扩容会改变 super 布局，跨版本刷机时需整套分区一起刷。
+- EROFS 扩容只扩大声明分区大小，镜像本身仍按实际数据大小打包。
+- 字体配置应放在 `overrides/system/etc/`；放进 `overrides/system/fonts/` 的 XML
+  只会落到 `/system/fonts/`，不会影响字体映射。
+- 实机验证只覆盖本机 crDroid GSI 场景；其他机型或 ROM 的根目录布局与
+  super 余量仍需单独确认。
+
+提交：`1efc121 feat(overrides): map system-as-root paths and grow partitions`。
