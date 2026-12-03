@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | [AVB 兼容性与自签策略](avb-compat/plan.md) | 2026-11-25 | OTA 兼容性修复与 fstab-only 实验完成；自签全链、保留 verity 的方案实机验证通过 |
 | [构建期文件覆盖](overrides/plan.md) | 2026-12-01 | 实现完成；路径自动映射与分区自动扩容已合并，实机验证通过 |
-| [字体修补附属工具](font-patch/plan.md) | 2026-12-01 | 实现完成；构建、AVB 与实机刷入通过，字体显示正常 |
+| [字体修补附属工具](font-patch/plan.md) | 2026-12-03 | 实现完成；补充 emoji / 符号回退，避免旗帜等 emoji 被自定义字体遮蔽；单测、构建与实机验证通过 |
 | [GSI 构建的 super 逻辑分区处理](gsi-partitions/plan.md) | 2026-12-02 | 删除跳过分区并保留 oem；真实构建、AVB 与实机刷入通过 |
 | [可插拔 vendor（--vendor DIR）](pluggable-vendor/plan.md) | 2026-12-02 | 实现完成；离线构建、逐字节比对与实机刷入通过 |
 | [替换 recovery 分区（--recovery IMG）](recovery-arg/plan.md) | 2026-12-02 | 实现完成；单元测试与离线重签验证通过，未用真实 OTA 完整构建 |
