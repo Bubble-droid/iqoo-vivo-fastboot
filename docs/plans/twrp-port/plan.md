@@ -531,92 +531,11 @@ mkdir stock/rd && cd stock/rd && cpio -idm --quiet < ../rd.cpio
 
 ---
 
-## 11. 后续工具：`tools/recovery-patch` 规格
+## 11. 工具化
 
-目标：把本记录里可重复的步骤收敛成“一键出镜像”，默认只产出镜像与报告，不刷机。
-
-### 11.1 命令形态
-
-```bash
-tools/recovery-patch/recovery-patch \
-  --donor recovery-taro.img \
-  --stock recovery-stock.img \
-  --device-props props.txt \
-  --avb-key path/to/avb.pem \
-  --output out/recovery-patched.img \
-  --dry-run
-```
-
-### 11.2 输入
-
-| 参数 | 含义 |
-|---|---|
-| `--donor IMG` | 第三方 recovery 镜像（TWRP/OrangeFox 等） |
-| `--stock IMG` | 本机原厂 recovery 镜像，提供内核与 fstab 基线 |
-| `--device-props FILE` | `getprop` 快照，用于机型、平台、ABI、分区识别 |
-| `--device-fstab FILE` | 可选，原厂 fstab；缺省从 `--stock` 解出 |
-| `--avb-key PEM` | AVB 私钥；缺省只产出未签名镜像并提示 |
-| `--output IMG` | 输出路径 |
-| `--dry-run` | 只打印计划，不写文件 |
-
-首版实现与上述规格的差异见 11.7：`--device-fstab` 与自动生成 fstab / flags 尚未实现，profile 直接携带已验证的结果文件；其余未实现项作为后续扩展。
-
-### 11.3 探测与自动处理
-
-1. 解析两个镜像的 boot header 版本、kernel/ramdisk 偏移与压缩格式。
-2. 校验 donor 与 stock 的 SoC / 平台是否一致；不一致直接拒绝。
-3. 校验内核版本主次号与 vendor `.ko` ABI 是否一致；不一致拒绝。
-4. 从 stock fstab 生成 TWRP fstab：分区名、文件系统、logical、avb、metadata、userdata 参数。
-5. 从 stock `twrp.flags` 或模板生成 flags：去 `slotselect`、补 vbmeta 分区。
-6. 识别触摸/显示模块：优先 `modules.load.recovery`，其次 `vendor_dlkm/lib/modules/modules.dep`。
-7. 替换二进制内 `TW_LOAD_VENDOR_MODULES` 字符串。
-8. 读 `device-props` 里的机型属性，生成 `variant-script.sh` 识别规则。
-9. 读面板 `max_brightness`（由 `--device-props` 或显式参数提供），生成主题亮度上限。
-10. 重打包 ramdisk、`mkbootimg`、可选 `avbtool add_hash_footer`、`verify_image`。
-11. 输出 `report.md`、`SHA256SUMS` 与逐项 diff。
-
-### 11.4 拒绝条件（不猜测兜底）
-
-- donor 与 stock 平台不一致。
-- 内核 ABI 与 vendor 模块不匹配。
-- 找不到触摸模块或依赖链。
-- 面板亮度上限缺失且未显式提供。
-- `--avb-key` 缺失却要求签名。
-- recovery 被主 vbmeta 链式校验且未提供重签方案。
-
-### 11.5 明确不自动化
-
-- donor 选型（需要人判断同代 HAL/主题/功能）。
-- 解密路径选择（keymaster 4.1 vs KeyMint AIDL）。
-- Wi-Fi/振动/MTP 等外设的固件与 sysfs 适配。
-- 实机刷入与验证。
-
-### 11.6 与 font-patch 的差异
-
-| 项 | font-patch | recovery-patch |
-|---|---|---|
-| 输出 | overrides 目录 | 可启动、已签名的镜像 |
-| 风险 | 低，转换器可回退 | 高，写 recovery 分区 |
-| 默认 | 可直接产出 | 必须 `--dry-run` 先看计划 |
-| 失败影响 | 字体不生效 | recovery 不进，需 fastboot 刷回 |
-
-### 11.7 实现状态
-
-`tools/recovery-patch/` 已实现，内置 profile `pd2172-a15-taro-qiqi`：
-
-- 用 profile 固定 donor、stock 与内核 sha256；任一不匹配即拒绝，避免把不同固件
-  组合的产物当成可用镜像。
-- 覆盖文件、定长二进制替换（触摸模块串、`/persist/TWRP` 设置路径）、重命名
-  `wpa_cli`、删除 donor 其他机型模块、可选安装振动波形。
-- 用 stock 的 boot header 与内核重打包 donor ramdisk，按 profile 补 AVB footer
-  并校验。
-- 输出镜像、`.sha256` 与报告；默认不刷机。
-
-离线验证：用同一 donor、stock、profile 生成未签名镜像，解包后的 ramdisk 树与
-已实机验证的 `build/rd` 逐文件一致（1011 个条目），内核 sha256 一致；差异仅在
-目录 mtime 与 AVB salt。未重新刷入该工具产物。
-
-测试：`python3 -m unittest discover -s tools/recovery-patch/tests -v`。
+本记录中可重复的步骤已收敛到 `tools/recovery-patch`，默认只产出镜像与报告，
+不刷机。命令形态、输入、探测规则、拒绝条件、实现状态与测试见
+[recovery-patch 工具规格与实现](../recovery-patch/plan.md)。
 
 ---
 
