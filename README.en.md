@@ -718,7 +718,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/*.cmd` | Launchers that bypass the execution policy |
 | `dev/build.sh` | Generic build wrapper: forwards `ota2fastboot` options and can run tool steps before the build; keep personal defaults in an untracked local script |
 | `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](tools/README.md) |
-| `docs/plans/` | Archived development plans and experiment records; index in [`docs/plans/README.md`](docs/plans/README.md) |
+| `docs/notes/` | Archived development notes (goals, process, conclusions, verification); index in [`docs/notes/README.md`](docs/notes/README.md) |
 | `out/` | Generated fastboot packages (git ignored) |
 
 Tools under `tools/` are not part of the conversion pipeline; see [`tools/README.md`](tools/README.md) for the list and usage.

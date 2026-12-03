@@ -723,7 +723,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/*.cmd` | 绕过执行策略的启动器 |
 | `dev/build.sh` | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 tools 步骤；个人默认值放在未跟踪的本地脚本里 |
 | `tools/` | 独立辅助工具，清单与用法见 [`tools/README.md`](tools/README.md) |
-| `docs/plans/` | 已归档的开发计划与实验记录，索引见 [`docs/plans/README.md`](docs/plans/README.md) |
+| `docs/notes/` | 已归档的开发记录：目标、过程、结论与验证，索引见 [`docs/notes/README.md`](docs/notes/README.md) |
 | `out/` | 生成的线刷包（git 忽略） |
 
 `tools/` 下的工具不属于转换流程，清单与用途见 [`tools/README.md`](tools/README.md)。

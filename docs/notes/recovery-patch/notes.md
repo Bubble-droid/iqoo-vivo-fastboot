@@ -4,7 +4,7 @@
 
 日期：2026-12-02 ~ 2026-12-03
 状态：实现完成；离线校验、实机刷入与 TWRP 功能验证通过。
-从 `docs/plans/twrp-port/plan.md` 的“后续工具”章节分离。
+从 `docs/notes/twrp-port/notes.md` 的“后续工具”章节分离。
 
 ## 1. 目标
 
@@ -120,7 +120,7 @@ profile 的 overlay 还包含：
 - TWRP 默认主题、中文、反转导航栏正常；点“恢复默认设置”后各项默认值正确，
   重启保持。
 - Wi-Fi 启动服务、扫描、连接正常；重启后网络不保留。
-- 详细移植与功能验证见 `docs/plans/twrp-port/plan.md`。
+- 详细移植与功能验证见 `docs/notes/twrp-port/notes.md`。
 
 ## 10. 测试
 
