@@ -168,6 +168,8 @@ avbtool add_hash_footer --image build/base.img --partition_name recovery \
 | 音量键 | 内核事件正常，TWRP 默认主题未绑定导航 |
 | data | 未加密，f2fs rw 挂载成功 |
 | keymaster/gatekeeper | `init.svc.vendor.keymaster-4-1=running`、`init.svc.gatekeeper-1-0=running` |
+| 恢复默认设置 | 20/20/20、`tw_mount_system_ro=1`、亮度 60%、24 小时制、反转导航、UTC+8、中文均生效，重启后保持（7.14） |
+| Wi-Fi 连接持久化 | 配置只在 `/tmp`，重启后清空；`/persist` 旧配置不再读取（7.10） |
 
 ---
 
@@ -345,19 +347,20 @@ TWRP 启动时已按 super 元数据建好 `dm-0..dm-4`，这些节点能直接�
 **验证**：`taro-wifi-control start` 后 `wlan0` 使用真实 MAC，`scan_results` 返回 8 个 AP，
 不再出现 `firmware hang`。
 
-**重启后 Wi-Fi 需要手动启动、已连网络丢失（已修）**：
+**Wi-Fi 连接只在本轮 recovery 有效（设计如此）**：
 
 - TWRP 本身不会自动启动 Wi-Fi，需要用户点 WLAN 页，属正常行为。
-- 丢失网络的根因：`wpa_supplicant` 用 `update_config=1` 运行，但 TWRP 的 WLAN 页
-  只调 `wpa_cli` 的 `add_network`/`set_network`/`select_network`，从不发 `save_config`；
-  配置又指向只读的 `/vendor/etc/wifi/taro_recovery_wpa_supplicant.conf`。
-- 修复：配置改到可写的 `/persist/TWRP/wpa_supplicant.conf`（`taro-wifi-control`
-  首次启动时从 `/system/etc/taro_recovery_wpa_supplicant.conf` 复制模板），
-  并用同名 `wpa_cli` 包装脚本在 `select_network`/`enable_network`/`reassociate`
-  之后补发 `save_config`；`stop` 时也保存一次。
+- 配置放在 `/tmp/recovery/wpa_supplicant.conf`，每次 `start` 都从
+  `/system/etc/taro_recovery_wpa_supplicant.conf` 重新复制；`wpa_cli` 包装脚本
+  不再发送 `save_config`。连接信息只在本轮 recovery 有效，重启即清空。
+- 旧版本曾把配置写到 `/persist/TWRP/wpa_supplicant.conf` 并补发 `save_config`，
+  会跨启动保留网络；该行为已移除。`/persist` 下的旧文件不再读取，也不主动删除。
+- `wpa_supplicant` 会降权到 `wifi` 用户再读配置，因此 `taro-wifi-control` 复制模板后
+  执行 `chown wifi:wifi`，否则 supplicant 因权限失败。
 
-**验证**：添加网络后重启进 recovery，`list_networks` 仍列出该网络；
-测试网络已清理。
+**验证**：WLAN 页的启动服务、扫描、连接均正常；`wpa_cli scan` 连续三次返回 `OK`；
+重启后 `/tmp/recovery` 为空、`wpa_supplicant` 未自启，
+`/persist/TWRP/wpa_supplicant.conf` 的 md5 未变。
 
 **Wi-Fi 二次启动 MHI 超时（已修）**：
 
@@ -426,6 +429,25 @@ Unable to open module directory: /vendor/lib/modules/...
   自身限制，不改二进制无法彻底消除。日常备份建议直接备份各逻辑分区
   （System、Vendor、ODM 等），不要依赖 Super 原始镜像。
 
+### 7.14 “恢复默认设置”回到移植默认值（已修并实机验证）
+
+- 问题：TWRP 的 `restoredefaultsettings` 只调用 `DataManager::ResetDefaults()`，
+  会把振动重置为编译期 80/40/160、`tw_mount_system_ro=2`、12 小时制、
+  正常导航栏、UTC-6 和 donor 亮度。
+- 修复：在 `portrait.xml` 的按钮动作里，`restoredefaultsettings` 之后重新写入
+  `20/20/20`、`tw_mount_system_ro=1`、`tw_military_time=1`、
+  `tw_samsung_navbar=1`、`TAIST-8`（`tw_time_zone_guisel=TAIST-8;TAIDT`，
+  DST/offset 置 0）、`tw_language=zh_CN`，并按 `2047*60/100=1228` 设置亮度，
+  最后 `setguitimezone`、`setlanguage`。
+- 主题重载的坑：`ui.xml` 把 `tw_samsung_navbar` 声明为 `persist="1" value="0"`，
+  `setlanguage` 触发的异步重载会把它写回 0；`portrait.xml` 在 `ui.xml` 之后加载，
+  用同名变量覆盖为 `1`。
+- 验证：点“恢复默认设置”后 `/persist/TWRP/.twrp_settings` 为
+  20/20/20、`tw_mount_system_ro=1`、`tw_brightness=1228`、`tw_brightness_pct=60`、
+  `tw_military_time=1`、`tw_samsung_navbar=1`、`tw_language=zh_CN`、
+  `tw_time_zone=TAIST-8`；重启 recovery 后保持不变。手动“重载主题”后设置文件
+  不变，导航栏仍保持反转（实机确认）。
+
 ---
 
 ## 8. 通用移植指南（换机型 / 换 Android 版本）
@@ -490,7 +512,8 @@ mkdir stock/rd && cd stock/rd && cpio -idm --quiet < ../rd.cpio
 - [x] 电量显示（7.7，实机验证）
 - [x] 振动（7.8，stock 波形加载，UI 频率正常；默认 20ms）
 - [x] MTP（7.9，主机可识别）
-- [x] Wi-Fi（7.10，实机扫描到 AP；重启后网络保留、二次启动正常）
+- [x] Wi-Fi（7.10，实机启动服务、扫描、连接正常；重启后网络不保留）
+- [x] 恢复默认设置回到移植默认值（7.14，实机验证并重启保持）
 - [x] super 逻辑分区挂载（system / vendor / odm / vendor_dlkm / vgc / qmcs，7.3）
 - [x] product / system_ext 按元数据存在时注册（7.12）
 - [x] Internal Storage（7.3，去掉 `/storage` 伪块设备条目）
