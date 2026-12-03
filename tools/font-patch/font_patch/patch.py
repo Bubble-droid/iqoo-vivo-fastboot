@@ -11,7 +11,7 @@ from .config import apply_patch, parse_config
 from .errors import FontPatchError
 from .log import Log
 from .plan import Plan, Slot, _resolve
-from .sfnt import extract_face, merge_name, parse_faces, wrap_ttc
+from .sfnt import extract_face, filter_cmap, merge_name, parse_faces, wrap_ttc
 
 _ALLOWED_PARTITIONS = {"system", "product", "system_ext"}
 
@@ -32,6 +32,7 @@ class WriteReport:
     apparent_bytes: int = 0
     links: int = 0
     warnings: list[str] = field(default_factory=list)
+    dropped_codepoints: int = 0
 
 
 def _check_output(output: Path, force: bool) -> None:
@@ -76,6 +77,7 @@ def _target_font_bytes(
     plan: Plan,
     slot: Slot,
     base: bytes,
+    custom_face,
     ttc_cache: dict[int, bytes],
     log: Log,
 ) -> bytes:
@@ -103,7 +105,7 @@ def _target_font_bytes(
     if face_index >= len(target_faces):
         face_index = 0
     try:
-        cloned = merge_name(plan.custom, target_faces[face_index])
+        cloned = merge_name(custom_face, target_faces[face_index])
     except FontPatchError as error:
         log.warn(f"{slot.logical_path}: name clone failed: {error}")
         cloned = base
@@ -132,11 +134,23 @@ def write_overrides(
 
     first_by_hash: dict[str, Path] = {}
     seen_sizes: dict[str, int] = {}
-    base = extract_face(plan.custom)
+    if plan.fallback_codepoints:
+        base, report.dropped_codepoints = filter_cmap(
+            plan.custom, plan.fallback_codepoints
+        )
+        custom_face = parse_faces(base)[0]
+        if report.dropped_codepoints:
+            log.info(
+                f"  moved {report.dropped_codepoints} emoji / symbol "
+                "codepoints to the system fallback fonts"
+            )
+    else:
+        base = extract_face(plan.custom)
+        custom_face = plan.custom
     ttc_cache: dict[int, bytes] = {}
 
     for slot in plan.selected:
-        data = _target_font_bytes(plan, slot, base, ttc_cache, log)
+        data = _target_font_bytes(plan, slot, base, custom_face, ttc_cache, log)
         digest = hashlib.sha256(data).hexdigest()
         target = _safe_target(
             output, f"{slot.partition}/{slot.output_rel or slot.rel}"

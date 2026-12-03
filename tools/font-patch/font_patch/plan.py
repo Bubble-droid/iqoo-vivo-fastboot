@@ -10,11 +10,24 @@ from pathlib import Path
 from .config import ConfigFile, NotAFontConfig, PatchDecision, parse_config
 from .errors import FontPatchError
 from .log import Log
-from .sfnt import Face
+from .sfnt import Face, iter_cmap_codepoints, parse_faces
 from .sources import PartitionRoot, Source
 
 _PROTECTED = re.compile(
     r"emoji|symbols?|math|clock|digit", re.IGNORECASE
+)
+_FALLBACK_FONT = re.compile(r"emoji|symbols?|math", re.IGNORECASE)
+# Codepoints that should stay on the dedicated emoji / symbol fallback fonts.
+# They are only dropped from the custom font when such a fallback font actually
+# provides them; ASCII is deliberately excluded so digits and spaces keep the
+# custom face.
+_FALLBACK_RANGES = (
+    (0x200D, 0x200D),
+    (0x20E3, 0x20E3),
+    (0x2600, 0x27BF),
+    (0x2B00, 0x2BFF),
+    (0x1F000, 0x1FAFF),
+    (0xFE0F, 0xFE0F),
 )
 _CJK_NAME = re.compile(
     r"cjk|notosans(?:sc|tc|jp|kr)|notoserif(?:sc|tc|jp|kr)|kana|hangul|"
@@ -141,6 +154,7 @@ class Plan:
     theme_fonts: bool = False
     decisions: dict[str, dict[str, PatchDecision]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    fallback_codepoints: set[int] = field(default_factory=set)
 
     @property
     def selected(self) -> list[Slot]:
@@ -435,6 +449,37 @@ def slot_new_name(slot: Slot) -> str | None:
     return None
 
 
+def _in_fallback_ranges(codepoint: int) -> bool:
+    return any(start <= codepoint <= end for start, end in _FALLBACK_RANGES)
+
+
+def collect_fallback_codepoints(
+    source: Source, slots: list[Slot], log: Log
+) -> set[int]:
+    """Codepoints provided by the protected emoji / symbol fallback fonts."""
+
+    result: set[int] = set()
+    for slot in slots:
+        if not slot.protected or not _FALLBACK_FONT.search(slot.basename):
+            continue
+        partition = source.partitions.get(slot.partition)
+        if partition is None:
+            continue
+        try:
+            data = partition.tree.read_file(partition.path(slot.rel))
+            faces = parse_faces(data)
+        except (OSError, KeyError, FontPatchError) as error:
+            log.warn(f"cannot read fallback font {slot.logical_path}: {error}")
+            continue
+        for face in faces:
+            if face.cmap is None:
+                continue
+            for codepoint in iter_cmap_codepoints(face.cmap):
+                if codepoint > 0x7F and _in_fallback_ranges(codepoint):
+                    result.add(codepoint)
+    return result
+
+
 def make_plan(
     source: Source,
     custom: Face,
@@ -464,4 +509,5 @@ def make_plan(
         theme_fonts=theme_fonts,
     )
     plan.decisions = build_decisions(plan, log)
+    plan.fallback_codepoints = collect_fallback_codepoints(source, slots, log)
     return plan

@@ -216,6 +216,7 @@ def _plan_dict(plan: Plan) -> dict:
         "ttc": plan.ttc_mode,
         "name_clone": plan.name_clone,
         "theme_fonts": plan.theme_fonts,
+        "fallback_codepoints": len(plan.fallback_codepoints),
         "configs": [
             {
                 "path": config.logical_path,
@@ -286,6 +287,11 @@ def _print_plan(plan: Plan, json_mode: bool) -> None:
     if selected:
         print(
             f"  source font bytes: {fmt_size(sum(slot.size for slot in selected))}"
+        )
+    if plan.fallback_codepoints:
+        print(
+            f"  fallback codepoints kept on system fonts: "
+            f"{len(plan.fallback_codepoints)}"
         )
 
 
@@ -399,6 +405,7 @@ def main(argv: list[str] | None = None) -> int:
                 "apparent_bytes": report.apparent_bytes,
                 "hardlinks": report.links,
                 "warnings": report.warnings,
+                "dropped_codepoints": report.dropped_codepoints,
             }
             if args.report:
                 _write_report(args.report, plan_data, args.output)
