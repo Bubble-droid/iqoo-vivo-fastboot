@@ -4,8 +4,12 @@
 [`ota2fastboot --overrides`](../../README.md) 的目录。工具只读分析 GSI 与设备快照、
 只写 overrides，不直接修改镜像、GSI 或 OTA。
 
-第一个 domain 是电池与充电统计：`framework-res` 的 `res/xml/power_profile.xml`。
-GSI 的该文件基本是 AOSP 占位值，会让耗电统计、mAh 换算和“预计可用时间”严重失真。
+当前有两个 domain：
+
+- `power_profile`：`framework-res` 的 `res/xml/power_profile.xml`。GSI 的该文件基本是
+  AOSP 占位值，会让耗电统计、mAh 换算和“预计可用时间”严重失真。
+- `display`：`framework-res` 的自动亮度曲线与亮度→背光映射。GSI 的曲线为空，
+  自动亮度不可用；亮度映射为空，亮度条拉到最低时背光为 0，屏幕全黑。
 
 ## 依赖
 
@@ -73,11 +77,14 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
 
 ```
 overrides/
-└── product/overlay/dev.gsiadapt.pd2172f.power.apk
+└── product/overlay/
+    ├── dev.gsiadapt.pd2172f.display.apk
+    └── dev.gsiadapt.pd2172f.power.apk
 ```
 
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
-overlay 的包名、优先级由 profile 的 `power_profile.package` / `priority` 决定。
+overlay 的包名、优先级由 profile 的 `power_profile` / `display` 段决定。
+`build --domain power|display` 可以只构建其中一个 domain。
 
 `--report FILE` 写一份 Markdown 报告（改了哪些键、当前值、目标值、警告）；
 `--json` 让 `probe` / `build --dry-run` 输出机器可读结果。
@@ -108,6 +115,12 @@ overlay 的包名、优先级由 profile 的 `power_profile.package` / `priority
     "values":  { "battery.capacity": 4700 },   // <item>，单位 mAh / mA
     "arrays":  { "radio.on": [5, 4.5] },        // <array><value>
     "remove":  ["cpu.speeds.cluster0"]          // 从 GSI 基线里删掉的过期键
+  },
+  "display": {
+    "package": "dev.gsiadapt.pd2172f.display",
+    "priority": 500,
+    "values":  { "config_automatic_brightness_available": true },  // <bool>/<integer>
+    "arrays":  { "config_autoBrightnessLevels": [16, 32, 50] }     // <integer-array>/<array>
   }
 }
 ```
@@ -151,6 +164,68 @@ overlay 的包名、优先级由 profile 的 `power_profile.package` / `priority
 保留 GSI 的占位值。原厂 `<modem>` 元素不会写进产物，A16 会用
 `modem.controller.*` 回填；GSI 里那个全 0 的 `<modem>` 反而会压制这些值。
 
+## display 的取值依据
+
+### 自动亮度
+
+GSI 的 `config_automatic_brightness_available=false`，
+`config_autoBrightnessLevels` / `config_autoBrightnessLcdBacklightValues` 为空，
+所以系统里没有自动亮度曲线。profile 用国行 `PD2171_A_12.0.20.11` 的曲线：
+
+| 资源 | 值 |
+| --- | --- |
+| `config_autoBrightnessLevels` | `16 32 50 100 140 180 240 300 600 1000 2000 3000 4000 8000 10000`（lux） |
+| `config_autoBrightnessLcdBacklightValues` | `30 40 50 60 70 80 102 102 102 102 102 180 200 210 230 255` |
+
+去抖、采样率、`config_autoBrightnessAdjustmentMaxGamma` 等 GSI 与原厂已经一致，
+不需要覆盖。设备的光感是 `tcs3707`，有 `android.sensor.light` 数据。
+
+### 最低亮度黑屏
+
+SystemUI 滑块的取值范围来自 `BrightnessInfo.brightnessMinimum`。A16 的
+`DisplayPowerController.saveBrightnessInfo()` 把它算成
+
+```
+max(clamper 状态的最小亮度, HBM 控制器的最小亮度)
+```
+
+而 `DisplayPowerController.createHbmControllerLocked()` 把 HBM 控制器的最小亮度
+硬编码为 `PowerManager.BRIGHTNESS_MIN`（0.0），`clamper` 默认也是 0.0。所以只改
+`config_screenBrightnessSettingMinimumFloat` **不会**抬高滑块下限。
+
+GSI 的 `config_screenBrightnessBacklight` / `config_screenBrightnessNits` 为空，
+`DisplayDeviceConfig` 走恒等映射：亮度 0 → 背光 0。profile 改为：
+
+| 资源 | 值 | 说明 |
+| --- | --- | --- |
+| `config_screenBrightnessSettingMinimum` | `4` | 框架亮度下限。`DisplayDeviceConfig` 的 `mBacklightMinimum` 由它算出，下限必须一起降，否则映射数组首项会被钳回 10 |
+| `config_screenBrightnessBacklight` | `4 255` | `DisplayDeviceConfig` 把亮度 0 映射到首项，背光约 24/2047（原厂下限是 73） |
+| `config_screenBrightnessNits` | `2.0 800.0` | 面板 HDR 峰值 800 nits 的近似值；当前没有 HDR brightness data，只影响日志/潜在 HDR 映射 |
+| `config_brightness_ramp_rate_slow` | `150` | 自动亮度用慢速斜坡；GSI 的 60（0-255 单位/秒）从最低到最亮要 4.2 秒，150 约 1.7 秒 |
+| `config_autoBrightnessShortTermModelTimeout` | `120000` | 用户拖动亮度条后，AOSP 会生成 short-term model 覆盖原厂曲线；熄屏超过该时长后失效。5 分钟太长，改为 2 分钟 |
+
+`DisplayDeviceConfig.constrainNitsAndBacklightArrays()` 要求首项不大于框架最小亮度、
+末项不小于最大亮度，否则会抛 `IllegalStateException`（可能导致开机循环）。构建前
+`probe` / `build` 会按 GSI 的 `config_screenBrightnessSettingMinimum*`（若 profile
+覆盖了整型值，则用覆盖后的值）校验这两个数组。
+
+### 自动亮度的用户调整行为
+
+AOSP 在用户于自动亮度模式下拖动亮度条时，会把“该 lux 下我要这个亮度”作为控制点插入
+曲线（`BrightnessMappingStrategy.insertControlPoint()`），并对后续控制点做平滑限幅
+（每步最多 `+0.004`）。拖到最底（亮度 0）时整条曲线会被压到接近 0，太阳直射也不会
+回到高亮，直到 short-term model 失效（熄屏超过 timeout，且 lux 变化超过 50%）。
+资源层改不了这个模型；profile 只把 timeout 缩短到 2 分钟。日常使用建议不要把手动
+拖动到绝对最低当作“夜间模式”，需要更暗请用最低档本身（已经是 24/2047）。
+
+除斜坡外，光感本身还有 10 秒长窗口平滑（`DisplayDeviceConfig` 的
+`mAmbientHorizonLong`，来自 `/product` 或 `/vendor/etc/displayconfig`，GSI 没有该
+目录，走默认值）。框架资源改不到，本次未动；需要更快只能在 display config XML 里
+覆盖，风险是 XML 缺字段时的回退行为要逐项确认。
+
+没有采用 even-dimmer：它需要额外往 `/product/etc/displayconfig` 放 XML，并会引入
+“Extra dim” 功能，改动面比亮度映射数组大。
+
 ## 不能修的部分
 
 `/sys/class/power_supply/battery` 的 `charge_full` 与 `charge_full_design` 由内核 /
@@ -165,12 +240,30 @@ overlay 的包名、优先级由 profile 的 `power_profile.package` / `priority
 ```bash
 adb shell cmd overlay list | grep gsiadapt
 adb shell cmd overlay dump dev.gsiadapt.pd2172f.power | sed -n '/Mapping/,$p'
+adb shell cmd overlay dump dev.gsiadapt.pd2172f.display | sed -n '/Mapping/,$p'
 ```
 
-`Mapping` 里应出现 `0x01170016 -> 0x7f010000 (xml/power_profile -> xml/power_profile)`，
-说明 framework 的 `power_profile` 已映射到 overlay。
+`power` 的 `Mapping` 里应出现
+`0x01170016 -> 0x7f010000 (xml/power_profile -> xml/power_profile)`。
 
-不刷机时可以用 `--runtime` 临时验证（已在 crDroid 12.12 上验证通过）：
+`display` 刷入后检查：
+
+```bash
+# 亮度映射应为 [0.0118, 1.0]，而不是恒等映射
+adb shell dumpsys display | grep -E "mBacklight=|mBrightness=|mAutoBrightnessAvailable|mBrightnessLevelsMap"
+
+# 0% 不应再把背光写成 0；背光节点应约为 24/2047
+adb shell settings put system screen_brightness_mode 0
+adb shell cmd display set-brightness 0 --unit percentage
+adb shell cat /sys/class/backlight/panel0-backlight/brightness
+
+# 自动亮度开关应出现，打开后光感有响应
+adb shell settings put system screen_brightness_mode 1
+```
+
+不刷机时可以用 `--runtime` 临时验证 `power` domain（已在 crDroid 12.12 上验证通过）；
+`display` 覆盖的是 framework 的私有 `config_*` 资源，`targetName="public"` 的 runtime
+overlay 不一定能启用，完整验证以静态 overlay 为准。
 
 ```bash
 ./tools/gsi-adapt/gsi-adapt build ... --runtime --output ./runtime

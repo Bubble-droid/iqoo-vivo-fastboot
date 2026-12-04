@@ -1,6 +1,6 @@
 {
   "name": "pd2172f-a16-crdroid",
-  "description": "iQOO 9 Pro (PD2172F, SM8450 taro) on crDroid 12.x / Android 16 GSIs. Replaces the placeholder framework power profile with the device-specific values from the Chinese stock firmware, rewritten for the A16 key layout.",
+  "description": "iQOO 9 Pro (PD2172F, SM8450 taro) on crDroid 12.x / Android 16 GSIs. Replaces the placeholder framework power profile and display brightness resources with the device-specific values from the Chinese stock firmware, rewritten for the A16 key layout.",
   "device": {
     "platforms": ["taro", "sm8450"],
     "vndk": "32",
@@ -81,5 +81,27 @@
       "cpu.active.cluster0",
       "cpu.active"
     ]
+  },
+  "display": {
+    "package": "dev.gsiadapt.pd2172f.display",
+    "priority": 500,
+    "values": {
+      "config_autoBrightnessShortTermModelTimeout": 120000,
+      "config_automatic_brightness_available": true,
+      "config_brightness_ramp_rate_slow": 150,
+      "config_screenBrightnessSettingMinimum": 4
+    },
+    "arrays": {
+      "config_autoBrightnessLevels": [
+        16, 32, 50, 100, 140, 180, 240, 300, 600, 1000, 2000, 3000, 4000,
+        8000, 10000
+      ],
+      "config_autoBrightnessLcdBacklightValues": [
+        30, 40, 50, 60, 70, 80, 102, 102, 102, 102, 102, 180, 200, 210, 230,
+        255
+      ],
+      "config_screenBrightnessBacklight": [4, 255],
+      "config_screenBrightnessNits": [2.0, 800.0]
+    }
   }
 }
