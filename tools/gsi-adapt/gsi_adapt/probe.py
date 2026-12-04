@@ -106,13 +106,14 @@ def probe(
     display_section = profile.get("display", {})
     display_values = display_section.get("values", {})
     display_arrays = display_section.get("arrays", {})
+    display_fractions = display_section.get("fractions", {})
     display_changes: list[Change] = []
     if display_section:
         display_current = read_display_current(
-            framework_res, display_values, display_arrays
+            framework_res, display_values, display_arrays, display_fractions
         )
         display_changes = diff_display(
-            display_current, display_values, display_arrays
+            display_current, display_values, display_arrays, display_fractions
         )
         errors.extend(validate_display(display_values, display_arrays, display_current))
 

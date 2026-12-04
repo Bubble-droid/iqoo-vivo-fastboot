@@ -304,14 +304,15 @@ def _plan_domain(
     else:
         values = section.get("values", {})
         arrays = section.get("arrays", {})
-        current = read_display_current(args.framework_res, values, arrays)
+        fractions = section.get("fractions", {})
+        current = read_display_current(args.framework_res, values, arrays, fractions)
         problems = validate_display(values, arrays, current)
         if problems:
             raise GsiAdaptError(
                 "display profile is unsafe: " + "; ".join(problems)
             )
-        changes = diff_display(current, values, arrays)
-        values_xml = render_values_xml(values, arrays)
+        changes = diff_display(current, values, arrays, fractions)
+        values_xml = render_values_xml(values, arrays, fractions)
     return {
         "domain": domain,
         "package": output_package,

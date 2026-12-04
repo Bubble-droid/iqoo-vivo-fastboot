@@ -242,6 +242,31 @@ class DisplayTest(unittest.TestCase):
         text = render_values_xml({"config_brightness_ramp_rate_slow": 150}, {})
         self.assertIn('<integer name="config_brightness_ramp_rate_slow">150</integer>', text)
 
+    def test_render_values_xml_fraction(self) -> None:
+        text = render_values_xml(
+            {}, {}, {"config_autoBrightnessAdjustmentMaxGamma": "100%"}
+        )
+        self.assertIn(
+            '<fraction name="config_autoBrightnessAdjustmentMaxGamma">100%</fraction>',
+            text,
+        )
+
+    def test_render_values_xml_rejects_bad_fraction(self) -> None:
+        with self.assertRaises(GsiAdaptError):
+            render_values_xml({}, {}, {"config_autoBrightnessAdjustmentMaxGamma": "1/2"})
+
+    def test_diff_reports_fraction(self) -> None:
+        changes = diff_display(
+            DISPLAY_CURRENT,
+            DISPLAY_VALUES,
+            DISPLAY_ARRAYS,
+            {"config_autoBrightnessAdjustmentMaxGamma": "100%"},
+        )
+        by_key = {change.key: change for change in changes}
+        self.assertEqual(
+            by_key["config_autoBrightnessAdjustmentMaxGamma"].target, "100%"
+        )
+
     def test_validate_uses_overridden_minimum(self) -> None:
         values = dict(DISPLAY_VALUES)
         values["config_screenBrightnessSettingMinimum"] = 4
@@ -273,6 +298,10 @@ class ProfileTest(unittest.TestCase):
         self.assertGreaterEqual(minimum, 1)
         self.assertEqual(mapping[0], minimum)
         self.assertEqual(mapping[-1], 255)
+        self.assertEqual(
+            display["fractions"]["config_autoBrightnessAdjustmentMaxGamma"], "100%"
+        )
+        self.assertEqual(display["values"]["config_autoBrightnessShortTermModelTimeout"], 0)
 
     def test_parse_props_accepts_both_formats(self) -> None:
         props = parse_props("[ro.a]: [1]\nro.b=2\n\n")
