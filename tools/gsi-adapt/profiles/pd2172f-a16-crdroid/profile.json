@@ -86,10 +86,13 @@
     "package": "dev.gsiadapt.pd2172f.display",
     "priority": 500,
     "values": {
-      "config_autoBrightnessShortTermModelTimeout": 120000,
+      "config_autoBrightnessShortTermModelTimeout": 0,
       "config_automatic_brightness_available": true,
       "config_brightness_ramp_rate_slow": 150,
       "config_screenBrightnessSettingMinimum": 4
+    },
+    "fractions": {
+      "config_autoBrightnessAdjustmentMaxGamma": "100%"
     },
     "arrays": {
       "config_autoBrightnessLevels": [

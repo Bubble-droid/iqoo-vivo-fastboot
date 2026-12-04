@@ -202,7 +202,8 @@ GSI 的 `config_screenBrightnessBacklight` / `config_screenBrightnessNits` 为�
 | `config_screenBrightnessBacklight` | `4 255` | `DisplayDeviceConfig` 把亮度 0 映射到首项，背光约 24/2047（原厂下限是 73） |
 | `config_screenBrightnessNits` | `2.0 800.0` | 面板 HDR 峰值 800 nits 的近似值；当前没有 HDR brightness data，只影响日志/潜在 HDR 映射 |
 | `config_brightness_ramp_rate_slow` | `150` | 自动亮度用慢速斜坡；GSI 的 60（0-255 单位/秒）从最低到最亮要 4.2 秒，150 约 1.7 秒 |
-| `config_autoBrightnessShortTermModelTimeout` | `120000` | 用户拖动亮度条后，AOSP 会生成 short-term model 覆盖原厂曲线；熄屏超过该时长后失效。5 分钟太长，改为 2 分钟 |
+| `config_autoBrightnessShortTermModelTimeout` | `0` | 用户拖动亮度条后，AOSP 会生成 short-term model 覆盖原厂曲线；熄屏后立即失效，换到不同光照（变化超过 50%）再亮屏即恢复原厂曲线 |
+| `config_autoBrightnessAdjustmentMaxGamma` | `100%` | `getAdjustedCurve()` 的 `gamma=maxGamma^(-adjustment)`；设为 1 后，滑块调整不再把整条曲线持久压暗（仍然会写入当前 lux 的短期控制点） |
 
 `DisplayDeviceConfig.constrainNitsAndBacklightArrays()` 要求首项不大于框架最小亮度、
 末项不小于最大亮度，否则会抛 `IllegalStateException`（可能导致开机循环）。构建前
@@ -214,9 +215,9 @@ GSI 的 `config_screenBrightnessBacklight` / `config_screenBrightnessNits` 为�
 AOSP 在用户于自动亮度模式下拖动亮度条时，会把“该 lux 下我要这个亮度”作为控制点插入
 曲线（`BrightnessMappingStrategy.insertControlPoint()`），并对后续控制点做平滑限幅
 （每步最多 `+0.004`）。拖到最底（亮度 0）时整条曲线会被压到接近 0，太阳直射也不会
-回到高亮，直到 short-term model 失效（熄屏超过 timeout，且 lux 变化超过 50%）。
-资源层改不了这个模型；profile 只把 timeout 缩短到 2 分钟。日常使用建议不要把手动
-拖动到绝对最低当作“夜间模式”，需要更暗请用最低档本身（已经是 24/2047）。
+回到高亮，直到 short-term model 失效。资源层改不了这个模型；profile 把 timeout 设为
+0，熄屏后立即失效，再遇到 lux 变化超过锚点 ±50% 就恢复原厂曲线。日常使用仍建议不要
+把手动拖动到绝对最低当作“夜间模式”，需要更暗请用最低档本身（已经是 24/2047）。
 
 除斜坡外，光感本身还有 10 秒长窗口平滑（`DisplayDeviceConfig` 的
 `mAmbientHorizonLong`，来自 `/product` 或 `/vendor/etc/displayconfig`，GSI 没有该

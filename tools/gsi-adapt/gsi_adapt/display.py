@@ -39,6 +39,7 @@ READ_ONLY = (
 )
 
 _SAFE_KEY = re.compile(r"^[A-Za-z0-9_.]+$")
+_FRACTION = re.compile(r"^-?(?:\d+(?:\.\d+)?)(?:%|)$")
 _EPSILON = 1e-6
 
 
@@ -46,10 +47,11 @@ def read_current(
     framework_res: Path,
     values: dict[str, Any],
     arrays: dict[str, list[Any]],
+    fractions: dict[str, str] | None = None,
 ) -> dict[str, str]:
     return read_values(
         framework_res,
-        set(values) | set(arrays) | set(READ_ONLY),
+        set(values) | set(arrays) | set(fractions or {}) | set(READ_ONLY),
     )
 
 
@@ -57,11 +59,16 @@ def diff(
     current: dict[str, str],
     values: dict[str, Any],
     arrays: dict[str, list[Any]],
+    fractions: dict[str, str] | None = None,
 ) -> list[Change]:
     changes: list[Change] = []
-    for key in sorted(set(values) | set(arrays)):
+    fractions = fractions or {}
+    for key in sorted(set(values) | set(arrays) | set(fractions)):
         before = current.get(key, "-")
-        if key in arrays:
+        if key in fractions:
+            target = str(fractions[key])
+            kind = "fraction"
+        elif key in arrays:
             target = " ".join(_format_item(item) for item in arrays[key])
             kind = "array"
         else:
@@ -75,6 +82,7 @@ def diff(
 def render_values_xml(
     values: dict[str, Any],
     arrays: dict[str, list[Any]],
+    fractions: dict[str, str] | None = None,
 ) -> str:
     lines = ['<?xml version="1.0" encoding="utf-8"?>', "<resources>"]
     for key in sorted(values):
@@ -86,6 +94,14 @@ def render_values_xml(
             lines.append(f'    <integer name="{key}">{value}</integer>')
         else:
             raise GsiAdaptError(f"display value {key} must be a bool or an integer")
+    for key in sorted(fractions or {}):
+        _check_key(key)
+        value = str(fractions[key]).strip()
+        if not _FRACTION.match(value):
+            raise GsiAdaptError(
+                f"display fraction {key} must be a number or percentage"
+            )
+        lines.append(f'    <fraction name="{key}">{value}</fraction>')
     for key in sorted(arrays):
         _check_key(key)
         items = arrays[key]
