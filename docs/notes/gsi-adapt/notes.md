@@ -1,11 +1,13 @@
-# tools/gsi-adapt 机型适配层（首项：power_profile）
+# tools/gsi-adapt 机型适配层（power_profile + display）
 
 > 本文为本地开发记录，设备序列号与本机绝对路径不写入正文；实施中的产物放在
 > `.agents/works/gsi-adapt/`，一次性文件放 `.agents/works/gsi-adapt/tmp/`。
 
-日期：2026-12-03
-状态：实现、单测、runtime overlay 与静态刷入验证完成；设备开机后 overlay
-已启用并映射到 `xml/power_profile`。实际耗电统计效果尚未长期观察。
+日期：2026-12-04
+状态：power_profile 实现、单测、runtime overlay 与静态刷入验证完成；设备开机后
+overlay 已启用并映射到 `xml/power_profile`，实际耗电统计效果尚未长期观察。
+display domain 的最低亮度与斜坡已解决并刷入验证；自动亮度“自动模式下拖低滑块后
+不升亮”未解决，已暂缓，等后续新方案再修（见第 9 节）。
 目标目录：`tools/gsi-adapt/`
 
 ## 1. 目标
@@ -14,7 +16,8 @@
 
 - 输入设备 getprop 快照、GSI 的 `framework-res.apk`、机型 profile；
 - 输出可直接交给 `ota2fastboot --overrides DIR` 的目录，不直接改镜像；
-- 首项只做电池与充电相关的 `power_profile`，后续显示、音频、传感器等复用同一框架；
+- 首项只做电池与充电相关的 `power_profile`；2026-12-04 追加显示 domain
+  （最低亮度、自动亮度），后续音频、传感器等复用同一框架；
 - 一个工具、一个 profile，内部按 domain 分模块，不为每个硬件项新建工具；
 - 与 `tools/recovery-patch/profiles` 同构：`profiles/<设备>-<GSI>/`、设备与 GSI
   匹配、目标文件校验、`--dry-run`、report/json，不匹配直接拒绝。
@@ -222,3 +225,195 @@ python3 -m ota2fastboot <update-full> \
 ```bash
 python3 -m unittest discover -s tools/gsi-adapt/tests
 ```
+
+## 9. 显示 domain：亮度与自动亮度
+
+> 2026-12-04 追加。最低亮度与斜坡已解决并刷入验证；自动亮度在“自动模式下拖低
+> 滑块”后不升亮的问题未解决，已暂缓，等后续新方案再修。原计划与临时产物已合并
+> 到本节，`.agents/works/display-adapt/` 已清理。
+
+### 9.1 目标
+
+1. 用原厂固件的自动亮度曲线替换 GSI 的空曲线，恢复自动亮度；
+2. 修掉亮度条拉到最低时完全黑屏的问题；
+3. 复用现有 profile / probe / build / overrides 机制，输出静态 RRO；
+4. 一个工具、一个 profile，内部按 domain 分模块：`...power.apk` 与
+   `...display.apk` 各出一个 APK。
+
+### 9.2 最低亮度黑屏的根因
+
+- SystemUI 滑块的取值范围来自 `BrightnessInfo.brightnessMinimum/Maximum`；
+  `ScreenBrightnessDisplayManagerRepository.getMinMaxLinearBrightness()` 直接用它。
+- `DisplayPowerController.saveBrightnessInfo()` 里：
+  `minBrightness = max(stateMin, min(mBrightnessRangeController.getCurrentBrightnessMin(), stateMax))`。
+- `mBrightnessRangeController`（HBM 控制器）的 min 在 `createHbmControllerLocked()`
+  里硬编码为 `PowerManager.BRIGHTNESS_MIN`（0.0），RRO 改不到。
+- `stateMin` 来自 `BrightnessClamperController` 聚合状态，默认也是 0.0。
+- 所以把 `config_screenBrightnessSettingMinimumFloat` 改成非零**不会**抬高滑块下限。
+- GSI 的 `config_screenBrightnessBacklight` / `config_screenBrightnessNits` 为空，
+  `DisplayDeviceConfig` 走 `setSimpleMappingStrategyValues()`：亮度 0 → 背光 0。
+- 原厂下限 `config_screenBrightnessSettingMinimum=10`，
+  `mBacklightMinimum=9/254≈0.0354`；设备背光节点 max 2047，
+  setting 10 → 73，setting 102 → 814。
+
+### 9.3 亮度映射方案
+
+采用**亮度映射数组**，不用 even-dimmer / displayconfig：
+
+- `config_screenBrightnessBacklight=[4,255]`
+  （首项等于最终整型下限，不是原厂 10）；
+- `config_screenBrightnessNits=[2.0,800.0]`（面板 HDR 峰值 800 nits，近似）；
+- `DisplayDeviceConfig.createBacklightConversionSplines()` 会把 `mBacklight[0]`
+  映射到亮度 0，因此滑块 0% → 背光 24/2047，不再是 0；
+- 纯 values RRO，不需要 `/product/etc/displayconfig`，不引入 Extra dim；
+- **必须同时降整型 `config_screenBrightnessSettingMinimum`**：只改数组首项会被
+  `constrainNitsAndBacklightArrays()` 钳回 `mBacklightMinimum`（10 → 0.0354 →
+  背光 73）。最终改成 4，对应 `(4-1)/254=0.011811024` → 背光 24；
+- `constrainNitsAndBacklightArrays()` 要求首项 ≤ `mBacklightMinimum`、末项 ≥
+  `mBacklightMaximum`，否则抛 `IllegalStateException`（可能开机循环）。
+  构建时按 GSI 当前整型最小值校验。
+
+### 9.4 自动亮度曲线
+
+- GSI：`config_automatic_brightness_available=false`，
+  `config_autoBrightnessLevels` / `config_autoBrightnessLcdBacklightValues` 为空。
+- 原厂 A12：15 个 lux 点
+  `16 32 50 100 140 180 240 300 600 1000 2000 3000 4000 8000 10000`，
+  对应 16 个背光
+  `30 40 50 60 70 80 102 102 102 102 102 180 200 210 230 255`。
+- 采用该曲线并打开 `config_automatic_brightness_available=true`。
+- 设备 ALS：`tcs3707 Ambient Light Sensor Non-wakeup`，type
+  `android.sensor.light`，有数据；`config_displayLightSensorType` 正常。
+- 曲线最大 lux 只有 10000，这一点在 9.7 成为关键限制。
+
+### 9.5 资源改动汇总
+
+| 资源 | GSI 原值 | 最终值 | 作用 |
+| --- | --- | --- | --- |
+| `config_screenBrightnessSettingMinimum` | 10 | 4 | 降滑块下限 |
+| `config_screenBrightnessBacklight` | 空 | `[4,255]` | 亮度 0 映射到背光 24 |
+| `config_screenBrightnessNits` | 空 | `[2.0,800.0]` | 完成 nits/backlight 映射 |
+| `config_autoBrightnessLevels` | 空 | 原厂 15 点 | 自动亮度曲线 |
+| `config_autoBrightnessLcdBacklightValues` | 空 | 原厂 16 点 | 自动亮度曲线 |
+| `config_automatic_brightness_available` | false | true | 打开自动亮度 |
+| `config_brightness_ramp_rate_slow` | 60 | 150 | 缩短斜坡时间 |
+| `config_autoBrightnessShortTermModelTimeout` | 300000 | 120000 → 0 | 熄屏后让短期模型失效 |
+| `config_autoBrightnessAdjustmentMaxGamma` | 300% | 100% | 去掉滑块 gamma 压缩 |
+
+- display domain 新增 `fractions` 映射（`<fraction>` 资源），profile 用它覆盖
+  `config_autoBrightnessAdjustmentMaxGamma`；
+- 单测最终 32 个通过（新增 fraction 渲染/校验、覆盖后下限校验、profile 下限一致性）。
+
+### 9.6 实机验证（r1 / r2 / r3）
+
+r1（映射数组 + 原厂曲线）：
+
+- `dumpsys display`：`mBacklight=[0.035433073,1.0]`、`mNits=[2.0,800.0]`、
+  `mBacklightMinimum=0.035433073`，亮度 0 仍有背光；
+  `mDdcAutoBrightnessAvailable=true`、`mAppliedAutoBrightness=true`；
+- 关闭自动亮度后实测：`0%/1% → 73`、`5% → 74`、`50% → 237`、
+  `100% → 2047`（修复前 0% 为 0）；
+- 自动亮度开着时 `cmd display set-brightness` 会被覆盖，测下限要先
+  `settings put system screen_brightness_mode 0`。
+
+r2（降下限 + 加快斜坡 + timeout=120000）：
+
+- `mBacklight=[0.011811024,1.0]`、`mBacklightMinimum=0.011811024`，
+  `mShortTermModelTimeout=120000`；
+- 实测：`0%/1% → 24`、`5% → 26`、`100% → 2047`；最低档从 73 降到 24；
+- 斜坡：`26 → 2047` 约 1.4 s，`2047 → 24` 约 1.1 s（原约 4.2 s）；
+- 室内 30–45 lux、`adj=0`：lux 44.7 → 亮度 0.21345、背光 456。
+
+r3（timeout=0 + maxGamma=100%）：
+
+- 完整包 `verify.sh --quiet` → `Package OK (53 files)`；从 `super.img` 解出
+  display APK 12634 字节，sha256 与源文件一致；
+- 刷入后 `cmd overlay lookup`：
+  `integer/config_autoBrightnessShortTermModelTimeout=0`、
+  `fraction/config_autoBrightnessAdjustmentMaxGamma=100.0%`、
+  `integer/config_screenBrightnessSettingMinimum=4`；
+- `dumpsys display`：`mShortTermModelTimeout=0`、
+  `mBacklight=[0.011811024,1.0]`、`mBacklightMinimum=0.011811024`；
+- 这些 overlay 确实生效，但**没有解决**“拖低后不升亮”，见 9.7。
+
+runtime overlay 试验：
+
+- `--runtime` 构建的 overlay 安装启用后，`cmd overlay lookup` 能读到 0 / 100%，
+  但 `dumpsys display` 仍是 `mShortTermModelTimeout=120000`，软重启 system_server
+  也无效；
+- 结论：runtime overlay 不能可靠影响 system_server 启动时读取的 framework-res
+  配置，必须用 `/product/overlay` 静态 RRO；
+- 试验后已卸载 runtime overlay。
+
+### 9.7 r3 仍未解决：拖低后不升亮
+
+用设备端脚本每 1–2 秒记录 `mode / auto_brightness / backlight / lux /
+short-term model / user data point / adjustment / wakefulness`，复现过程的关键片段：
+
+| 相对时刻 | lux | 动作 | 结果 |
+| --- | --- | --- | --- |
+| 0–54 s | 104 | 熄屏，旧控制点 22307 lux / 0.1137 | 背光 0 |
+| 54–56 s | 608 | 亮屏，lux 大幅变化，控制点被清 | 亮度 0.390，背光 814 |
+| 63–67 s | 763 → 35275 | 进入强光 | 亮度 1.0，背光 2047（HBM） |
+| 68 s | 16435 | **在曲线外拖低**，控制点 0.0557 | 背光 137 |
+| 70–94 s | 1066 → 50762 | 强光继续变化 | **始终 0.0557 / 137，不升亮** |
+| 119 s | 19646 | 再次拖低，控制点 0.141 | 背光 310 |
+| 130 s | 5659 | **在曲线内拖低**，控制点 0.349 | 背光 731 |
+| 146–155 s | 10664 → 35115 | 强光 | 能升到 0.617 / 0.565，背光 1273 / 1168 |
+| 165 s | 13870 | 再次拖低，控制点 0.0578 | 背光 141 |
+| 179 s | 655 | 拖到顶，控制点 1.0 | 背光 2047 |
+| 186 s | 49 | 回到暗处 | 亮度 0.2097，背光 448 |
+
+结论：
+
+1. **锚点在曲线最大 lux（10000）之外时最严重**：`insertControlPoint()` 把用户点
+   追加到曲线末尾；`smoothCurve()` 以该低亮度为上限，把 10000 lux 以下所有点
+   钳到同一低值，而锚点以上没有控制点，spline 外推为平段。于是在 16435 lux
+   拖低后，即使环境到 50762 lux 仍停在 0.0557 / 背光 137。
+2. **锚点在曲线内时**：下方仍被压平，上方按 `permissibleRatio()` 的比例缓升，
+   所以 5659 lux 拖低后到 10664 lux 还能升到 0.617，但回不到满亮。
+3. `config_autoBrightnessShortTermModelTimeout=0` 只在**熄屏**时让模型失效；
+   屏幕常亮期间 `mShortTermModel.mIsValid=true`，`maybeReset()` 不会触发，
+   所以环境 lux 从 1066 变到 50762 也不会清掉这个控制点。
+4. `maybeReset()` 的重置门槛是 **±60%**（`SHORT_TERM_MODEL_THRESHOLD_RATIO=0.6`），
+   不是之前记录的 ±50%；而“在 ±60% 内”会重新验证并保留控制点。
+5. `maxGamma=100%` 只让 `gamma=1.0`，去掉了 gamma 对控制点的二次压缩；
+   控制点本身仍会压平曲线，所以单独改 gamma 不够。
+6. 临时恢复手段：`settings put system screen_auto_brightness_adj 0` +
+   `cmd display reset-brightness-configuration`，可立即清掉控制点。
+   复位后 spline 在 50 lux 为 0.223（复位前同段被压到 0.0564）。
+
+### 9.8 未采用的方案与后续
+
+- **RRO 扩展曲线到高 lux**（零风险）：把 `config_autoBrightnessLevels` 扩到
+  100000 lux，可保证锚点不落在曲线外；但 `smoothCurve()` 的 `MAX_GRAD=1.0`
+  仍按 lux 比例限幅，16435 lux 拖到 0.0557 后，50k lux 大约只能回到 0.17
+  （背光约 380），到不了满亮。可作为低成本兜底，但不算“完美兼容”。
+- **Xposed / KernelSU hook**（效果最好，暂缓）：KernelSU 无内置 Zygisk，需要
+  NeoZygisk 或 ReZygisk，再装 Vector（LSPosed 分支，A16 QPR2 需 2.x），作用域选
+  `system_server`，hook `com.android.server.display.BrightnessMappingStrategy`：
+  - 拦截 `addUserDataPoint(lux, brightness)`：不插入控制点，记录全局增益
+    `factor = clamp(brightness / OEM曲线(lux), 0.25, 1.0)`；
+  - 拦截 `getBrightness(lux)`：返回 `clamp(OEM曲线(lux) * factor)`；
+  - `clearUserDataPoints()` 时重置 factor；
+  - 效果：滑块变成全局调光，曲线保形，强光仍能升到接近满亮，低光不被压死；
+  - 风险：system_server hook 异常可能开机循环；影响 Play Integrity；
+    GSI 更新后类名/签名可能变；与 crDroid 自带亮度功能可能冲突；需要新增一套
+    运行时依赖，和本工具“只出 RRO”的定位冲突。
+- **App 自管自动亮度**（无 root/hook）：关闭系统自动亮度，前台服务读光感并写
+  `screen_brightness`；但耗电、锁屏/Doze、与系统 UI 冲突，不作为首选。
+- 当前决定：显示适配到此为止，保留已解决的最低亮度/斜坡/曲线改动；自动亮度
+  滑块问题等后续有新的突破再修。
+
+### 9.9 风险
+
+- 最低亮度 4 对应背光 24/2047，夜间很暗；需实机确认可读性与面板低亮表现。
+- `config_screenBrightnessNits` 是估算值；当前无 HDR brightness data，
+  只影响日志/潜在 HDR 映射，不影响本次修复。
+- 静态 RRO 覆盖 framework 的 `values` 资源，需确认 overlayable 策略。
+- 自动亮度曲线来自 OriginOS 13，A16 行为可能略有差异。
+- `maxGamma=100%` 去掉滑块对整条曲线的 gamma 缩放，滑块手感与原生不同。
+- `ShortTermModelTimeout=0` 意味着熄屏后短期模型立即失效；若再次亮屏时 lux
+  仍在锚点 ±60% 内，会重新验证并保留控制点。
+- runtime overlay 对 system_server 启动时读取的 framework-res 配置不可靠，
+  必须走 `/product/overlay` 静态 RRO。
