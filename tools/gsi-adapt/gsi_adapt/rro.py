@@ -91,27 +91,39 @@ def ensure_keystore(path: Path) -> Path:
     return path
 
 
-def build_power_rro(
+def build_rro(
     package: str,
     priority: int,
-    xml_text: str,
     framework_res: Path,
     workdir: Path,
     keystore: Path,
     *,
+    files: dict[str, str] | None = None,
+    values_xml: str | None = None,
     static: bool = True,
     target_sdk: int = 36,
 ) -> Path:
-    """Compile *xml_text* into a signed overlay APK and return its path."""
+    """Compile resources into a signed overlay APK and return its path.
+
+    *files* maps paths below ``res/`` (for example ``xml/power_profile.xml``)
+    to their contents.  *values_xml* is written to ``res/values/values.xml``.
+    """
 
     require_tools()
     if not framework_res.is_file():
         raise GsiAdaptError(f"framework-res APK not found: {framework_res}")
     keystore = ensure_keystore(keystore)
 
-    res = workdir / "res" / "xml"
-    res.mkdir(parents=True)
-    (res / "power_profile.xml").write_text(xml_text, encoding="utf-8")
+    res = workdir / "res"
+    for relative, text in (files or {}).items():
+        path = res / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    if values_xml is not None:
+        path = res / "values" / "values.xml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(values_xml, encoding="utf-8")
+    res.mkdir(parents=True, exist_ok=True)
     manifest = workdir / "AndroidManifest.xml"
     manifest.write_text(
         _MANIFEST.format(
@@ -126,7 +138,7 @@ def build_power_rro(
 
     compiled = workdir / "compiled.zip"
     unsigned = workdir / "unsigned.apk"
-    signed = workdir / "power.apk"
+    signed = workdir / "overlay.apk"
     _run(
         [
             "aapt2",

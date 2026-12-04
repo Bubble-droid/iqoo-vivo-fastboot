@@ -12,11 +12,15 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .display import diff as diff_display
+from .display import read_current as read_display_current
+from .display import render_values_xml
+from .display import validate as validate_display
 from .errors import GsiAdaptError, ProfileMismatch
 from .log import Log
 from .patch import write_overrides
 from .power import apply, read_power_profile, render_xml
-from .probe import Change, diff_power_profile, probe
+from .probe import diff_power_profile, probe
 from .profile import (
     check_device,
     check_gsi,
@@ -24,9 +28,10 @@ from .profile import (
     load_profile,
     read_props,
 )
-from .rro import build_power_rro
+from .rro import build_rro
 
 _PACKAGE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
+_DOMAINS = ("power", "display")
 _DEFAULT_KEYSTORE = (
     Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     / "iqoo-vivo-fastboot"
@@ -39,8 +44,8 @@ def _parser() -> argparse.ArgumentParser:
         prog="gsi-adapt",
         description=(
             "Adapt a GSI build to one device by generating files for "
-            "`ota2fastboot --overrides DIR`. The first supported item is the "
-            "framework power profile used for battery statistics."
+            "`ota2fastboot --overrides DIR`. Supported domains: the framework "
+            "power profile (battery statistics) and display brightness."
         ),
     )
     parser.add_argument("--version", action="version", version=__version__)
@@ -99,6 +104,12 @@ def _parser() -> argparse.ArgumentParser:
         help="overrides directory consumed by `ota2fastboot --overrides`",
     )
     build_parser.add_argument(
+        "--domain",
+        choices=("all", *_DOMAINS),
+        default="all",
+        help="only build one domain (default: all domains in the profile)",
+    )
+    build_parser.add_argument(
         "--report",
         type=Path,
         help="write a Markdown report to this file",
@@ -150,13 +161,13 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace, log: Log) -> int:
     profile, _profile_dir = load_profile(args.profile)
-    section = profile.get("power_profile")
-    if not isinstance(section, dict):
-        raise GsiAdaptError("profile has no power_profile section")
-    package = str(section.get("package", ""))
-    if not _PACKAGE.match(package):
-        raise GsiAdaptError(f"invalid overlay package name: {package!r}")
-    priority = int(section.get("priority", 500))
+    domains = _selected_domains(getattr(args, "domain", "all"), profile)
+    sections = {domain: _section(profile, domain) for domain in domains}
+    for domain, section in sections.items():
+        package = str(section.get("package", ""))
+        if not _PACKAGE.match(package):
+            raise GsiAdaptError(f"invalid {domain} overlay package name: {package!r}")
+        int(section.get("priority", 500))
     sdks = profile.get("gsi", {}).get("sdks") or [36]
     target_sdk = int(sdks[0])
 
@@ -185,20 +196,94 @@ def _run(args: argparse.Namespace, log: Log) -> int:
     for error in errors:
         log.warn(f"ignored mismatch: {error}")
 
-    base = read_power_profile(args.framework_res)
-    changes = diff_power_profile(
-        base,
-        section.get("values", {}),
-        section.get("arrays", {}),
-        section.get("remove", []),
-    )
-    merged = apply(
-        base,
-        section.get("values", {}),
-        section.get("arrays", {}),
-        section.get("remove", []),
-    )
-    xml_text = render_xml(merged)
+    plans = [
+        _plan_domain(domain, sections[domain], args, target_sdk)
+        for domain in domains
+    ]
+    if args.dry_run:
+        _print_build_plan(profile, props, plans, args.json)
+        return 0
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    for plan in plans:
+        with tempfile.TemporaryDirectory(
+            prefix=".gsi-adapt-", dir=args.output.parent
+        ) as work:
+            apk = build_rro(
+                plan["package"],
+                plan["priority"],
+                args.framework_res,
+                Path(work),
+                args.keystore,
+                files=plan["files"],
+                values_xml=plan["values_xml"],
+                static=not args.runtime,
+                target_sdk=target_sdk,
+            )
+            written = write_overrides(
+                apk, plan["relative"], args.output, args.force
+            )
+        plan["sha256"] = written.sha256
+        plan["size"] = written.size
+
+    result = {
+        "profile": profile.get("name"),
+        "runtime": bool(args.runtime),
+        "plans": [_public_plan(plan) for plan in plans],
+        "warnings": warnings,
+    }
+    if args.report:
+        _write_report(args.report, args.output, result, props)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        for plan in plans:
+            log.info(f"wrote {plan['target']} ({plan['size']} bytes)")
+            log.info(f"sha256 {plan['sha256']}")
+        if args.runtime:
+            log.info("next: install and enable each overlay for a quick test")
+            for plan in plans:
+                log.info(f"  adb install -r {plan['target']}")
+                log.info(
+                    f"  adb shell cmd overlay enable --user 0 {plan['package']}"
+                )
+        else:
+            log.info("next: pass this directory to `ota2fastboot --overrides`")
+    return 0
+
+
+def _selected_domains(requested: str, profile: dict[str, Any]) -> list[str]:
+    if requested != "all":
+        if not isinstance(profile.get(_section_name(requested)), dict):
+            raise GsiAdaptError(f"profile has no {requested} section")
+        return [requested]
+    selected = [
+        domain for domain in _DOMAINS if isinstance(profile.get(_section_name(domain)), dict)
+    ]
+    if not selected:
+        raise GsiAdaptError("profile has no power_profile or display section")
+    return selected
+
+
+def _section_name(domain: str) -> str:
+    return "power_profile" if domain == "power" else domain
+
+
+def _section(profile: dict[str, Any], domain: str) -> dict[str, Any]:
+    section = profile.get(_section_name(domain))
+    if not isinstance(section, dict):
+        raise GsiAdaptError(f"profile has no {_section_name(domain)} section")
+    return section
+
+
+def _plan_domain(
+    domain: str,
+    section: dict[str, Any],
+    args: argparse.Namespace,
+    target_sdk: int,
+) -> dict[str, Any]:
+    package = str(section.get("package", ""))
+    priority = int(section.get("priority", 500))
     output_package = package + (".runtime" if args.runtime else "")
     relative = (
         f"{output_package}.apk"
@@ -206,60 +291,49 @@ def _run(args: argparse.Namespace, log: Log) -> int:
         else f"product/overlay/{output_package}.apk"
     )
     target = args.output / relative
-
-    if args.dry_run:
-        _print_build_plan(
-            profile,
-            props,
-            changes,
-            target,
-            output_package,
-            priority,
-            args.runtime,
-            args.json,
-        )
-        return 0
-
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        prefix=".gsi-adapt-", dir=args.output.parent
-    ) as work:
-        apk = build_power_rro(
-            output_package,
-            priority,
-            xml_text,
-            args.framework_res,
-            Path(work),
-            args.keystore,
-            static=not args.runtime,
-            target_sdk=target_sdk,
-        )
-        written = write_overrides(apk, relative, args.output, args.force)
-
-    result = {
-        "profile": profile.get("name"),
-        "package": output_package,
-        "runtime": bool(args.runtime),
-        "output": str(target),
-        "sha256": written.sha256,
-        "size": written.size,
-        "changes": [change.__dict__ for change in changes],
-        "warnings": warnings,
-    }
-    if args.report:
-        _write_report(args.report, args.output, result, changes, props)
-    if args.json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+    files: dict[str, str] = {}
+    values_xml: str | None = None
+    if domain == "power":
+        base = read_power_profile(args.framework_res)
+        values = section.get("values", {})
+        arrays = section.get("arrays", {})
+        remove = section.get("remove", [])
+        changes = diff_power_profile(base, values, arrays, remove)
+        merged = apply(base, values, arrays, remove)
+        files["xml/power_profile.xml"] = render_xml(merged)
     else:
-        log.info(f"wrote {target} ({written.size} bytes)")
-        log.info(f"sha256 {written.sha256}")
-        if args.runtime:
-            log.info("next: install and enable the overlay for a quick test")
-            log.info(f"  adb install -r {target}")
-            log.info(f"  adb shell cmd overlay enable --user 0 {output_package}")
-        else:
-            log.info("next: pass this directory to `ota2fastboot --overrides`")
-    return 0
+        values = section.get("values", {})
+        arrays = section.get("arrays", {})
+        current = read_display_current(args.framework_res, values, arrays)
+        problems = validate_display(values, arrays, current)
+        if problems:
+            raise GsiAdaptError(
+                "display profile is unsafe: " + "; ".join(problems)
+            )
+        changes = diff_display(current, values, arrays)
+        values_xml = render_values_xml(values, arrays)
+    return {
+        "domain": domain,
+        "package": output_package,
+        "priority": priority,
+        "relative": relative,
+        "target": str(target),
+        "changes": changes,
+        "files": files,
+        "values_xml": values_xml,
+    }
+
+
+def _public_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "domain": plan["domain"],
+        "package": plan["package"],
+        "priority": plan["priority"],
+        "output": plan["target"],
+        "sha256": plan.get("sha256"),
+        "size": plan.get("size"),
+        "changes": [change.__dict__ for change in plan["changes"]],
+    }
 
 
 def _print_probe(result: dict[str, Any], as_json: bool) -> None:
@@ -274,6 +348,10 @@ def _print_probe(result: dict[str, Any], as_json: bool) -> None:
     changes = result["power_profile"]["changes"]
     print(f"power_profile changes: {len(changes)}")
     for change in changes:
+        print(f"  {change['key']}: {change['current']} -> {change['target']}")
+    display_changes = result["display"]["changes"]
+    print(f"display changes: {len(display_changes)}")
+    for change in display_changes:
         print(f"  {change['key']}: {change['current']} -> {change['target']}")
     battery = result.get("battery")
     if battery:
@@ -297,38 +375,41 @@ def _print_probe(result: dict[str, Any], as_json: bool) -> None:
 def _print_build_plan(
     profile: dict[str, Any],
     props: dict[str, str],
-    changes: list[Change],
-    target: Path,
-    package: str,
-    priority: int,
-    runtime: bool,
+    plans: list[dict[str, Any]],
     as_json: bool,
 ) -> None:
     plan = {
         "profile": profile.get("name"),
         "device": props.get("ro.vendor.build.fingerprint"),
-        "package": package,
-        "priority": priority,
-        "runtime": runtime,
-        "output": str(target),
-        "changes": [change.__dict__ for change in changes],
+        "plans": [
+            {
+                "domain": item["domain"],
+                "package": item["package"],
+                "priority": item["priority"],
+                "output": item["target"],
+                "changes": [change.__dict__ for change in item["changes"]],
+            }
+            for item in plans
+        ],
     }
     if as_json:
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return
     print(f"profile: {plan['profile']}")
-    print(f"package: {package} priority={priority} runtime={runtime}")
-    print(f"output:  {target}")
-    print(f"changes: {len(changes)}")
-    for change in changes:
-        print(f"  {change.key}: {change.current} -> {change.target}")
+    for item in plans:
+        print(
+            f"{item['domain']}: package={item['package']} "
+            f"priority={item['priority']} output={item['target']}"
+        )
+        print(f"  changes: {len(item['changes'])}")
+        for change in item["changes"]:
+            print(f"    {change.key}: {change.current} -> {change.target}")
 
 
 def _write_report(
     path: Path,
     output: Path,
     result: dict[str, Any],
-    changes: list[Change],
     props: dict[str, str],
 ) -> None:
     resolved = path.resolve()
@@ -342,19 +423,26 @@ def _write_report(
         f"- GSI: `{props.get('ro.build.version.release', '')}` "
         f"SDK `{props.get('ro.build.version.sdk', '')}` "
         f"crDroid `{props.get('ro.crdroid.build.version', '')}`",
-        f"- output: `{result['output']}`",
-        f"- sha256: `{result['sha256']}`",
-        f"- size: {result['size']} bytes",
         "",
-        "## Power profile changes",
-        "",
-        "| key | current | target |",
-        "| --- | --- | --- |",
     ]
-    for change in changes:
-        lines.append(f"| `{change.key}` | {change.current} | {change.target} |")
+    for plan in result["plans"]:
+        lines += [
+            f"## {plan['domain']}",
+            "",
+            f"- package: `{plan['package']}`",
+            f"- output: `{plan['output']}`",
+            f"- sha256: `{plan['sha256']}`",
+            f"- size: {plan['size']} bytes",
+            "",
+            "| key | current | target |",
+            "| --- | --- | --- |",
+        ]
+        for change in plan["changes"]:
+            lines.append(
+                f"| `{change['key']}` | {change['current']} | {change['target']} |"
+            )
+        lines.append("")
     lines += [
-        "",
         "## Warnings",
         "",
     ]

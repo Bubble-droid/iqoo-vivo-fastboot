@@ -30,6 +30,12 @@ from gsi_adapt.probe import (  # noqa: E402
     diff_power_profile,
     parse_uevent,
 )
+from gsi_adapt.display import (  # noqa: E402
+    diff as diff_display,
+    render_values_xml,
+    validate as validate_display,
+)
+from gsi_adapt.resources import parse_aapt2_resources  # noqa: E402
 from gsi_adapt.profile import (  # noqa: E402
     check_device,
     check_gsi,
@@ -143,6 +149,112 @@ class PowerProfileTest(unittest.TestCase):
         self.assertEqual(by_key["screen.on.display0"].target, "(removed)")
 
 
+class ResourcesTest(unittest.TestCase):
+    DUMP = """\
+    resource 0x010e0140 integer/config_screenBrightnessSettingMinimum
+      () 10
+    resource 0x0107001b array/config_autoBrightnessLcdBacklightValues
+      () (array) size=3
+        [30, 40, 50]
+    resource 0x0107001d array/config_autoBrightnessLevels
+      () (array) size=0
+        []
+    resource 0x0111003f bool/config_automatic_brightness_available
+      () false
+"""
+
+    def test_reads_scalars_arrays_and_empty_arrays(self) -> None:
+        values = parse_aapt2_resources(
+            self.DUMP,
+            {
+                "config_screenBrightnessSettingMinimum",
+                "config_autoBrightnessLcdBacklightValues",
+                "config_autoBrightnessLevels",
+                "config_automatic_brightness_available",
+            },
+        )
+        self.assertEqual(values["config_screenBrightnessSettingMinimum"], "10")
+        self.assertEqual(values["config_autoBrightnessLcdBacklightValues"], "30 40 50")
+        self.assertEqual(values["config_autoBrightnessLevels"], "")
+        self.assertEqual(values["config_automatic_brightness_available"], "false")
+
+    def test_ignores_unrequested_resources(self) -> None:
+        values = parse_aapt2_resources(
+            self.DUMP, {"config_autoBrightnessLevels"}
+        )
+        self.assertEqual(set(values), {"config_autoBrightnessLevels"})
+
+
+DISPLAY_CURRENT = {
+    "config_screenBrightnessSettingMinimum": "10",
+    "config_screenBrightnessSettingMinimumFloat": "-2",
+    "config_screenBrightnessSettingMaximum": "255",
+    "config_screenBrightnessSettingMaximumFloat": "-2",
+}
+
+DISPLAY_VALUES = {"config_automatic_brightness_available": True}
+DISPLAY_ARRAYS = {
+    "config_autoBrightnessLevels": [16, 32, 50],
+    "config_autoBrightnessLcdBacklightValues": [30, 40, 80, 255],
+    "config_screenBrightnessBacklight": [10, 255],
+    "config_screenBrightnessNits": [2.0, 800.0],
+}
+
+
+class DisplayTest(unittest.TestCase):
+    def test_render_values_xml_types(self) -> None:
+        text = render_values_xml(DISPLAY_VALUES, DISPLAY_ARRAYS)
+        self.assertIn(
+            '<bool name="config_automatic_brightness_available">true</bool>', text
+        )
+        self.assertIn('<integer-array name="config_autoBrightnessLevels">', text)
+        self.assertIn('<array name="config_screenBrightnessNits">', text)
+        self.assertIn("<item>2.0</item>", text)
+
+    def test_diff_reports_only_changed_resources(self) -> None:
+        current = dict(DISPLAY_CURRENT)
+        current["config_automatic_brightness_available"] = "true"
+        changes = diff_display(current, DISPLAY_VALUES, DISPLAY_ARRAYS)
+        by_key = {change.key: change for change in changes}
+        self.assertNotIn("config_automatic_brightness_available", by_key)
+        self.assertEqual(
+            by_key["config_screenBrightnessBacklight"].target, "10 255"
+        )
+
+    def test_validate_accepts_consistent_floor(self) -> None:
+        self.assertEqual(
+            validate_display(DISPLAY_VALUES, DISPLAY_ARRAYS, DISPLAY_CURRENT), []
+        )
+
+    def test_validate_rejects_floor_above_framework_minimum(self) -> None:
+        arrays = dict(DISPLAY_ARRAYS)
+        arrays["config_screenBrightnessBacklight"] = [11, 255]
+        problems = validate_display(DISPLAY_VALUES, arrays, DISPLAY_CURRENT)
+        self.assertTrue(any("above the framework minimum" in p for p in problems))
+
+    def test_validate_rejects_auto_brightness_length_mismatch(self) -> None:
+        arrays = dict(DISPLAY_ARRAYS)
+        arrays["config_autoBrightnessLcdBacklightValues"] = [30, 40, 255]
+        problems = validate_display(DISPLAY_VALUES, arrays, DISPLAY_CURRENT)
+        self.assertTrue(any("one more entry" in p for p in problems))
+
+    def test_render_values_xml_integer(self) -> None:
+        text = render_values_xml({"config_brightness_ramp_rate_slow": 150}, {})
+        self.assertIn('<integer name="config_brightness_ramp_rate_slow">150</integer>', text)
+
+    def test_validate_uses_overridden_minimum(self) -> None:
+        values = dict(DISPLAY_VALUES)
+        values["config_screenBrightnessSettingMinimum"] = 4
+        arrays = dict(DISPLAY_ARRAYS)
+        arrays["config_screenBrightnessBacklight"] = [4, 255]
+        self.assertEqual(
+            validate_display(values, arrays, DISPLAY_CURRENT), []
+        )
+        arrays["config_screenBrightnessBacklight"] = [5, 255]
+        problems = validate_display(values, arrays, DISPLAY_CURRENT)
+        self.assertTrue(any("above the framework minimum" in p for p in problems))
+
+
 class ProfileTest(unittest.TestCase):
     def test_builtin_profile_is_listed(self) -> None:
         self.assertIn("pd2172f-a16-crdroid", list_profiles())
@@ -152,6 +264,15 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(profile["name"], "pd2172f-a16-crdroid")
         self.assertTrue((directory / "profile.json").is_file())
         self.assertIn("battery.capacity", profile["power_profile"]["values"])
+
+    def test_builtin_display_profile_floor(self) -> None:
+        profile, _ = load_profile("pd2172f-a16-crdroid")
+        display = profile["display"]
+        minimum = display["values"]["config_screenBrightnessSettingMinimum"]
+        mapping = display["arrays"]["config_screenBrightnessBacklight"]
+        self.assertGreaterEqual(minimum, 1)
+        self.assertEqual(mapping[0], minimum)
+        self.assertEqual(mapping[-1], 255)
 
     def test_parse_props_accepts_both_formats(self) -> None:
         props = parse_props("[ro.a]: [1]\nro.b=2\n\n")
@@ -235,21 +356,24 @@ class CliTest(unittest.TestCase):
             base = parse_aapt2_xmltree(XMLTREE)
             buffer = io.StringIO()
             with mock.patch.object(cli, "read_power_profile", return_value=base):
-                with contextlib.redirect_stdout(buffer):
-                    code = cli.main(
-                        [
-                            "build",
-                            "--profile",
-                            "pd2172f-a16-crdroid",
-                            "--device-props",
-                            str(props),
-                            "--framework-res",
-                            str(framework),
-                            "--output",
-                            str(output),
-                            "--dry-run",
-                        ]
-                    )
+                with mock.patch.object(
+                    cli, "read_display_current", return_value=DISPLAY_CURRENT
+                ):
+                    with contextlib.redirect_stdout(buffer):
+                        code = cli.main(
+                            [
+                                "build",
+                                "--profile",
+                                "pd2172f-a16-crdroid",
+                                "--device-props",
+                                str(props),
+                                "--framework-res",
+                                str(framework),
+                                "--output",
+                                str(output),
+                                "--dry-run",
+                            ]
+                        )
             self.assertEqual(code, 0)
             self.assertFalse(output.exists())
             self.assertIn("battery.capacity", buffer.getvalue())
@@ -264,17 +388,21 @@ class CliTest(unittest.TestCase):
             with mock.patch(
                 "gsi_adapt.probe.read_power_profile", return_value=PowerProfile()
             ):
-                code = cli.main(
-                    [
-                        "probe",
-                        "--profile",
-                        "pd2172f-a16-crdroid",
-                        "--device-props",
-                        str(props),
-                        "--framework-res",
-                        str(framework),
-                    ]
-                )
+                with mock.patch(
+                    "gsi_adapt.probe.read_display_current",
+                    return_value=DISPLAY_CURRENT,
+                ):
+                    code = cli.main(
+                        [
+                            "probe",
+                            "--profile",
+                            "pd2172f-a16-crdroid",
+                            "--device-props",
+                            str(props),
+                            "--framework-res",
+                            str(framework),
+                        ]
+                    )
             self.assertEqual(code, 1)
 
     def test_unknown_profile_is_an_error(self) -> None:

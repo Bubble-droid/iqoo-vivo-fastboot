@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from .changes import Change
+from .display import diff as diff_display
+from .display import read_current as read_display_current
+from .display import validate as validate_display
 from .power import PowerProfile, format_value, read_power_profile
-
-
-@dataclass
-class Change:
-    key: str
-    kind: str
-    current: str
-    target: str
 
 
 def diff_power_profile(
@@ -95,16 +91,32 @@ def probe(
     warnings: list[str] | None = None,
     errors: list[str] | None = None,
 ) -> dict[str, Any]:
-    section = profile.get("power_profile", {})
-    base = read_power_profile(framework_res)
-    changes = diff_power_profile(
-        base,
-        section.get("values", {}),
-        section.get("arrays", {}),
-        section.get("remove", []),
-    )
-    battery = battery_report(battery_uevent)
     warnings = list(warnings or [])
+    errors = list(errors or [])
+
+    power_section = profile.get("power_profile", {})
+    power_base = read_power_profile(framework_res)
+    power_changes = diff_power_profile(
+        power_base,
+        power_section.get("values", {}),
+        power_section.get("arrays", {}),
+        power_section.get("remove", []),
+    )
+
+    display_section = profile.get("display", {})
+    display_values = display_section.get("values", {})
+    display_arrays = display_section.get("arrays", {})
+    display_changes: list[Change] = []
+    if display_section:
+        display_current = read_display_current(
+            framework_res, display_values, display_arrays
+        )
+        display_changes = diff_display(
+            display_current, display_values, display_arrays
+        )
+        errors.extend(validate_display(display_values, display_arrays, display_current))
+
+    battery = battery_report(battery_uevent)
     if battery and battery.get("charge_full_ratio") is not None:
         ratio = battery["charge_full_ratio"]
         if ratio < 80:
@@ -129,9 +141,13 @@ def probe(
         },
         "power_profile": {
             "framework_res": str(framework_res),
-            "changes": [asdict(change) for change in changes],
+            "changes": [asdict(change) for change in power_changes],
+        },
+        "display": {
+            "framework_res": str(framework_res),
+            "changes": [asdict(change) for change in display_changes],
         },
         "battery": battery,
         "warnings": warnings,
-        "errors": list(errors or []),
+        "errors": errors,
     }
