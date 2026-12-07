@@ -10,7 +10,6 @@
 | [构建期文件覆盖](overrides/notes.md) | 2026-12-01 | 实现完成；路径自动映射与分区自动扩容已合并，实机验证通过 |
 | [字体修补附属工具](font-patch/notes.md) | 2026-12-03 | 实现完成；补充 emoji / 符号回退，避免旗帜等 emoji 被自定义字体遮蔽；单测、构建与实机验证通过 |
 | [GSI 构建的 super 逻辑分区处理](gsi-partitions/notes.md) | 2026-12-02 | 删除跳过分区并保留 oem；真实构建、AVB 与实机刷入通过 |
-| [可插拔 vendor（--vendor DIR）](pluggable-vendor/notes.md) | 2026-12-02 | 实现完成；离线构建、逐字节比对与实机刷入通过 |
 | [替换 recovery 分区（--recovery IMG）](recovery-arg/notes.md) | 2026-12-02 | 实现完成；单元测试与离线重签验证通过，未用真实 OTA 完整构建 |
 | [iQOO 9 Pro TWRP 移植与修复](twrp-port/notes.md) | 2026-12-03 | 移植完成；触摸、亮度、电量、MTP、Wi-Fi、振动、恢复默认设置与 Wi-Fi 易失化实机验证通过 |
 | [recovery-patch 工具规格与实现](recovery-patch/notes.md) | 2026-12-03 | 实现完成；离线校验、实机刷入与 TWRP 功能验证通过 |
