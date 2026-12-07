@@ -12,13 +12,6 @@ from pathlib import Path
 from common.util import fmt_size, sha256_file
 
 from .avb import patch_images, resign_chain
-from .blobs import (
-    BLOB_PARTITIONS,
-    BlobImage,
-    inspect_blobs,
-    prepare_blobs,
-    required_blob_size,
-)
 from .constants import BLOCK, DEFAULT_DEVICE_SIZE, SUPER_GROUP
 from .device import (
     DeviceInfo,
@@ -76,7 +69,6 @@ class SuperPlan:
     device_size: int
     device_size_source: str
     gsi: GsiInfo | None = None
-    blobs: dict[str, BlobImage] = field(default_factory=dict)
     dropped: dict[str, int] = field(default_factory=dict)
 
 
@@ -112,8 +104,6 @@ def build(args: argparse.Namespace) -> int:
         log.add_redaction(str(args.gsi), "<gsi>")
     if getattr(args, "overrides", None):
         log.add_redaction(str(args.overrides), "<overrides>")
-    if getattr(args, "vendor", None):
-        log.add_redaction(str(args.vendor), "<vendor>")
     if getattr(args, "recovery", None):
         log.add_redaction(str(args.recovery), "<recovery>")
 
@@ -238,7 +228,6 @@ def plan_super(
     log: Log,
     gsi: GsiInfo | None = None,
     skipped: set[str] | None = None,
-    blobs: dict[str, BlobImage] | None = None,
 ) -> SuperPlan:
     op_list = package / "dynamic_partitions_op_list"
     if not op_list.is_file():
@@ -307,30 +296,6 @@ def plan_super(
         else:
             log(f"  system partition: keeping OTA size {fmt_size(current)}")
 
-    if blobs:
-        for name in BLOB_PARTITIONS:
-            blob = blobs.get(name)
-            if blob is None:
-                continue
-            if name not in sizes:
-                raise ToolError(
-                    f"--vendor: the OTA has no {name} logical partition"
-                )
-            needed = required_blob_size(blob)
-            current = sizes[name]
-            if needed > current:
-                grown = (needed + BLOCK - 1) // BLOCK * BLOCK
-                log(
-                    f"  {name} partition grown for --vendor: "
-                    f"{fmt_size(current)} -> {fmt_size(grown)}"
-                )
-                sizes[name] = grown
-            else:
-                log(
-                    f"  {name} partition: keeping planned size "
-                    f"{fmt_size(current)} (image needs {fmt_size(needed)})"
-                )
-
     if device_size is None:
         if device and device.super_size:
             device_size = device.super_size
@@ -382,7 +347,6 @@ def plan_super(
         device_size=device_size,
         device_size_source=device_size_source,
         gsi=gsi,
-        blobs=blobs or {},
         dropped=dropped,
     )
 
@@ -428,17 +392,6 @@ def extract_partitions(
                 f"target {fmt_size(plan.sizes[name])})"
             )
             raw_parts[name] = target
-            continue
-        blob = plan.blobs.get(name)
-        if blob is not None:
-            if not blob.image.is_file():
-                raise ToolError(f"--vendor image was not prepared: {blob.image}")
-            log(
-                f"  {name}: using --vendor image "
-                f"({fmt_size(blob.data_size)} data, "
-                f"target {fmt_size(plan.sizes[name])})"
-            )
-            raw_parts[name] = blob.image
             continue
         if not tl.is_file():
             raise ToolError(f"missing transfer list for {name}: {tl}")
@@ -575,7 +528,6 @@ def verify_chain(
     oem_vbmeta: Path | None = None,
     gsi: bool = False,
     overridden: bool = False,
-    vendor_blobs: bool = False,
 ) -> dict[str, bool]:
     log("=== AVB chain verification ===")
     avb_files = {
@@ -622,13 +574,6 @@ def verify_chain(
         log(
             "  skipped: --overrides changed partition content, so the OTA "
             "chain no longer matches; the chain is rebuilt and re-signed below"
-        )
-        return {}
-
-    if vendor_blobs:
-        log(
-            "  skipped: --vendor replaced blob partitions, so the OTA chain "
-            "no longer matches; the chain is rebuilt and re-signed below"
         )
         return {}
 
@@ -925,22 +870,6 @@ def _run(
         else:
             skipped = detect_gsi_skipped_partitions(gsi.image, log)
 
-    blobs: dict[str, BlobImage] = {}
-    if args.vendor is not None:
-        if args.no_super:
-            raise ToolError("--vendor needs super.img; drop --no-super")
-        if args.keep_avb:
-            raise ToolError(
-                "--vendor requires AVB re-signing; drop --keep-avb and pass "
-                "--avb-key"
-            )
-        if not args.avb_key:
-            raise ToolError(
-                "--vendor requires --avb-key to re-sign the replaced "
-                "partitions and the AVB chain"
-            )
-        blobs = inspect_blobs(args.vendor, log)
-
     recovery: RecoveryImage | None = None
     if args.recovery is not None:
         if args.keep_avb:
@@ -985,7 +914,6 @@ def _run(
         log,
         gsi=gsi,
         skipped=skipped,
-        blobs=blobs,
     )
     models = model_candidates(props)
     package_models = _package_models(models, device)
@@ -1065,9 +993,6 @@ def _run(
             # after simg2img has expanded it.
             gsi_kernel = check_kernel(gsi, _ota_boot_image(package), log)
 
-    if blobs:
-        prepare_blobs(blobs, raw_dir, log)
-
     log("=== copying physical images ===")
     firmware_copied = copy_firmware(package, out_fw, log, devcfg_type)
 
@@ -1132,7 +1057,6 @@ def _run(
         oem_vbmeta=oem_vbmeta,
         gsi=gsi is not None,
         overridden=bool(overridden),
-        vendor_blobs=bool(blobs),
     )
 
     if recovery is not None:
@@ -1190,7 +1114,6 @@ def _run(
             # The GSI's own footer is signed by another key, so system always
             # needs a fresh hashtree even though its content was not patched.
             modified.add("system")
-        modified |= set(blobs)
         avb_patch["vbmeta"] = resign_chain(
             out_fw,
             raw_parts,
@@ -1215,7 +1138,6 @@ def _run(
         allow_reuse=(
             not bool(avb_patch.get("vendor"))
             and gsi is None
-            and not blobs
             and not overridden
         ),
     )
@@ -1326,11 +1248,6 @@ def _run(
         "gsi_skipped_partitions": plan.dropped,
         "gsi": gsi.to_dict() if gsi else None,
         "gsi_kernel": gsi_kernel,
-        "vendor_blobs": (
-            {name: blob.to_dict() for name, blob in blobs.items()}
-            if blobs
-            else None
-        ),
         "recovery": recovery.to_dict() if recovery else None,
         "devcfg_type": devcfg_type,
         "firmware": firmware_copied,

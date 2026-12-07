@@ -1,8 +1,8 @@
 """Replace the physical ``recovery`` partition with a custom image.
 
 ``--recovery IMG`` swaps the OTA ``recovery.img`` for a third-party recovery
-(TWRP, OrangeFox, ...) before the package is signed.  Unlike ``--gsi`` and
-``--vendor`` the image does not live in ``super``: it is a physical partition
+(TWRP, OrangeFox, ...) before the package is signed.  Unlike ``--gsi`` the
+image does not live in ``super``: it is a physical partition
 that the flash scripts already write, so the build only has to validate the
 size, expand a sparse image and give the result a fresh AVB hash footer.
 """
