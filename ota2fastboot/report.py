@@ -502,8 +502,8 @@ def render_build_md(
             freed = sum(dropped.values())
             lines += [
                 "The GSI `skip_mount.cfg` tells first-stage init not to mount",
-                "these partitions, so they were removed from `super` and their",
-                f"space ({fmt_size(freed)}) was given to `system`:",
+                "these partitions, so they were removed from `super`; their",
+                f"space ({fmt_size(freed)}) stays free inside `super`:",
                 "",
                 "| partition | freed (bytes) |",
                 "|-----------|---------------|",
