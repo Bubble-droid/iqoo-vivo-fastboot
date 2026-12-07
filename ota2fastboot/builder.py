@@ -202,7 +202,7 @@ def _drop_skipped(
     skipped: set[str],
     log: Log,
 ) -> dict[str, int]:
-    """Remove skipped logical partitions and give their bytes to system."""
+    """Remove the logical partitions the GSI does not mount."""
 
     dropped: dict[str, int] = {}
     for name in sorted(set(skipped)):
@@ -219,18 +219,11 @@ def _drop_skipped(
     if not dropped:
         return {}
 
-    freed = sum(dropped.values())
-    old = sizes["system"]
-    sizes["system"] = old + freed
     log(
         "  dropping partitions the GSI does not mount: "
         + ", ".join(
             f"/{name} ({fmt_size(size)})" for name, size in dropped.items()
         )
-    )
-    log(
-        f"  reclaimed {fmt_size(freed)}; system partition grown: "
-        f"{fmt_size(old)} -> {fmt_size(sizes['system'])}"
     )
     return dropped
 
@@ -300,18 +293,19 @@ def plan_super(
             raise ToolError("the OTA has no system partition for --gsi")
         needed = required_partition_size(gsi)
         current = sizes["system"]
+        sizes["system"] = needed
         if needed > current:
-            grown = (needed + BLOCK - 1) // BLOCK * BLOCK
             log(
                 f"  system partition grown for GSI: {fmt_size(current)} -> "
-                f"{fmt_size(grown)}"
+                f"{fmt_size(needed)}"
             )
-            sizes["system"] = grown
-        else:
+        elif needed < current:
             log(
-                f"  system partition: keeping planned size {fmt_size(current)} "
-                f"(GSI needs {fmt_size(needed)})"
+                f"  system partition shrunk to the GSI size: "
+                f"{fmt_size(current)} -> {fmt_size(needed)}"
             )
+        else:
+            log(f"  system partition: keeping OTA size {fmt_size(current)}")
 
     if blobs:
         for name in BLOB_PARTITIONS:
