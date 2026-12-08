@@ -4,12 +4,15 @@
 [`ota2fastboot --overrides`](../../README.md) 的目录。工具只读分析 GSI 与设备快照、
 只写 overrides，不直接修改镜像、GSI 或 OTA。
 
-当前有两个 domain：
+当前有三个 domain：
 
 - `power_profile`：`framework-res` 的 `res/xml/power_profile.xml`。GSI 的该文件基本是
   AOSP 占位值，会让耗电统计、mAh 换算和“预计可用时间”严重失真。
 - `display`：`framework-res` 的自动亮度曲线与亮度→背光映射。GSI 的曲线为空，
   自动亮度不可用；亮度映射为空，亮度条拉到最低时背光为 0，屏幕全黑。
+- `ims`：把高通 IMS 栈（`org.codeaurora.ims`）装进 `product`，并用一个 init 脚本
+  预设 `persist.dbg.*`，让“4G Calling / VoLTE”开关一开机就在。APK 由
+  `--ims-apk` 提供，不进仓库。
 
 ## 依赖
 
@@ -51,11 +54,12 @@ dump.erofs --cat --path=/system/framework/framework-res.apk gsi.img > framework-
   --output ./overrides \
   --dry-run
 
-# 4. 真正构建
+# 4. 真正构建（IMS APK 由你自己准备，见下文）
 ./tools/gsi-adapt/gsi-adapt build \
   --profile pd2172f-a16-crdroid \
   --device-props props.txt \
   --framework-res framework-res.apk \
+  --ims-apk ~/Downloads/ims-caf-s.apk \
   --output ./overrides \
   --report ./overrides-report.md
 
@@ -72,19 +76,23 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
 
 `--framework-res` 必须是**该 GSI** 的 `framework-res.apk`：它同时作为
 `aapt2 link -I` 的 framework，用来保证 overlay 里的资源 ID 与目标一致。
+只构建 `--domain ims` 时不需要它。
 
 ## 输出
 
 ```
 overrides/
-└── product/overlay/
-    ├── dev.gsiadapt.pd2172f.display.apk
-    └── dev.gsiadapt.pd2172f.power.apk
+├── product/overlay/
+│   ├── dev.gsiadapt.pd2172f.display.apk
+│   └── dev.gsiadapt.pd2172f.power.apk
+├── product/app/org.codeaurora.ims/
+│   └── org.codeaurora.ims.apk
+└── product/etc/init/gsi-adapt-ims.rc
 ```
 
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
 overlay 的包名、优先级由 profile 的 `power_profile` / `display` 段决定。
-`build --domain power|display` 可以只构建其中一个 domain。
+`build --domain power|display|ims` 可以只构建其中一个 domain。
 
 `--report FILE` 写一份 Markdown 报告（改了哪些键、当前值、目标值、警告）；
 `--json` 让 `probe` / `build --dry-run` 输出机器可读结果。
@@ -104,10 +112,10 @@ overlay 的包名、优先级由 profile 的 `power_profile` / `display` 段决�
     "models": ["I2022", "2022"]             // ro.product.* 中出现任一即可
   },
   "gsi": {                    // GSI 校验
-    "releases": ["16"],
-    "sdks": ["36"],
-    "crdroid_versions": ["16."],
-    "crdroid_build_versions": ["12."]
+    "releases": ["16", "17"],
+    "sdks": ["36", "37"],
+    "crdroid_versions": ["16.", "17."],
+    "crdroid_build_versions": ["12.", "13."]
   },
   "power_profile": {
     "package": "dev.gsiadapt.pd2172f.power",
@@ -121,6 +129,11 @@ overlay 的包名、优先级由 profile 的 `power_profile` / `display` 段决�
     "priority": 500,
     "values":  { "config_automatic_brightness_available": true },  // <bool>/<integer>
     "arrays":  { "config_autoBrightnessLevels": [16, 32, 50] }     // <integer-array>/<array>
+  },
+  "ims": {                     // 不需要 overlay，只有文件与属性
+    "apk_dir": "product/app",                                  // APK 落点
+    "init_rc": "product/etc/init/gsi-adapt-ims.rc",            // 属性脚本落点
+    "properties": { "persist.dbg.volte_avail_ovr": "1" }        // 开机 setprop
   }
 }
 ```
@@ -227,6 +240,48 @@ AOSP 在用户于自动亮度模式下拖动亮度条时，会把“该 lux 下�
 没有采用 even-dimmer：它需要额外往 `/product/etc/displayconfig` 放 XML，并会引入
 “Extra dim” 功能，改动面比亮度映射数组大。
 
+## ims 的取值依据
+
+GSI 不自带高通 IMS 栈。TrebleApp 的做法是运行时从 `treble.phh.me` 下载
+`ims-caf-s.apk`（Qualcomm S+ vendor）装成普通应用；`--ims-apk` 只是把这一步提前到
+构建期，产物落在 `product/app/<包名>/<包名>.apk`，首开即已安装。
+
+能装进 `product/app` 而不是 `priv-app` 还能拿到特权权限，是因为 PHH 版 GSI 的
+`services.jar` 里 `PackageManagerServiceUtils.doesSignatureMatchPHH()` 把
+TrebleDroid / Langsdorff 签名当作平台签名，于是该包拿到
+`PRIVATE_FLAG_PRIVILEGED`，并与 `android.uid.phone` 共享用户。换用没有这段补丁的
+GSI 时，装到 `product/priv-app` 会更稳（改 profile 的 `apk_dir` 即可）。
+
+三个 `persist.dbg.*` 就是 TrebleApp “Force the presence of 4G Calling setting”
+写的那三个：
+
+| 属性 | 作用 |
+| --- | --- |
+| `persist.dbg.volte_avail_ovr` | `ImsManager.isVolteEnabledByPlatform()` 直接返回 true |
+| `persist.dbg.wfc_avail_ovr` | 同上，WiFi Calling 能力 |
+| `persist.dbg.allow_ims_off` | `ImsManager.isImsTurnOffAllowed()` 允许关闭 IMS |
+
+写法与理由：
+
+- 落点是 `product/etc/init/gsi-adapt-ims.rc`。`init` 会解析 `/product/etc/init`
+  （GSI 的 `gapps.rc` 就在这里，`ro.com.google.gmsversion` 由此生效），且
+  `allow init property_type (property_service (set))` 让 `init` 域能写任意属性类型；
+  `persist.dbg.*` 属于 `telephony_config_prop`，`vendor_init` 写不了。
+- 触发器用 `on load_persist_props_action`，在 `/data/property` 读完、apexd 启动前
+  执行，因此开机时一定覆盖上一轮持久化的旧值。
+- `init` 走的是无 socket 的 `setprop`，这些值不会被写回 `/data/property`，每次开机
+  重新下发；`getprop` 能看到，`persist` 前缀不会造成残留。
+
+TrebleApp 的 “Request IMS network” **没有预设**：它是 SharedPreferences 布尔值，
+不是属性，且 telephony 自己就会拉起 IMS PDN（`DataNetworkController` 由带 IMS
+能力的 `DataNetwork` 驱动，`ApnIms` 自动 `addCapability(IMS)`）。实测关掉该开关后
+IMS APN 仍 `CONNECTED`、通话正常，它只是额外挂一个 `requestNetwork` 监听。刷完想
+在 TrebleApp 里打开也不影响结果。
+
+“Use the AOSP IMS stack” 与 CAF IMS 二选一：打开它会切到
+`/system/system_ext/priv-app/ImsStack`，`--ims-apk` 装的 CAF 栈就不再被使用。两者
+不要同时开。
+
 ## 不能修的部分
 
 `/sys/class/power_supply/battery` 的 `charge_full` 与 `charge_full_design` 由内核 /
@@ -284,6 +339,28 @@ adb uninstall dev.gsiadapt.pd2172f.power.runtime
 - `PowerProfile` 在进程内是静态缓存，已经跑着的 `system_server` 不会立刻换值；
   要观察真实效果，启用后重启一次。
 - 正式产物仍是 `/product/overlay` 下的静态 overlay，开机自动启用。
+
+`ims` 刷入后检查：
+
+```bash
+# APK 应已安装，且是特权应用、与 phone 共享用户
+adb shell pm path org.codeaurora.ims
+adb shell dumpsys package org.codeaurora.ims | grep -E "sharedUser=|privateFlags="
+
+# 三个属性应由 init 写好（即使 /data/property 里没有）
+adb shell getprop persist.dbg.volte_avail_ovr
+adb shell getprop persist.dbg.wfc_avail_ovr
+adb shell getprop persist.dbg.allow_ims_off
+
+# 属性脚本被解析的痕迹：无 "Do not have permissions to set"
+adb logcat -d -b all | grep -iE "gsi-adapt-ims|Do not have permissions"
+
+# 设置里应出现 VoLTE / WiFi Calling 开关，IMS APN 应 CONNECTED
+adb shell dumpsys telephony.registry | grep -i "ims"
+```
+
+`ims` 不能像 overlay 那样用 `--runtime` 预演：属性脚本要重启才生效，APK 也只能靠
+`pm install` 后手动 `reboot` 才走特权路径，所以以静态产物 + 刷机验证为准。
 
 ## 测试
 
