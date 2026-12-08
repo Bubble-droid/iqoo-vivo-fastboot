@@ -4,7 +4,7 @@
 [`ota2fastboot --overrides`](../../README.md) 的目录。工具只读分析 GSI 与设备快照、
 只写 overrides，不直接修改镜像、GSI 或 OTA。
 
-当前有三个 domain：
+当前有三类内容，产物只有一个 overlay APK：
 
 - `power_profile`：`framework-res` 的 `res/xml/power_profile.xml`。GSI 的该文件基本是
   AOSP 占位值，会让耗电统计、mAh 换算和“预计可用时间”严重失真。
@@ -13,6 +13,10 @@
 - `ims`：把高通 IMS 栈（`org.codeaurora.ims`）装进 `product`，并用一个 init 脚本
   预设 `persist.dbg.*`，让“4G Calling / VoLTE”开关一开机就在。APK 由
   `--ims-apk` 提供，不进仓库。
+
+`power_profile` 与 `display` 改的都是 `framework-res` 资源，合并进同一个 overlay APK
+（`dev.gsiadapt.pd2172f`），不再按 domain 拆成两个包：只装一个包、只启用一次，避免
+同一 target 上多个 overlay 的优先级互相牵制。
 
 ## 依赖
 
@@ -83,16 +87,18 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
 ```
 overrides/
 ├── product/overlay/
-│   ├── dev.gsiadapt.pd2172f.display.apk
-│   └── dev.gsiadapt.pd2172f.power.apk
+│   └── dev.gsiadapt.pd2172f.apk
 ├── product/app/org.codeaurora.ims/
 │   └── org.codeaurora.ims.apk
 └── product/etc/init/gsi-adapt-ims.rc
 ```
 
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
-overlay 的包名、优先级由 profile 的 `power_profile` / `display` 段决定。
-`build --domain power|display|ims` 可以只构建其中一个 domain。
+overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
+
+`build --domain` 只保留一个开关的语义：`power`、`display`、`overlay` 都构建同一个
+合并后的 overlay APK（三者等价，仅为兼容旧命令保留）；`ims` 只构建 IMS 文件；
+`all`（默认）构建 profile 里存在的全部内容。
 
 `--report FILE` 写一份 Markdown 报告（改了哪些键、当前值、目标值、警告）；
 `--json` 让 `probe` / `build --dry-run` 输出机器可读结果。
@@ -117,16 +123,16 @@ overlay 的包名、优先级由 profile 的 `power_profile` / `display` 段决�
     "crdroid_versions": ["16.", "17."],
     "crdroid_build_versions": ["12.", "13."]
   },
+  "overlay": {                // 唯一的 overlay APK，承载下面两类资源
+    "package": "dev.gsiadapt.pd2172f",
+    "priority": 500
+  },
   "power_profile": {
-    "package": "dev.gsiadapt.pd2172f.power",
-    "priority": 500,
     "values":  { "battery.capacity": 4700 },   // <item>，单位 mAh / mA
     "arrays":  { "radio.on": [5, 4.5] },        // <array><value>
     "remove":  ["cpu.speeds.cluster0"]          // 从 GSI 基线里删掉的过期键
   },
   "display": {
-    "package": "dev.gsiadapt.pd2172f.display",
-    "priority": 500,
     "values":  { "config_automatic_brightness_available": true },  // <bool>/<integer>
     "arrays":  { "config_autoBrightnessLevels": [16, 32, 50] }     // <integer-array>/<array>
   },
@@ -137,6 +143,12 @@ overlay 的包名、优先级由 profile 的 `power_profile` / `display` 段决�
   }
 }
 ```
+
+旧 profile 把 `package` / `priority` 写在 `power_profile` 与 `display` 里，工具仍然
+兼容：没有顶层 `overlay` 段时，取第一个存在的资源段的包名，合并后的 APK 用它。
+
+`probe` 把两类资源合并成一组 change 打印；`--json` 里仍保留 `power_profile` /
+`display` 两个键，方便按来源筛选。
 
 合并规则：以 `--framework-res` 里的 `power_profile.xml` 为基线，先 `remove`，
 再写 `values` / `arrays`，最后整体重新生成 XML。GSI 独有的键会保留，不认识的
@@ -295,12 +307,11 @@ IMS APN 仍 `CONNECTED`、通话正常，它只是额外挂一个 `requestNetwor
 
 ```bash
 adb shell cmd overlay list | grep gsiadapt
-adb shell cmd overlay dump dev.gsiadapt.pd2172f.power | sed -n '/Mapping/,$p'
-adb shell cmd overlay dump dev.gsiadapt.pd2172f.display | sed -n '/Mapping/,$p'
+adb shell cmd overlay dump dev.gsiadapt.pd2172f | sed -n '/Mapping/,$p'
 ```
 
-`power` 的 `Mapping` 里应出现
-`0x01170016 -> 0x7f010000 (xml/power_profile -> xml/power_profile)`。
+`Mapping` 里应同时出现 `xml/power_profile` 与 `integer-array/config_autoBrightnessLevels`
+等映射，说明两类资源都在同一个包里生效。
 
 `display` 刷入后检查：
 
@@ -317,17 +328,17 @@ adb shell cat /sys/class/backlight/panel0-backlight/brightness
 adb shell settings put system screen_brightness_mode 1
 ```
 
-不刷机时可以用 `--runtime` 临时验证 `power` domain（已在 crDroid 12.12 上验证通过）；
-`display` 覆盖的是 framework 的私有 `config_*` 资源，`targetName="public"` 的 runtime
-overlay 不一定能启用，完整验证以静态 overlay 为准。
+不刷机时可以用 `--runtime` 临时验证合并后的 overlay（`power` 部分已在 crDroid 12.12
+上验证通过）；`display` 覆盖的是 framework 的私有 `config_*` 资源，
+`targetName="public"` 的 runtime overlay 不一定能启用，完整验证以静态 overlay 为准。
 
 ```bash
 ./tools/gsi-adapt/gsi-adapt build ... --runtime --output ./runtime
-adb install -r ./runtime/dev.gsiadapt.pd2172f.power.runtime.apk
-adb shell cmd overlay enable --user 0 dev.gsiadapt.pd2172f.power.runtime
+adb install -r ./runtime/dev.gsiadapt.pd2172f.runtime.apk
+adb shell cmd overlay enable --user 0 dev.gsiadapt.pd2172f.runtime
 # 停用并卸载
-adb shell cmd overlay disable --user 0 dev.gsiadapt.pd2172f.power.runtime
-adb uninstall dev.gsiadapt.pd2172f.power.runtime
+adb shell cmd overlay disable --user 0 dev.gsiadapt.pd2172f.runtime
+adb uninstall dev.gsiadapt.pd2172f.runtime
 ```
 
 注意：

@@ -12,12 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .changes import Change
 from .display import diff as diff_display
 from .display import read_current as read_display_current
 from .display import render_values_xml
 from .display import validate as validate_display
 from .errors import GsiAdaptError, ProfileMismatch
-from .ims import diff as diff_ims
 from .ims import plan as plan_ims
 from .log import Log
 from .patch import write_bytes, write_overrides
@@ -33,7 +33,10 @@ from .profile import (
 from .rro import build_rro
 
 _PACKAGE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
-_DOMAINS = ("power", "display", "ims")
+_RESOURCE_DOMAINS = ("power", "display")
+# ``power`` and ``display`` are accepted for compatibility, but both now build
+# the same merged overlay APK.
+_ALL_DOMAINS = (*_RESOURCE_DOMAINS, "overlay", "ims")
 _DEFAULT_KEYSTORE = (
     Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     / "iqoo-vivo-fastboot"
@@ -46,9 +49,9 @@ def _parser() -> argparse.ArgumentParser:
         prog="gsi-adapt",
         description=(
             "Adapt a GSI build to one device by generating files for "
-            "`ota2fastboot --overrides DIR`. Supported domains: the framework "
-            "power profile (battery statistics), display brightness and the "
-            "IMS stack."
+            "`ota2fastboot --overrides DIR`. Supported content: one framework "
+            "overlay APK (power profile and display brightness) plus the IMS "
+            "stack."
         ),
     )
     parser.add_argument("--version", action="version", version=__version__)
@@ -65,7 +68,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     build_parser = subparsers.add_parser(
         "build",
-        help="build the overlay APK and write it into an overrides directory",
+        help=(
+            "build the overlay APK and the extra files, then write them into "
+            "an overrides directory"
+        ),
     )
     for child in (probe_parser, build_parser):
         child.add_argument(
@@ -110,9 +116,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     build_parser.add_argument(
         "--domain",
-        choices=("all", *_DOMAINS),
+        choices=("all", *_ALL_DOMAINS),
         default="all",
-        help="only build one domain (default: all domains in the profile)",
+        help=(
+            "restrict the build; `power`/`display`/`overlay` all produce the "
+            "same merged overlay APK, `ims` produces the IMS files "
+            "(default: everything in the profile)"
+        ),
     )
     build_parser.add_argument(
         "--report",
@@ -175,24 +185,14 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace, log: Log) -> int:
     profile, _profile_dir = load_profile(args.profile)
-    domains = _selected_domains(getattr(args, "domain", "all"), profile)
-    sections = {domain: _section(profile, domain) for domain in domains}
-    for domain, section in sections.items():
-        if domain == "ims":
-            continue
-        package = str(section.get("package", ""))
-        if not _PACKAGE.match(package):
-            raise GsiAdaptError(f"invalid {domain} overlay package name: {package!r}")
-        int(section.get("priority", 500))
-    sdks = profile.get("gsi", {}).get("sdks") or [36]
-    target_sdk = int(sdks[0])
-
-    needs_framework = args.command == "probe" or any(
-        domain != "ims" for domain in domains
+    want_overlay, want_ims = _selected_parts(
+        getattr(args, "domain", "all"), profile
     )
+
+    needs_framework = args.command == "probe" or want_overlay
     if needs_framework and args.framework_res is None:
         raise GsiAdaptError(
-            "--framework-res is required for the power/display domains and "
+            "--framework-res is required for the power/display overlay and "
             "for probe"
         )
 
@@ -220,11 +220,13 @@ def _run(args: argparse.Namespace, log: Log) -> int:
         log.warn(warning)
     for error in errors:
         log.warn(f"ignored mismatch: {error}")
+    printed_warnings = len(warnings)
 
-    plans = [
-        _plan_domain(domain, sections[domain], args, target_sdk, props)
-        for domain in domains
-    ]
+    plans: list[dict[str, Any]] = []
+    if want_overlay:
+        plans.append(_plan_overlay(profile, args))
+    if want_ims:
+        plans.append(_plan_ims(_section(profile, "ims"), args, props))
     for plan in plans:
         warnings.extend(plan.get("warnings", []))
     if args.dry_run:
@@ -232,30 +234,11 @@ def _run(args: argparse.Namespace, log: Log) -> int:
         return 0
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    sdks = profile.get("gsi", {}).get("sdks") or [36]
+    target_sdk = int(sdks[0])
     for plan in plans:
-        written: list[dict[str, Any]] = []
-        if plan["domain"] == "ims":
-            for item in plan["outputs"]:
-                if item["text"] is not None:
-                    record = write_bytes(
-                        item["text"].encode("utf-8"),
-                        item["relative"],
-                        args.output,
-                        args.force,
-                    )
-                else:
-                    record = write_overrides(
-                        item["path"], item["relative"], args.output, args.force
-                    )
-                written.append(
-                    {
-                        "logical": record.logical,
-                        "target": item["target"],
-                        "size": record.size,
-                        "sha256": record.sha256,
-                    }
-                )
-            plan["written"] = written
+        if plan["kind"] == "ims":
+            plan["written"] = _write_ims(plan, args)
             continue
         with tempfile.TemporaryDirectory(
             prefix=".gsi-adapt-", dir=args.output.parent
@@ -271,18 +254,30 @@ def _run(args: argparse.Namespace, log: Log) -> int:
                 static=not args.runtime,
                 target_sdk=target_sdk,
             )
-            written = [
-                {
-                    "logical": plan["relative"],
-                    "target": plan["target"],
-                    **write_overrides(
-                        apk, plan["relative"], args.output, args.force
-                    ).__dict__,
-                }
-            ]
-        plan["written"] = written
-        plan["sha256"] = written[0]["sha256"]
-        plan["size"] = written[0]["size"]
+            record = write_overrides(
+                apk, plan["relative"], args.output, args.force
+            )
+        plan["written"] = [
+            {
+                "logical": record.logical,
+                "target": plan["target"],
+                "size": record.size,
+                "sha256": record.sha256,
+            }
+        ]
+        plan["sha256"] = record.sha256
+        plan["size"] = record.size
+
+    for plan in plans:
+        if plan["kind"] != "overlay":
+            continue
+        stale = _stale_overlays(args.output, plan["package"])
+        if stale:
+            warnings.append(
+                "older per-domain overlays are still in --output: "
+                + ", ".join(stale)
+                + "; delete them so only the merged APK stays enabled"
+            )
 
     result = {
         "profile": profile.get("name"),
@@ -299,32 +294,47 @@ def _run(args: argparse.Namespace, log: Log) -> int:
             for item in plan.get("written", []):
                 log.info(f"wrote {item['logical']} ({item['size']} bytes)")
                 log.info(f"sha256 {item['sha256']}")
+        for warning in warnings:
+            log.warn(warning)
         if args.runtime:
             log.info("next: install and enable each overlay for a quick test")
             for plan in plans:
+                if plan["kind"] != "overlay":
+                    continue
                 for item in plan.get("written", []):
-                    if item["logical"].endswith(".apk"):
-                        log.info(f"  adb install -r {args.output / item['logical']}")
-                        log.info(
-                            f"  adb shell cmd overlay enable --user 0 "
-                            f"{plan.get('package')}"
-                        )
+                    log.info(f"  adb install -r {args.output / item['logical']}")
+                    log.info(
+                        f"  adb shell cmd overlay enable --user 0 "
+                        f"{plan.get('package')}"
+                    )
         else:
             log.info("next: pass this directory to `ota2fastboot --overrides`")
     return 0
 
 
-def _selected_domains(requested: str, profile: dict[str, Any]) -> list[str]:
-    if requested != "all":
-        if not isinstance(profile.get(_section_name(requested)), dict):
-            raise GsiAdaptError(f"profile has no {requested} section")
-        return [requested]
-    selected = [
-        domain for domain in _DOMAINS if isinstance(profile.get(_section_name(domain)), dict)
-    ]
-    if not selected:
-        raise GsiAdaptError("profile has no power_profile, display or ims section")
-    return selected
+def _selected_parts(
+    requested: str, profile: dict[str, Any]
+) -> tuple[bool, bool]:
+    """Return ``(want_overlay, want_ims)`` for the requested ``--domain``."""
+
+    has_overlay = any(
+        isinstance(profile.get(_section_name(domain)), dict)
+        for domain in _RESOURCE_DOMAINS
+    )
+    has_ims = isinstance(profile.get("ims"), dict)
+    if requested == "all":
+        if not has_overlay and not has_ims:
+            raise GsiAdaptError("profile has no power_profile, display or ims section")
+        return has_overlay, has_ims
+    if requested in _RESOURCE_DOMAINS or requested == "overlay":
+        if not has_overlay:
+            raise GsiAdaptError("profile has no power_profile or display section")
+        return True, False
+    if requested == "ims":
+        if not has_ims:
+            raise GsiAdaptError("profile has no ims section")
+        return False, True
+    raise GsiAdaptError(f"unknown domain {requested!r}")
 
 
 def _section_name(domain: str) -> str:
@@ -338,33 +348,39 @@ def _section(profile: dict[str, Any], domain: str) -> dict[str, Any]:
     return section
 
 
-def _plan_domain(
-    domain: str,
-    section: dict[str, Any],
-    args: argparse.Namespace,
-    target_sdk: int,
-    props: dict[str, str],
-) -> dict[str, Any]:
-    if domain == "ims":
-        built = plan_ims(section, args.ims_apk, props)
-        outputs = [
-            {
-                "relative": item["relative"],
-                "target": str(args.output / item["relative"]),
-                "text": item["text"],
-                "path": item["path"],
-            }
-            for item in built["outputs"]
-        ]
-        return {
-            "domain": domain,
-            "changes": built["changes"],
-            "warnings": built["warnings"],
-            "outputs": outputs,
-        }
+def _overlay_identity(profile: dict[str, Any]) -> tuple[str, int]:
+    """Return the package name and priority of the single resource overlay.
 
-    package = str(section.get("package", ""))
-    priority = int(section.get("priority", 500))
+    New profiles declare a top-level ``overlay`` section.  Older profiles put
+    one package on each domain, so fall back to the first one present.
+    """
+
+    shared = profile.get("overlay")
+    if isinstance(shared, dict):
+        package = str(shared.get("package", ""))
+        priority = int(shared.get("priority", 500))
+    else:
+        sections = [
+            profile[_section_name(domain)]
+            for domain in _RESOURCE_DOMAINS
+            if isinstance(profile.get(_section_name(domain)), dict)
+        ]
+        if not sections:
+            raise GsiAdaptError("profile has no power_profile or display section")
+        package = str(sections[0].get("package", ""))
+        priority = int(sections[0].get("priority", 500))
+    if not _PACKAGE.match(package):
+        raise GsiAdaptError(f"invalid overlay package name: {package!r}")
+    return package, priority
+
+
+def _plan_overlay(
+    profile: dict[str, Any],
+    args: argparse.Namespace,
+) -> dict[str, Any]:
+    """Plan the one overlay APK that carries every resource domain."""
+
+    package, priority = _overlay_identity(profile)
     output_package = package + (".runtime" if args.runtime else "")
     relative = (
         f"{output_package}.apk"
@@ -374,15 +390,20 @@ def _plan_domain(
     target = args.output / relative
     files: dict[str, str] = {}
     values_xml: str | None = None
-    if domain == "power":
+    changes: list[Change] = []
+
+    if isinstance(profile.get("power_profile"), dict):
+        section = _section(profile, "power")
         base = read_power_profile(args.framework_res)
         values = section.get("values", {})
         arrays = section.get("arrays", {})
         remove = section.get("remove", [])
-        changes = diff_power_profile(base, values, arrays, remove)
+        changes += diff_power_profile(base, values, arrays, remove)
         merged = apply(base, values, arrays, remove)
         files["xml/power_profile.xml"] = render_xml(merged)
-    else:
+
+    if isinstance(profile.get("display"), dict):
+        section = _section(profile, "display")
         values = section.get("values", {})
         arrays = section.get("arrays", {})
         fractions = section.get("fractions", {})
@@ -392,10 +413,12 @@ def _plan_domain(
             raise GsiAdaptError(
                 "display profile is unsafe: " + "; ".join(problems)
             )
-        changes = diff_display(current, values, arrays, fractions)
+        changes += diff_display(current, values, arrays, fractions)
         values_xml = render_values_xml(values, arrays, fractions)
+
     return {
-        "domain": domain,
+        "kind": "overlay",
+        "domain": "overlay",
         "package": output_package,
         "priority": priority,
         "relative": relative,
@@ -408,6 +431,75 @@ def _plan_domain(
             {"relative": relative, "target": str(target), "text": None, "path": None}
         ],
     }
+
+
+def _plan_ims(
+    section: dict[str, Any],
+    args: argparse.Namespace,
+    props: dict[str, str],
+) -> dict[str, Any]:
+    built = plan_ims(section, args.ims_apk, props)
+    outputs = [
+        {
+            "relative": item["relative"],
+            "target": str(args.output / item["relative"]),
+            "text": item["text"],
+            "path": item["path"],
+        }
+        for item in built["outputs"]
+    ]
+    return {
+        "kind": "ims",
+        "domain": "ims",
+        "changes": built["changes"],
+        "warnings": built["warnings"],
+        "outputs": outputs,
+    }
+
+
+def _stale_overlays(output: Path, package: str) -> list[str]:
+    """Return leftover per-domain overlays from an older build.
+
+    Before the merge each resource domain got its own APK
+    (``<package>.power.apk`` / ``<package>.display.apk``).  Leaving them in
+    ``--overrides`` would stack a second overlay on the same target, so point
+    them out instead of silently shipping both.
+    """
+
+    base = package.removesuffix(".runtime")
+    stale: list[str] = []
+    for directory in (output / "product" / "overlay", output):
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.glob(f"{base}.*.apk")):
+            if path.name != f"{package}.apk":
+                stale.append(str(path))
+    return stale
+
+
+def _write_ims(plan: dict[str, Any], args: argparse.Namespace) -> list[dict[str, Any]]:
+    written: list[dict[str, Any]] = []
+    for item in plan["outputs"]:
+        if item["text"] is not None:
+            record = write_bytes(
+                item["text"].encode("utf-8"),
+                item["relative"],
+                args.output,
+                args.force,
+            )
+        else:
+            record = write_overrides(
+                item["path"], item["relative"], args.output, args.force
+            )
+        written.append(
+            {
+                "logical": record.logical,
+                "target": item["target"],
+                "size": record.size,
+                "sha256": record.sha256,
+            }
+        )
+    return written
 
 
 def _public_plan(plan: dict[str, Any]) -> dict[str, Any]:
@@ -442,12 +534,12 @@ def _print_probe(result: dict[str, Any], as_json: bool) -> None:
     print(f"device:  {device['device']} {device['platform']} vndk={device['vndk']}")
     print(f"gsi:     release={gsi['release']} sdk={gsi['sdk']} crdroid={gsi['crdroid']}")
     changes = result["power_profile"]["changes"]
-    print(f"power_profile changes: {len(changes)}")
-    for change in changes:
-        print(f"  {change['key']}: {change['current']} -> {change['target']}")
     display_changes = result["display"]["changes"]
-    print(f"display changes: {len(display_changes)}")
-    for change in display_changes:
+    print(
+        f"overlay (power_profile + display) changes: "
+        f"{len(changes) + len(display_changes)}"
+    )
+    for change in changes + display_changes:
         print(f"  {change['key']}: {change['current']} -> {change['target']}")
     ims_changes = result["ims"]["changes"]
     print(f"ims changes: {len(ims_changes)}")
@@ -497,12 +589,12 @@ def _print_build_plan(
         return
     print(f"profile: {plan['profile']}")
     for item in plans:
-        if item["domain"] == "ims":
+        if item["kind"] == "ims":
             print(f"ims: outputs={len(item['outputs'])}")
         else:
             print(
                 f"{item['domain']}: package={item['package']} "
-                f"priority={item['priority']} output={item['outputs'][0]}"
+                f"priority={item['priority']} output={item['target']}"
             )
         print(f"  changes: {len(item['changes'])}")
         for change in item["changes"]:
