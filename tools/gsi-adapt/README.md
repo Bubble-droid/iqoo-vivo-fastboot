@@ -42,13 +42,14 @@
 | --- | --- | --- |
 | 可从基线提取 | `framework-res.apk` | 脚本从 GSI 提取 |
 | 与设备无关、不可提取 | `org.codeaurora.ims.apk` | 从 release `resources-v1` 下载 |
-| 每设备专属 | 设备 `getprop` 快照 | 从设备抓取后脱敏 |
+| 设备属性快照 | `props-*.txt` | 默认由 OTA vendor 与 GSI 合成；`--from-device` 改抓真机 |
 
 一条命令备齐：
 
 ```bash
-./dev/fetch-resources.sh          # 缺什么补什么
-./dev/fetch-resources.sh --check  # 只检查，不写文件
+./dev/fetch-resources.sh                # 缺什么补什么
+./dev/fetch-resources.sh --from-device  # 属性快照改从 adb 抓取
+./dev/fetch-resources.sh --check        # 只检查，不写文件
 ```
 
 默认落在 `.agents/resources/gsi-adapt/`（git 忽略）：
@@ -56,13 +57,18 @@
 ```
 .agents/resources/gsi-adapt/
 ├── framework-res.apk            # 从 GSI 的 /system/framework/ 提取
-├── props-pd2172f-a17.txt        # 设备快照，序列号与 SIM 身份已清空
+├── props-pd2172f-a17.txt        # 合成的属性快照，无需连手机
 └── org.codeaurora.ims.apk       # release resources-v1
 ```
 
+属性快照默认只含 profile 匹配所需的键（平台、VNDK、指纹、机型、GSI 版本），
+由 OTA 的 `vendor` 分区与 GSI 的 `product/etc/build.prop` 合成，因此没有设备也能
+构建。需要完整快照（报告里能看到 `persist.dbg.*` 等运行期属性）时加
+`--from-device`，脚本会清空序列号与 SIM 身份后再落盘。
+
 基线默认是 `PD2172F_EX_A_15.3.19.0.W30.V000L1` 与
 `crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img`，用 `OTA_PACKAGE` /
-`GSI_IMAGE` 覆盖。IMS APK 用 `IMS_RELEASE_TAG` / `IMS_APK_NAME` 覆盖。
+`GSI_IMAGE` 覆盖。IMS APK 用 `RELEASE_TAG` / `IMS_APK_NAME` 覆盖。
 
 `org.codeaurora.ims.apk` 是唯一需要联网的输入：它由 TrebleApp 在运行时下载，
 无法从 OTA 或 GSI 里提取，所以单独发在 release 里。其余都能本地生成。

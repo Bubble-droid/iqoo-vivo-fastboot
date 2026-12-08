@@ -51,19 +51,23 @@ recovery 镜像。工具默认只生成镜像、哈希和报告，**不刷机**�
 | 文件 | 来源 |
 | --- | --- |
 | `recovery-stock.img` | 软链接到 OTA 的 `firmware-update/recovery.img`，sha256 与 profile 一致 |
-| `recovery-taro-20260906.img` | donor TWRP，平台专属，profile 已固定 sha256 |
-| `props-pd2172-a15.txt` | recovery 内的 `getprop` 快照，序列号已清空 |
-| `aw8697_haptic.bin` | 原厂 vendor 分区的振动波形 |
+| `recovery-taro-20260906.img` | donor TWRP，从 release `resources-v1` 下载 |
+| `props-pd2172-a15.txt` | 由 OTA `vendor` 分区合成；`--from-device` 改抓真机 |
+| `aw8697_haptic.bin` | 从 OTA `vendor` 分区（EROFS）的 `/firmware/` 提取 |
 
-donor 是第三方镜像，不随仓库或 release 分发；从
-[lingqiqi5211/twrp_device_xiaomi_taro](https://github.com/lingqiqi5211/twrp_device_xiaomi_taro)
-自取后放到 `PERSIST_DIR`，或直接用 `--donor` 指定。抓取属性快照（在 recovery 里）：
+属性快照默认只有 profile 校验所需的键，不需要进 recovery 抓取。要完整快照
+（含 recovery 运行期属性）时，先启动到 recovery，再执行：
 
 ```bash
-adb shell getprop > .agents/resources/recovery-patch/props-pd2172-a15.txt
+./dev/fetch-resources.sh --from-device
 ```
 
-该文件含序列号，`./dev/fetch-resources.sh` 会清空敏感字段后再使用。
+脚本会清空序列号、`ro.build.uuid`、`vbmeta` 与 SIM 身份。
+
+donor 是第三方镜像，发布在 release `resources-v1` 并附来源说明；脚本下载后按
+profile 固定的 sha256 校验。原始项目是
+[lingqiqi5211/twrp_device_xiaomi_taro](https://github.com/lingqiqi5211/twrp_device_xiaomi_taro)，
+也可用 `--donor` 指定自备镜像。
 
 ## 快速开始
 

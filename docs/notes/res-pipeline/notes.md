@@ -1,45 +1,90 @@
-# 构建资源收拢（gsi-adapt / recovery-patch）
+# gsi-adapt / recovery-patch 的构建资源
 
-## 结论
+> 本文为本地开发记录，设备序列号与本机绝对路径不写入正文。
 
-- 唯一同时满足“与设备无关”和“无法从基线提取”的输入是
-  `org.codeaurora.ims.apk`，已发到 release `resources-v1`。
-- 其余输入由新脚本 `dev/fetch-resources.sh` 现场生成或软链，落 `.agents/resources/`。
-- donor TWRP 是 taro 平台专属，profile 已固定 sha256，不入库也不入 release。
-- 端到端真实构建通过，产物与之前一致。
+日期：2026-12-08
+状态：脚本、release 与端到端构建完成；未在其他机器上验证下载。
 
-## 输入归类
+目标：让 `tools/gsi-adapt`、`tools/recovery-patch`、`tools/font-patch` 在新
+checkout 上一键备齐输入，并能一键打包。
 
-| 输入 | 大小 | 类别 | 处理 |
-| --- | --- | --- | --- |
-| `framework-res.apk` | 37 MB | 无关 / 可提取 | `debugfs` 从 GSI 提取，0.4 s |
-| stock `recovery.img` | 96 MB | 无关 / 可提取 | 软链到 OTA `firmware-update/` |
-| `aw8697_haptic.bin` | 6 KB | 设备专属 | 软链到持久副本 |
-| 设备 props 快照 | 75 KB | 设备专属 | `adb getprop` 后脱敏 |
-| donor TWRP | 100 MB | 平台专属 | 软链；不随仓库分发 |
-| `org.codeaurora.ims.apk` | 5.5 MB | 无关 / 不可提取 | release `resources-v1` |
+## 1. 结论
 
-## 已查明的坑
+`dev/fetch-resources.sh` 一键备齐，`dev/build-local.sh` 一键打包。
 
-- `python3 - <<'PY'` 已占用 stdin，脚本里不能再 `| python3 -` 读管道；
-  改由 Python 自己调 `adb`，或从文件读。
-- 脱敏字段：`ro.boot.serialno`、`ro.serialno`、`ro.build.uuid` 系列、
-  `ro.boot.vbmeta.device/digest`、`gsm.sim.*`。`ro.vendor.build.fingerprint`
-  是机型级、非设备唯一，保留。
+输入只分两类：
+
+| 类别 | 文件 | 处理 |
+| --- | --- | --- |
+| 能从基线得到 | `framework-res.apk`、stock `recovery.img`、`aw8697_haptic.bin`、两个 `props` 快照 | 现场提取或合成 |
+| 不能从基线得到 | `org.codeaurora.ims.apk`、donor TWRP、默认字体 | release `resources-v1` 下载并校验 sha256 |
+
+## 2. 可推导的输入
+
+- `framework-res.apk`：GSI 是 ext4，`debugfs -R "dump ..."` 直接取；EROFS 才用
+  `dump.erofs --cat`。0.4 s。
+- stock `recovery.img`：OTA 里就是普通文件，软链到 `firmware-update/recovery.img`。
+- `aw8697_haptic.bin`：OTA 的 `vendor` 是 EROFS，先用转换器的
+  `extract_partition` 把 16 段 `vendor.new.dat` 拼成 1.6 GiB 镜像，再
+  `dump.erofs --cat --path=/firmware/aw8697_haptic.bin`。sha256 与设备上的副本
+  一致。拼镜像约 8–18 s，用完即删。
+- 两个 `props` 快照：OTA `vendor` 的 `/build.prop` 提供平台、VNDK、指纹、
+  `ro.product.vendor.*`；GSI 的 `/system/product/etc/build.prop` 提供 release、
+  SDK、`ro.crdroid.*`；`androidboot.hardware` 从
+  `firmware-update/vendor_boot.img` 的 bootconfig 取。合成结果约 10–14 个键，
+  正好覆盖两个 profile 的匹配条件。
+
+## 3. 合成的验证
+
+用合成 props 跑：
+
+- `gsi-adapt probe`：`device: 2022 taro vndk=32`，
+  `gsi: release=17 sdk=37 crdroid=13.1`，45 项 overlay change。
+- `recovery-patch --dry-run`：donor / stock / kernel 三个 sha256 全部命中。
+
+合成的代价是快照只有匹配所需的键，报告里 `persist.dbg.*` 之类的运行期属性显示
+`(unset)`；不影响产物。需要完整快照时 `--from-device` 走 `adb shell getprop`，
+脚本清空序列号、`ro.build.uuid` 系列、`ro.boot.vbmeta.device/digest` 与
+`gsm.sim.*`。
+
+## 4. release `resources-v1`
+
+三个 asset，都带 sha256：
+
+| 文件 | 来源 |
+| --- | --- |
+| `org.codeaurora.ims.apk` | TrebleApp 运行时下载的 PHH 签名高通 IMS |
+| `recovery-taro-20260906.img` | `lingqiqi5211/twrp_device_xiaomi_taro` 的 TWRP 3.7.1 |
+| `porsche-none.ttf` | [ayss2188/porsche-font](https://github.com/ayss2188/porsche-font)、[ayss2188/custom-font-switcher](https://github.com/ayss2188/custom-font-switcher) |
+
+`porsche-none.ttf` 的 `name` 表是 `PorscheSans-Regular`，属专有字体；上游仓库
+未声明字体许可。release 说明里已写明来源与这一点。
+
+## 5. 踩过的坑
+
+- `python3 - <<'PY'` 已占用 stdin，脚本里不能再 `| python3 -` 读管道；改由
+  Python 自己调 `adb`，或从文件读。
+- `scratch()` 用 `$(...)` 调用会进子 shell，`WORK_FILES` 或 `WORK_DIR` 的赋值
+  传不回父 shell，临时目录残留。改为先 `make_work_dir`，`scratch` 只打印路径。
+- 临时目录用 `mktemp -d` 随机名，`cleanup` 只删自己创建的那个目录，避免
+  `rm -rf` 误伤。
 - `build-local.sh` 的 `--recovery` 指向 recovery-patch 的产物，首次 `--dry-run`
-  时该文件还不存在，ota2fastboot 会直接 abort；已改成 dry-run 且文件缺失时省略。
-- `debugfs` 读 ext4 GSI 直接 `dump` 即可；EROFS 才需要 `dump.erofs --cat`。
+  时该文件还不存在，`ota2fastboot` 会直接 abort；已在 dry-run 且文件缺失时省略。
+- 镜像文件系统不能只看扩展名：GSI 是 ext4，OTA `vendor` 是 EROFS，同一个脚本
+  要按 magic 分派。
 
-## 验证
+## 6. 验证
 
-- `./dev/fetch-resources.sh`：六项输入全部 `ok`。
-- `gsi-adapt probe`：用 A17 新快照匹配 profile，45 项 change。
-- `recovery-patch --dry-run`：donor/stock/kernel 三个 sha256 全部命中。
-- `./.agents/scripts/build-local.sh --dry-run`：规划通过。
-- 真实构建：产出 `overrides/` 三个 domain 与 recovery 镜像，打包 6.1 GiB。
-- 单测：gsi-adapt 44、recovery-patch 17、根 17，全过。
+- `./dev/fetch-resources.sh`：8 项输入全部 `ok`，无临时目录残留。
+- `./dev/fetch-resources.sh --check`：缺文件时以明确路径失败。
+- `./dev/fetch-resources.sh --from-device`：952 行快照，序列号与 UUID 已清空。
+- `./dev/build-local.sh --dry-run`：规划通过。
+- `./dev/build-local.sh`：真实构建产出 6.1 GiB 刷机包。
+- 单测：gsi-adapt 44、recovery-patch 17、font-patch 46、根 17，全过。
 
-## 未验证
+## 7. 未验证
 
-- 新 release 在其他机器上的下载（本机已缓存）。
-- A17 设备快照的电池 uevent 需 root 才能读，未纳入自动流程。
+- 在另一台机器上从零跑 `fetch-resources.sh`（本机已有缓存，只验证了下载分支）。
+- `--from-device` 在 recovery 环境下的 `getprop`（只在正常系统里试过）。
+- 合成 props 的电池字段缺失，`gsi-adapt probe --battery-uevent` 仍需真机
+  （读 `/sys/class/power_supply/battery/uevent` 要 root）。
