@@ -1,13 +1,15 @@
-# tools/gsi-adapt 机型适配层（power_profile + display）
+# tools/gsi-adapt 机型适配层（power_profile + display + ims）
 
-> 本文为本地开发记录，设备序列号与本机绝对路径不写入正文；实施中的产物放在
-> `.agents/works/gsi-adapt/`，一次性文件放 `.agents/works/gsi-adapt/tmp/`。
+> 本文为本地开发记录，设备序列号与本机绝对路径不写入正文。
 
-日期：2026-12-04
+日期：2026-12-04（power_profile / display）、2026-12-08（ims、合并为单 overlay）
 状态：power_profile 实现、单测、runtime overlay 与静态刷入验证完成；设备开机后
 overlay 已启用并映射到 `xml/power_profile`，实际耗电统计效果尚未长期观察。
 display domain 的最低亮度与斜坡已解决并刷入验证；自动亮度“自动模式下拖低滑块后
 不升亮”未解决，已暂缓，等后续新方案再修（见第 9 节）。
+ims domain 实现、单测与产物构建完成；init 通道与 IMS 栈的实机刷入验证未做
+（设备 `/system` 只读、内核不支持 overlay），见第 11 节。
+第 12 节记录设备侧电话 / 短信 / 4G 的排查结论，属诊断背景，不是工具产物。
 目标目录：`tools/gsi-adapt/`
 
 ## 1. 目标
@@ -17,7 +19,8 @@ display domain 的最低亮度与斜坡已解决并刷入验证；自动亮度�
 - 输入设备 getprop 快照、GSI 的 `framework-res.apk`、机型 profile；
 - 输出可直接交给 `ota2fastboot --overrides DIR` 的目录，不直接改镜像；
 - 首项只做电池与充电相关的 `power_profile`；2026-12-04 追加显示 domain
-  （最低亮度、自动亮度），后续音频、传感器等复用同一框架；
+  （最低亮度、自动亮度），2026-12-08 追加 `ims` domain（IMS APK 与属性预设），
+  后续音频、传感器等复用同一框架；
 - 一个工具、一个 profile，内部按 domain 分模块，不为每个硬件项新建工具；
 - 与 `tools/recovery-patch/profiles` 同构：`profiles/<设备>-<GSI>/`、设备与 GSI
   匹配、目标文件校验、`--dry-run`、report/json，不匹配直接拒绝。
@@ -209,6 +212,7 @@ runtime overlay（不刷机）：
   --profile pd2172f-a16-crdroid \
   --device-props props.txt \
   --framework-res gsi-framework-res.apk \
+  --ims-apk org.codeaurora.ims.apk \
   --output overrides \
   --keystore gsi-adapt.p12
 
@@ -219,6 +223,9 @@ python3 -m ota2fastboot <update-full> \
   --avb-key avb.pem \
   --output out/<package>
 ```
+
+`props.txt`、`framework-res.apk` 与 `org.codeaurora.ims.apk` 都由
+`./dev/fetch-resources.sh` 备齐，无需连手机。
 
 单测：
 
@@ -441,4 +448,255 @@ overlay 后同一 target 上叠了两层优先级，启用、停用与排查都�
 `integer/config_brightness_ramp_rate_slow` 等条目，manifest 的
 `overlay targetPackage='android' priority='500' isStatic='true'` 不变，大小仍为
 12705 字节（与原 power 包相同，display 资源只增加了几百字节的 arsc）。
+
+## 11. ims domain：让产物刷完就能打电话
+
+> 2026-12-08 追加，原独立记录 `docs/notes/ims-preset/` 已并入本节。
+> 设备侧的前置排查见第 12 节。
+
+### 11.1 目标
+
+让 `ota2fastboot --overrides` 的产物刷完就能打电话、发短信、用 4G，不必再进
+TrebleApp 手动勾选。原始设想的三项：
+
+1. 安装 Qualcomm IMS APK（`org.codeaurora.ims`）。
+2. 开 TrebleApp 的 “Request IMS network”。
+3. 开 TrebleApp 的 “Force the presence of 4G Calling setting”。
+
+### 11.2 设备事实（crDroid 13.1 / Android 17 / SDK 37）
+
+- 内核 5.10.233，LTE 46000 CMCC，voice/data `IN_SERVICE`，IMS APN `CONNECTED`，
+  电话、短信、4G 数据均实测可用。
+- `org.codeaurora.ims` 装在 `/data/app`，`privateFlags` 含 `PRIVILEGED`，
+  `sharedUser=android.uid.phone`，SELinux 域 `radio`，进程 user `radio`。
+- 该包未进 `priv-app` 却拿到特权，是因为 GSI 的 `services.jar` 里有
+  `PackageManagerServiceUtils.doesSignatureMatchPHH()`：PHH TrebleDroid 签名
+  （以及 Langsdorff 签名）被当作平台签名，`ScanPackageUtils` 据此
+  `setSignedWithPlatformKey`，`SELinuxMMAC` 把 seinfo 置为 `platform`。
+- `org.codeaurora.ims` 的签名确实是 `CN=TrebleDroid, O=TrebleDroid`，
+  SHA-256 `9f6b1fac…`，与 `PHH_SIGNATURE` 常量一致。
+- 当前属性：`persist.sys.phh.ims.caf=true`、`aosp=false`、`floss=false`、
+  `sec=false`、`persist.vendor.vilte_support=0`、
+  `persist.dbg.volte_avail_ovr=1`、`wfc_avail_ovr=1`、`allow_ims_off=1`。
+- `/data/property/persistent_properties` 里确实存有这三个 `persist.dbg.*`。
+
+### 11.3 属性通道的选择
+
+`persist.dbg.volte_avail_ovr` / `wfc_avail_ovr` 在
+`plat_property_contexts` 里是 `telephony_config_prop`；`persist.dbg.allow_ims_off`
+没有精确条目，落 `default_prop`。
+
+`plat_sepolicy.cil` 的授权情况：
+
+| 域 | telephony_config_prop | default_prop | system_prop |
+| --- | --- | --- | --- |
+| `init` | 由 `allow init property_type (set)` 覆盖 | 同左 | 同左 |
+| `vendor_init` | 有 | 无 | 无 |
+| `system_app` | 无（在 system_ext 策略里才有） | 无 | 有 |
+
+结论：想三项都写，只有 `init` 一个域能全包。
+
+于是不碰 `build.prop`（需要整文件替换、余量与格式都不可靠），改用一个
+`product/etc/init/*.rc`：
+
+- `init` 会解析 `/product/etc/init`（`LoadBootScripts`），设备上的
+  `/system/product/etc/init/gapps.rc` 就是现成例子：它 `setprop
+  ro.com.google.gmsversion 17_202606`，`getprop` 读到的正是该值，说明 product 侧
+  rc 确实被执行、`init` 域确实能写属性。
+- 触发器用 `on load_persist_props_action`。`init.rc` 在 `post-fs-data` 里先
+  `load_persist_props`，紧接着 `trigger load_persist_props_action`，所以脚本在
+  `/data/property` 装载之后执行，能覆盖上一轮的持久值。
+- `init` 的 `setprop` 走 `InitPropertySet` → `HandlePropertySetNoSocket`，不带
+  socket，`PropertySet` 里 `socket && persistent_properties_loaded` 不成立，因此
+  不会写回 `/data/property`；每次开机重新下发即可。
+
+### 11.4 “Request IMS network” 不预设
+
+它是 TrebleApp 的 SharedPreferences 布尔值（`key_ims_request_network`），不是属性，
+构建期只能改 XML，而 `/data/data/.../shared_prefs` 属于用户数据，overrides 碰不到。
+
+已实测：IMS PDN 由 telephony 自己建。`DataNetworkController` 的
+`mImsDataNetworkState` 由带 IMS 能力的 `DataNetwork` 驱动，`ApnIms` 自行
+`addCapability(4)`；`dumpsys connectivity` 里 `me.phh.treble.app` 的
+REQUEST 212 只是额外监听者，不是 PDN 的前提。因此该开关非必需。
+
+“Use the AOSP IMS stack” 与 CAF 栈二选一：打开后 `ImsStack`
+（`/system/system_ext/priv-app/ImsStack`）接管，`--ims-apk` 装的 CAF 栈不再使用。
+本工具按 CAF 栈预设，不动 AOSP 栈。
+
+### 11.5 实现
+
+- 新模块 `gsi_adapt/ims.py`：读 APK 包名（`aapt2 dump badging`）、校验属性名与值、
+  生成 rc、给出 changes 与警告。
+- `patch.py` 增加 `write_bytes()`，`write_overrides()` 改为薄封装。
+- `cli.py`：`--domain` 增加 `ims`；`--ims-apk`；`--framework-res` 改为按需
+  （只构建 ims 时不需要）；构建循环支持一个 domain 多文件输出；report/json 增加
+  `outputs` 列表。
+- profile 增加 `ims` 段：`apk_dir`、`init_rc`、`properties`。
+- profile 的 `gsi` 段补上 17 / 37 / 13.，因为 A17 已验证可用。
+
+产物（与第 10 节的合并 overlay 同一目录）：
+
+```
+overrides/
+├── product/overlay/dev.gsiadapt.pd2172f.apk        # power_profile + display
+├── product/app/org.codeaurora.ims/org.codeaurora.ims.apk
+└── product/etc/init/gsi-adapt-ims.rc
+```
+
+rc 内容：
+
+```
+on load_persist_props_action
+    setprop persist.dbg.volte_avail_ovr 1
+    setprop persist.dbg.wfc_avail_ovr 1
+    setprop persist.dbg.allow_ims_off 1
+```
+
+### 11.6 验证
+
+已做：
+
+- `python3 -m unittest discover -s tools/gsi-adapt/tests`：43 项通过（当轮；现在 44）。
+- `python3 -m unittest discover -s tests`：17 项通过。
+- 用真实 `org.codeaurora.ims.apk` 与设备 getprop 快照实际构建，产出合并后的
+  `product/overlay/dev.gsiadapt.pd2172f.apk`、`product/app/org.codeaurora.ims/...` 与
+  `product/etc/init/gsi-adapt-ims.rc`；`--domain ims` 时不需要 `--framework-res`；
+  `--dry-run`、`--report`、`--json` 均正常。
+
+未做（设备条件不允许）：
+
+- 实机验证 rc 是否被 init 解析。设备 `/` 是只读 dm，`/system` 无法 remount；
+  原厂内核不支持 overlay，KernelSU 模块也挂不上。故只能用
+  `gapps.rc` 的同类证据间接支撑。
+- 刷机验证 IMS 栈与三个属性在全新安装上的效果。
+
+### 11.7 风险
+
+- rc 落在 `product/etc/init`，由 `init` 解析。若某 GSI 不解析该目录，属性不会生效；
+  此时 `getprop` 会显示缺失，属于易诊断的失败。
+- 装到 `product/app` 依赖 GSI 的 `doesSignatureMatchPHH`。换到没有该补丁的 GSI 时，
+  该包拿不到特权，需要把 profile 的 `apk_dir` 改成 `product/priv-app`。
+- APK 由用户通过 `--ims-apk` 提供，不进仓库；来源与签名需自行确认。默认从
+  release `resources-v1` 下载，见 [构建资源](../res-pipeline/notes.md)。
+- `persist.dbg.*` 是调试开关，覆盖了运营商对 VoLTE/WFC 能力的判断；IMS 注册失败时
+  设置里仍可能显示开关，需以 `dumpsys telephony.registry` 的实际注册状态为准。
+
+## 12. 设备侧排查：CMCC 电话 / 短信 / 4G
+
+> 2026-12-04 起，2026-12-08 收尾。原独立记录 `.agents/works/cmcc-telephony/`
+> 已并入本节。这是诊断背景，解释第 11 节为什么要预设 IMS。
+
+### 12.1 初始症状（crDroid 12.12 A16 GSI，干净数据）
+
+- `gsm.sim.state=LOADED,ABSENT`：SIM1 已识别，SIM2 无卡。
+- `persist.radio.multisim.config=dsds`，`ro.boot.opt_sim_count=2`。
+- `mServiceState`：voice/data 均 `OUT_OF_SERVICE`，CS/PS WWAN `DENIED`，
+  RAT 为 GSM/GPRS，MCC 460 MNC 20，`availableServices=[EMERGENCY]`。
+- `mobile_data=0`，APN 查询为空（清数据后未 provisioning）。
+- `persist.sys.phh.ims.caf=false`；`cafims_telephony` overlay 已启用。
+
+### 12.2 根因一：allowed network types 不含 LTE
+
+- `cmd phone get-allowed-network-types-for-users -s 0` 只返回
+  `GPRS|EDGE|UMTS|HSDPA|HSUPA|HSPA|HSPA+|GSM`，没有 LTE。
+- 因此 modem 只在 2G/3G 扫描，落在 GSM 46020 上，CS/PS 都被
+  `REG_DENIED_EM`，`reasonForDenial=NONE`（RIL 缺失败原因）。
+- 修正：`cmd phone set-allowed-network-types-for-users -s 0
+  11001111101111111111`（NR|LTE|CDMA|EVDO|GSM|WCDMA，二进制格式）。
+- 结果：立即注册 LTE 46000 CMCC，`IN_SERVICE`，
+  `getRilVoiceRadioTechnology=14(LTE)`，`availableServices=[VOICE,SMS,VIDEO]`，
+  带宽 20 MHz，Band 3，TAC 34566。
+
+### 12.3 根因二：数据已连上，但被运营商侧拦截
+
+- `rmnet_data1` 拿到 `10.34.227.140/29`，网关 `10.34.227.141`，
+  DNS `218.202.3.3/218.202.4.4`，APN `cmnet`，state CONNECTED。
+- DNS 可解析；`curl http://connectivitycheck.gstatic.com/generate_204`
+  返回 302，`Location: http://wap.yn.10086.cn/charge2021/charge/offer-flowfree?...`。
+- `https://www.baidu.com` 返回 000，TCP 443 不通。
+- 判断：设备侧数据链路正常，是 SIM 侧流量/套餐被 CMCC 重定向，
+  非 GSI 问题；需用户查 10086 或换有流量的卡验证。
+
+### 12.4 根因三：没有 IMS APK，VoLTE 不可用
+
+- `pm list packages` 无 `me.phh.ims`、无 `com.qti.ims` / `org.codeaurora.ims`。
+- `cmd phone ims get-ims-service -c/-d` 输出为空。
+- 拨 1008611 后 `GET_CURRENT_CALLS` 为 CS `DIALING`，30 秒不前进；
+  日志 `ImsService not up yet - timeout waiting for connection`。
+- 设备存在 AIDL 服务 `vendor.qti.hardware.radio.ims.IImsRadio/imsradio0`，
+  TrebleApp 会选择 `ims-caf-s.apk`（Qualcomm S+ vendor）。
+- 原厂固件 `system_ext/priv-app/ims/ims.apk` 也是 `org.codeaurora.ims`，
+  但依赖 `qti-telephony-hidl-wrapper`、`qti-telephony-utils`、`ims-ext-common`
+  三个 system_ext/product Java 库，GSI 上没有；暂不采用。
+- phh `ims-caf-s.apk` 是自包含的，但 manifest 带
+  `sharedUserId="android.uid.phone"`，与 crDroid release key 不匹配，
+  `adb install` 报 `INSTALL_FAILED_SHARED_USER_INCOMPATIBLE`。
+
+### 12.5 根因四：欠费/停机（当时高概率，后由用户确认）
+
+- IMS 进程正常启动、AIDL HAL 连通后，`REQUEST_IMS_REGISTRATION_STATE`
+  返回 `state: 2`（未注册），`radioTech: 2147483647`（无效），`errorCode: 0`。
+- 数据链路正常但 HTTP 302 跳充值页，HTTPS 公网返回 000；`rmnet_data1` 有 IP。
+  链路层未断，是运营商侧拦截。
+- CS 呼叫卡 `DIALING`、IMS 注册不上、数据被充值页拦截，三者共同指向
+  SIM 欠费/停机。欠费状态下无法区分 GSI 与运营商问题。
+
+### 12.6 改造 phh IMS APK 的边界（已放弃）
+
+- TrebleApp 的 `key_ims_install_apn` 下载的正是 `ims-caf-s.apk`，
+  同样带 `sharedUserId="android.uid.phone"`，绕不开签名冲突。
+- 去掉 `sharedUserId`/`persistent`/`coreApp`/`singleUser` 后用自签名安装，
+  Android 会拒绝绑定（`not exported from uid`）；再去掉 `coreApp` 后才可绑定。
+- 普通 app 域访问 vendor IMS HAL 需 permissive（SELinux `find` 被拒）。
+- 还可运行的前提：`READ_PHONE_STATE` 手动授予；patch 两处跨用户广播
+  （`ImsServiceStateReceiver.showHDIcon`、`ImsServiceSub.sendBroadcastForDisconnected`）。
+- 即使跑到注册状态机，`MODIFY_PHONE_STATE` / `INTERACT_ACROSS_USERS_FULL`
+  是 radio 域特权，普通 app 补不齐（Binder 抛 SecurityException）。
+- 干净落地需 crDroid 平台私钥签成系统/radio 应用。本地只有 phh test key，
+  无 crDroid 私钥，此路暂不可行。改走第 11 节的“用 PHH 签名 APK + 依赖
+  `doesSignatureMatchPHH`”路线。
+
+### 12.7 SMSC 强制设置（2026-12-07）
+
+- 原值：`RILJ GET_SMSC_ADDRESS` → `"+8613800871500",145`（带引号与 TON/NPI 后缀，
+  由 modem/NV 提供，不是 SIM 里读出来的空值）。
+- Android 16 的写入接口已从 `IIccSmsInterfaceManager` 换成
+  `ISms.setSmscAddressOnIccEfForSubscriber(String smsc, int subId, String callingPkg)`，
+  实现走 `SmsController` → `IccSmsInterfaceManager.setSmscAddressOnIccEf`。
+- 格式要求（实测）：裸 `8613800877500`、`+8613800877500` 都被 RIL 拒成
+  error 56 `INVALID_SMS_FORMAT`；必须给 `"8613800877500",145` 这种带引号 +
+  类型后缀的形式。
+- 结果：`SET=true`，随后 `GET_SMSC_ADDRESS` 返回 `"+8613800877500",145`。
+- `persist.sys.phh.patch_smsc` 保持 `false`。该 patch 只按逗号切第二段，
+  对 `"号码",145` 会取到 `145`，开启反而破坏取值。
+- 工具：`app_process` 跑的小 Java 类，需 KernelSU root，因为写 SMSC 要
+  `MODIFY_PHONE_STATE`。
+- 重启持久性已验证：写入后重启（uptime 归零），后续多次 `GET_SMSC_ADDRESS`
+  仍是 `"+8613800877500",145`，说明 modem 确实写进了 SIM EF_SMSC，不需要
+  每次开机重跑。
+- 注意：框架侧 `getSmscAddressFromIccEfForSubscriber` 对这种带 `,145` 后缀的格式
+  解析失败，返回空串；判断真实值只能看 `RILJ GET_SMSC_ADDRESS` 与
+  `PHH: Got weird SMSC` 日志。
+
+### 12.8 收尾：A17 GSI + PHH IMS（2026-12-08）
+
+- 换用 crDroid 13.1 GSI（`crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img`）。
+- GSI：Android 17 / SDK 37；`system` 按 GSI 需求设为 3.5 GiB。
+- 固件内核仍是 `5.10.233`。构建时按 Android 17 → 5.15 的规则给出警告，但设备
+  实际正常启动，未停在 `bpfloader`；`check_kernel` 的提示已改为“可能仍能启动，
+  但依赖新内核的功能可能缺失”，README 两语同步。
+- 在 PHH Treble Settings 内安装 IMS（`org.codeaurora.ims`），启用请求 IMS、
+  4G 优先等选项；`persist.sys.phh.ims.caf=true`。
+- 网络：LTE 46000 CMCC，voice/data 均 `IN_SERVICE`，Band 3，20 MHz。
+- IMS：中国移动 IMS APN `state: CONNECTED`，IPv4v6，P-CSCF 为 IPv6 地址。
+- 结果：电话（1008611 呼出）、短信收发、4G 数据均已由用户实测可用。
+- 已回退的临时改动：`setenforce 1`、卸载测试 APK、删 KernelSU 模块
+  `cmcc_ims`、删测试用 `hidden_api_policy*`；未改 IMEI、未刷 modem、未清数据。
+
+### 12.9 结论
+
+设备侧的三个问题（网络类型、运营商拦截、缺 IMS APK）都排查清楚了；真正的修复
+只有两条：让 telephony 允许 LTE，以及装上能被当作平台签名的 IMS APK。前者是
+用户设置，后者已固化成第 11 节的 ims domain。
 

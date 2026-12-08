@@ -13,6 +13,5 @@
 | [替换 recovery 分区（--recovery IMG）](recovery-arg/notes.md) | 2026-12-02 | 实现完成；单元测试与离线重签验证通过，未用真实 OTA 完整构建 |
 | [iQOO 9 Pro TWRP 移植与修复](twrp-port/notes.md) | 2026-12-03 | 移植完成；触摸、亮度、电量、MTP、Wi-Fi、振动、恢复默认设置与 Wi-Fi 易失化实机验证通过 |
 | [recovery-patch 工具规格与实现](recovery-patch/notes.md) | 2026-12-03 | 实现完成；离线校验、实机刷入与 TWRP 功能验证通过 |
-| [gsi-adapt 机型适配层（power_profile + display）](gsi-adapt/notes.md) | 2026-12-04 | power_profile 验证通过；display 最低亮度与斜坡已解决，自动亮度拖低后不升亮暂缓 |
-| [gsi-adapt 的 IMS 预设](ims-preset/notes.md) | 2026-12-08 | 实现、单测与产物构建完成；init 通道与 IMS 栈的实机验证因设备只读、内核无 overlay 未做 |
+| [gsi-adapt 机型适配层（power_profile + display + ims）](gsi-adapt/notes.md) | 2026-12-08 | power_profile 与 display 最低亮度/斜坡验证通过，自动亮度拖低后不升亮暂缓；ims domain 构建完成、实机刷入未验证；附设备侧 CMCC 电话/短信/4G 排查结论 |
 | [gsi-adapt / recovery-patch 的构建资源](res-pipeline/notes.md) | 2026-12-08 | 提取、合成与下载脚本完成；属性快照可离线合成，release `resources-v1` 已发布，端到端真实构建通过 |
