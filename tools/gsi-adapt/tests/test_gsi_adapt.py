@@ -17,8 +17,11 @@ for path in (str(TOOL_DIR), str(REPO_ROOT)):
         sys.path.insert(0, path)
 
 from gsi_adapt import cli  # noqa: E402
+from gsi_adapt import ims  # noqa: E402
 from gsi_adapt.errors import GsiAdaptError  # noqa: E402
-from gsi_adapt.patch import write_overrides  # noqa: E402
+from gsi_adapt.ims import diff as diff_ims  # noqa: E402
+from gsi_adapt.ims import plan, properties, render_rc  # noqa: E402
+from gsi_adapt.patch import write_bytes, write_overrides  # noqa: E402
 from gsi_adapt.power import (  # noqa: E402
     PowerProfile,
     apply,
@@ -371,6 +374,71 @@ class OverridesTest(unittest.TestCase):
             with self.assertRaises(GsiAdaptError):
                 write_overrides(apk, relative, output, force=False)
             write_overrides(apk, relative, output, force=True)
+
+    def test_write_bytes_rejects_existing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "overrides"
+            relative = "product/etc/init/gsi-adapt-ims.rc"
+            written = write_bytes(b"on boot\n", relative, output, force=False)
+            self.assertEqual(written.size, 8)
+            self.assertEqual(
+                (output / relative).read_bytes(), b"on boot\n"
+            )
+            with self.assertRaises(GsiAdaptError):
+                write_bytes(b"other\n", relative, output, force=False)
+            write_bytes(b"other\n", relative, output, force=True)
+
+
+class ImsTest(unittest.TestCase):
+    SECTION = {
+        "apk_dir": "product/app",
+        "init_rc": "product/etc/init/gsi-adapt-ims.rc",
+        "properties": {
+            "persist.dbg.volte_avail_ovr": "1",
+            "persist.dbg.wfc_avail_ovr": "1",
+        },
+    }
+
+    def test_render_rc_runs_after_persist_props(self) -> None:
+        text = render_rc(self.SECTION)
+        self.assertIn("on load_persist_props_action", text)
+        self.assertIn("    setprop persist.dbg.volte_avail_ovr 1", text)
+        self.assertNotIn("vendor_init", text.split("on load_persist_props_action")[1])
+
+    def test_properties_reject_unsafe_names(self) -> None:
+        for name in ("bad name", "with=equals", ""):
+            with self.assertRaises(GsiAdaptError):
+                properties({"properties": {name: "1"}})
+        with self.assertRaises(GsiAdaptError):
+            properties({"properties": {}})
+        with self.assertRaises(GsiAdaptError):
+            properties({"properties": {"persist.a": "1\n2"}})
+
+    def test_plan_without_apk_warns_but_writes_rc(self) -> None:
+        result = plan(self.SECTION, None, {})
+        self.assertEqual(len(result["outputs"]), 1)
+        self.assertEqual(result["outputs"][0]["relative"], self.SECTION["init_rc"])
+        self.assertIsNone(result["outputs"][0]["path"])
+        self.assertEqual(len(result["warnings"]), 1)
+        self.assertIn("--ims-apk", result["warnings"][0])
+
+    def test_plan_with_apk_uses_its_package_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "ims.apk"
+            apk.write_bytes(b"apk")
+            with mock.patch.object(ims, "read_package_name", return_value="org.codeaurora.ims"):
+                result = plan(self.SECTION, apk, {})
+        relative = [item["relative"] for item in result["outputs"]]
+        self.assertIn("product/app/org.codeaurora.ims/org.codeaurora.ims.apk", relative)
+        self.assertIn("product/etc/init/gsi-adapt-ims.rc", relative)
+        self.assertEqual(result["changes"][0].kind, "apk")
+
+    def test_diff_reports_only_changed_properties(self) -> None:
+        props = {"persist.dbg.volte_avail_ovr": "1"}
+        changes = diff_ims(props, self.SECTION)
+        keys = {change.key for change in changes}
+        self.assertNotIn("persist.dbg.volte_avail_ovr", keys)
+        self.assertIn("persist.dbg.wfc_avail_ovr", keys)
 
 
 class CliTest(unittest.TestCase):

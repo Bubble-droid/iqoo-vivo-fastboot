@@ -10,6 +10,7 @@ from .changes import Change
 from .display import diff as diff_display
 from .display import read_current as read_display_current
 from .display import validate as validate_display
+from .ims import diff as diff_ims
 from .power import PowerProfile, format_value, read_power_profile
 
 
@@ -127,6 +128,10 @@ def probe(
                 "this comes from the kernel/fuel gauge and cannot be changed by "
                 "an overlay"
             )
+    ims_section = profile.get("ims", {})
+    ims_changes: list[Change] = []
+    if ims_section:
+        ims_changes = diff_ims(props, ims_section)
     return {
         "profile": profile.get("name"),
         "device": {
@@ -147,6 +152,9 @@ def probe(
         "display": {
             "framework_res": str(framework_res),
             "changes": [asdict(change) for change in display_changes],
+        },
+        "ims": {
+            "changes": [asdict(change) for change in ims_changes],
         },
         "battery": battery,
         "warnings": warnings,

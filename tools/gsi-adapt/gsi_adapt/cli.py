@@ -17,8 +17,10 @@ from .display import read_current as read_display_current
 from .display import render_values_xml
 from .display import validate as validate_display
 from .errors import GsiAdaptError, ProfileMismatch
+from .ims import diff as diff_ims
+from .ims import plan as plan_ims
 from .log import Log
-from .patch import write_overrides
+from .patch import write_bytes, write_overrides
 from .power import apply, read_power_profile, render_xml
 from .probe import diff_power_profile, probe
 from .profile import (
@@ -31,7 +33,7 @@ from .profile import (
 from .rro import build_rro
 
 _PACKAGE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
-_DOMAINS = ("power", "display")
+_DOMAINS = ("power", "display", "ims")
 _DEFAULT_KEYSTORE = (
     Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     / "iqoo-vivo-fastboot"
@@ -45,7 +47,8 @@ def _parser() -> argparse.ArgumentParser:
         description=(
             "Adapt a GSI build to one device by generating files for "
             "`ota2fastboot --overrides DIR`. Supported domains: the framework "
-            "power profile (battery statistics) and display brightness."
+            "power profile (battery statistics), display brightness and the "
+            "IMS stack."
         ),
     )
     parser.add_argument("--version", action="version", version=__version__)
@@ -79,8 +82,10 @@ def _parser() -> argparse.ArgumentParser:
         child.add_argument(
             "--framework-res",
             type=Path,
-            required=True,
-            help="GSI framework-res.apk, also used as the aapt2 -I framework",
+            help=(
+                "GSI framework-res.apk, also used as the aapt2 -I framework; "
+                "required unless every selected domain is `ims`"
+            ),
         )
         child.add_argument(
             "--allow-mismatch",
@@ -138,6 +143,15 @@ def _parser() -> argparse.ArgumentParser:
         default=_DEFAULT_KEYSTORE,
         help=f"APK signing keystore (default: {_DEFAULT_KEYSTORE})",
     )
+    build_parser.add_argument(
+        "--ims-apk",
+        type=Path,
+        help=(
+            "IMS stack APK to install for the `ims` domain (for example the "
+            "Qualcomm `org.codeaurora.ims` build that TrebleApp downloads); "
+            "it is copied into the overrides directory, never into this repo"
+        ),
+    )
     return parser
 
 
@@ -164,12 +178,23 @@ def _run(args: argparse.Namespace, log: Log) -> int:
     domains = _selected_domains(getattr(args, "domain", "all"), profile)
     sections = {domain: _section(profile, domain) for domain in domains}
     for domain, section in sections.items():
+        if domain == "ims":
+            continue
         package = str(section.get("package", ""))
         if not _PACKAGE.match(package):
             raise GsiAdaptError(f"invalid {domain} overlay package name: {package!r}")
         int(section.get("priority", 500))
     sdks = profile.get("gsi", {}).get("sdks") or [36]
     target_sdk = int(sdks[0])
+
+    needs_framework = args.command == "probe" or any(
+        domain != "ims" for domain in domains
+    )
+    if needs_framework and args.framework_res is None:
+        raise GsiAdaptError(
+            "--framework-res is required for the power/display domains and "
+            "for probe"
+        )
 
     props = read_props(args.device_props)
     warnings, errors = check_device(profile, props)
@@ -197,15 +222,41 @@ def _run(args: argparse.Namespace, log: Log) -> int:
         log.warn(f"ignored mismatch: {error}")
 
     plans = [
-        _plan_domain(domain, sections[domain], args, target_sdk)
+        _plan_domain(domain, sections[domain], args, target_sdk, props)
         for domain in domains
     ]
+    for plan in plans:
+        warnings.extend(plan.get("warnings", []))
     if args.dry_run:
         _print_build_plan(profile, props, plans, args.json)
         return 0
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     for plan in plans:
+        written: list[dict[str, Any]] = []
+        if plan["domain"] == "ims":
+            for item in plan["outputs"]:
+                if item["text"] is not None:
+                    record = write_bytes(
+                        item["text"].encode("utf-8"),
+                        item["relative"],
+                        args.output,
+                        args.force,
+                    )
+                else:
+                    record = write_overrides(
+                        item["path"], item["relative"], args.output, args.force
+                    )
+                written.append(
+                    {
+                        "logical": record.logical,
+                        "target": item["target"],
+                        "size": record.size,
+                        "sha256": record.sha256,
+                    }
+                )
+            plan["written"] = written
+            continue
         with tempfile.TemporaryDirectory(
             prefix=".gsi-adapt-", dir=args.output.parent
         ) as work:
@@ -220,11 +271,18 @@ def _run(args: argparse.Namespace, log: Log) -> int:
                 static=not args.runtime,
                 target_sdk=target_sdk,
             )
-            written = write_overrides(
-                apk, plan["relative"], args.output, args.force
-            )
-        plan["sha256"] = written.sha256
-        plan["size"] = written.size
+            written = [
+                {
+                    "logical": plan["relative"],
+                    "target": plan["target"],
+                    **write_overrides(
+                        apk, plan["relative"], args.output, args.force
+                    ).__dict__,
+                }
+            ]
+        plan["written"] = written
+        plan["sha256"] = written[0]["sha256"]
+        plan["size"] = written[0]["size"]
 
     result = {
         "profile": profile.get("name"),
@@ -238,15 +296,19 @@ def _run(args: argparse.Namespace, log: Log) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         for plan in plans:
-            log.info(f"wrote {plan['target']} ({plan['size']} bytes)")
-            log.info(f"sha256 {plan['sha256']}")
+            for item in plan.get("written", []):
+                log.info(f"wrote {item['logical']} ({item['size']} bytes)")
+                log.info(f"sha256 {item['sha256']}")
         if args.runtime:
             log.info("next: install and enable each overlay for a quick test")
             for plan in plans:
-                log.info(f"  adb install -r {plan['target']}")
-                log.info(
-                    f"  adb shell cmd overlay enable --user 0 {plan['package']}"
-                )
+                for item in plan.get("written", []):
+                    if item["logical"].endswith(".apk"):
+                        log.info(f"  adb install -r {args.output / item['logical']}")
+                        log.info(
+                            f"  adb shell cmd overlay enable --user 0 "
+                            f"{plan.get('package')}"
+                        )
         else:
             log.info("next: pass this directory to `ota2fastboot --overrides`")
     return 0
@@ -261,7 +323,7 @@ def _selected_domains(requested: str, profile: dict[str, Any]) -> list[str]:
         domain for domain in _DOMAINS if isinstance(profile.get(_section_name(domain)), dict)
     ]
     if not selected:
-        raise GsiAdaptError("profile has no power_profile or display section")
+        raise GsiAdaptError("profile has no power_profile, display or ims section")
     return selected
 
 
@@ -281,7 +343,26 @@ def _plan_domain(
     section: dict[str, Any],
     args: argparse.Namespace,
     target_sdk: int,
+    props: dict[str, str],
 ) -> dict[str, Any]:
+    if domain == "ims":
+        built = plan_ims(section, args.ims_apk, props)
+        outputs = [
+            {
+                "relative": item["relative"],
+                "target": str(args.output / item["relative"]),
+                "text": item["text"],
+                "path": item["path"],
+            }
+            for item in built["outputs"]
+        ]
+        return {
+            "domain": domain,
+            "changes": built["changes"],
+            "warnings": built["warnings"],
+            "outputs": outputs,
+        }
+
     package = str(section.get("package", ""))
     priority = int(section.get("priority", 500))
     output_package = package + (".runtime" if args.runtime else "")
@@ -320,20 +401,34 @@ def _plan_domain(
         "relative": relative,
         "target": str(target),
         "changes": changes,
+        "warnings": [],
         "files": files,
         "values_xml": values_xml,
+        "outputs": [
+            {"relative": relative, "target": str(target), "text": None, "path": None}
+        ],
     }
 
 
 def _public_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    written = plan.get("written") or []
     return {
         "domain": plan["domain"],
-        "package": plan["package"],
-        "priority": plan["priority"],
-        "output": plan["target"],
-        "sha256": plan.get("sha256"),
-        "size": plan.get("size"),
+        "package": plan.get("package"),
+        "priority": plan.get("priority"),
+        "output": plan["outputs"][0]["target"] if plan["outputs"] else None,
+        "outputs": [
+            {
+                "path": item["target"],
+                "sha256": item.get("sha256"),
+                "size": item.get("size"),
+            }
+            for item in written
+        ],
+        "sha256": written[0].get("sha256") if len(written) == 1 else None,
+        "size": written[0].get("size") if len(written) == 1 else None,
         "changes": [change.__dict__ for change in plan["changes"]],
+        "warnings": plan.get("warnings", []),
     }
 
 
@@ -353,6 +448,10 @@ def _print_probe(result: dict[str, Any], as_json: bool) -> None:
     display_changes = result["display"]["changes"]
     print(f"display changes: {len(display_changes)}")
     for change in display_changes:
+        print(f"  {change['key']}: {change['current']} -> {change['target']}")
+    ims_changes = result["ims"]["changes"]
+    print(f"ims changes: {len(ims_changes)}")
+    for change in ims_changes:
         print(f"  {change['key']}: {change['current']} -> {change['target']}")
     battery = result.get("battery")
     if battery:
@@ -385,9 +484,9 @@ def _print_build_plan(
         "plans": [
             {
                 "domain": item["domain"],
-                "package": item["package"],
-                "priority": item["priority"],
-                "output": item["target"],
+                "package": item.get("package"),
+                "priority": item.get("priority"),
+                "outputs": [entry["target"] for entry in item["outputs"]],
                 "changes": [change.__dict__ for change in item["changes"]],
             }
             for item in plans
@@ -398,13 +497,18 @@ def _print_build_plan(
         return
     print(f"profile: {plan['profile']}")
     for item in plans:
-        print(
-            f"{item['domain']}: package={item['package']} "
-            f"priority={item['priority']} output={item['target']}"
-        )
+        if item["domain"] == "ims":
+            print(f"ims: outputs={len(item['outputs'])}")
+        else:
+            print(
+                f"{item['domain']}: package={item['package']} "
+                f"priority={item['priority']} output={item['outputs'][0]}"
+            )
         print(f"  changes: {len(item['changes'])}")
         for change in item["changes"]:
             print(f"    {change.key}: {change.current} -> {change.target}")
+        for warning in item.get("warnings", []):
+            print(f"  warning: {warning}")
 
 
 def _write_report(
@@ -427,13 +531,15 @@ def _write_report(
         "",
     ]
     for plan in result["plans"]:
+        lines += [f"## {plan['domain']}", ""]
+        if plan.get("package"):
+            lines.append(f"- package: `{plan['package']}`")
+        for item in plan.get("outputs") or []:
+            lines.append(f"- output: `{item['path']}`")
+            if item.get("sha256"):
+                lines.append(f"- sha256: `{item['sha256']}`")
+                lines.append(f"- size: {item['size']} bytes")
         lines += [
-            f"## {plan['domain']}",
-            "",
-            f"- package: `{plan['package']}`",
-            f"- output: `{plan['output']}`",
-            f"- sha256: `{plan['sha256']}`",
-            f"- size: {plan['size']} bytes",
             "",
             "| key | current | target |",
             "| --- | --- | --- |",

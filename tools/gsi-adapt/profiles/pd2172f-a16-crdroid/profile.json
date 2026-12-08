@@ -8,10 +8,10 @@
     "models": ["I2022", "2022"]
   },
   "gsi": {
-    "releases": ["16"],
-    "sdks": ["36"],
-    "crdroid_versions": ["16."],
-    "crdroid_build_versions": ["12."]
+    "releases": ["16", "17"],
+    "sdks": ["36", "37"],
+    "crdroid_versions": ["16.", "17."],
+    "crdroid_build_versions": ["12.", "13."]
   },
   "power_profile": {
     "package": "dev.gsiadapt.pd2172f.power",
@@ -105,6 +105,15 @@
       ],
       "config_screenBrightnessBacklight": [4, 255],
       "config_screenBrightnessNits": [2.0, 800.0]
+    }
+  },
+  "ims": {
+    "apk_dir": "product/app",
+    "init_rc": "product/etc/init/gsi-adapt-ims.rc",
+    "properties": {
+      "persist.dbg.volte_avail_ovr": "1",
+      "persist.dbg.wfc_avail_ovr": "1",
+      "persist.dbg.allow_ims_off": "1"
     }
   }
 }
