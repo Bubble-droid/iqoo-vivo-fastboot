@@ -698,6 +698,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/resign.ps1` | 修改镜像后的 AVB 重签模板 |
 | `scripts/windows/*.cmd` | 绕过执行策略的启动器 |
 | `dev/build.sh` | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 tools 步骤；个人默认值放在未跟踪的本地脚本里 |
+| `dev/fetch-resources.sh` | 备齐 `tools/gsi-adapt` 与 `tools/recovery-patch` 的构建输入：从 OTA/GSI 提取、下载 release 资源、脱敏设备快照 |
 | `tools/` | 独立辅助工具，清单与用法见 [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | 已归档的开发记录：目标、过程、结论与验证，索引见 [`docs/notes/README.md`](docs/notes/README.md) |
 | `out/` | 生成的线刷包（git 忽略） |
@@ -705,6 +706,8 @@ $env:SKIP_MODEL_CHECK = "1"
 `tools/` 下的工具不属于转换流程，清单与用途见 [`tools/README.md`](tools/README.md)。
 
 `dev/build.sh` 是一个不带机型默认值的通用封装：参数原样转给 `ota2fastboot`；`--tool '工具名 参数…'` 在构建前按命令行顺序运行 `tools/<工具名>/<工具名>`，参数串里的 `{package}`、`{gsi}`、`{overrides}`、`{output}` 替换成本次构建的值。个人 OTA、GSI、密钥和输出目录请放在未跟踪的本地脚本里（例如 `.agents/scripts/build-local.sh`），由它补上默认值后调用 `dev/build.sh`。完整示例见脚本头部注释。
+
+`dev/fetch-resources.sh` 备齐 `tools/gsi-adapt` 与 `tools/recovery-patch` 的输入：能从 OTA/GSI 提取的现场提取，无法提取的从 release 下载，设备专属的落到 git 忽略的 `.agents/resources/`。两个工具单独使用前先跑它。
 
 也可用模块方式运行：
 

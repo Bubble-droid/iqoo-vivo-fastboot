@@ -698,6 +698,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/resign.ps1` | AVB re-sign template for locally modified images |
 | `scripts/windows/*.cmd` | Launchers that bypass the execution policy |
 | `dev/build.sh` | Generic build wrapper: forwards `ota2fastboot` options and can run tool steps before the build; keep personal defaults in an untracked local script |
+| `dev/fetch-resources.sh` | Prepares the build inputs of `tools/gsi-adapt` and `tools/recovery-patch`: extracts from the OTA/GSI, downloads release assets, sanitises device snapshots |
 | `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | Archived development notes (goals, process, conclusions, verification); index in [`docs/notes/README.md`](docs/notes/README.md) |
 | `out/` | Generated fastboot packages (git ignored) |
@@ -705,6 +706,8 @@ $env:SKIP_MODEL_CHECK = "1"
 Tools under `tools/` are not part of the conversion pipeline; see [`tools/README.md`](tools/README.md) for the list and usage.
 
 `dev/build.sh` is a generic wrapper with no device defaults: it forwards its arguments to `ota2fastboot` unchanged, and `--tool 'name args...'` runs `tools/<name>/<name>` before the build in command-line order, with `{package}`, `{gsi}`, `{overrides}` and `{output}` in the argument string resolved to this build's values. Keep personal OTA, GSI, key and output defaults in an untracked local script (for example `.agents/scripts/build-local.sh`) that fills them in and calls `dev/build.sh`. See the script header for a full example.
+
+`dev/fetch-resources.sh` prepares the inputs of `tools/gsi-adapt` and `tools/recovery-patch`: it extracts what can be derived from the OTA/GSI, downloads what cannot, and writes device-specific files to the git-ignored `.agents/resources/`. Run it before either tool on its own.
 
 The converter can also be run as a module:
 

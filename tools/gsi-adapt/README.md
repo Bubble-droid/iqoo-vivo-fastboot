@@ -12,7 +12,7 @@
   自动亮度不可用；亮度映射为空，亮度条拉到最低时背光为 0，屏幕全黑。
 - `ims`：把高通 IMS 栈（`org.codeaurora.ims`）装进 `product`，并用一个 init 脚本
   预设 `persist.dbg.*`，让“4G Calling / VoLTE”开关一开机就在。APK 由
-  `--ims-apk` 提供，不进仓库。
+  `--ims-apk` 提供；仓库只通过 release `resources-v1` 分发，不提交进 git。
 
 `power_profile` 与 `display` 改的都是 `framework-res` 资源，合并进同一个 overlay APK
 （`dev.gsiadapt.pd2172f`），不再按 domain 拆成两个包：只装一个包、只启用一次，避免
@@ -25,6 +25,7 @@
   （Arch：`android-sdk-build-tools`）
 - `keytool`：首次生成自签名签名密钥，来自 JDK
 - 可选 `dump.erofs` / `debugfs`：从镜像里取出 `framework-res.apk` 时使用
+- 可选 `gh`：下载 release 里的 IMS APK 时使用
 
 入口脚本会自行设置 `PYTHONPATH`，可在仓库任意位置运行：
 
@@ -33,41 +34,69 @@
 ./tools/gsi-adapt/gsi-adapt --list-profiles
 ```
 
+## 构建输入从哪来
+
+输入分三类，不要手工散放：
+
+| 类别 | 文件 | 处理 |
+| --- | --- | --- |
+| 可从基线提取 | `framework-res.apk` | 脚本从 GSI 提取 |
+| 与设备无关、不可提取 | `org.codeaurora.ims.apk` | 从 release `resources-v1` 下载 |
+| 每设备专属 | 设备 `getprop` 快照 | 从设备抓取后脱敏 |
+
+一条命令备齐：
+
+```bash
+./dev/fetch-resources.sh          # 缺什么补什么
+./dev/fetch-resources.sh --check  # 只检查，不写文件
+```
+
+默认落在 `.agents/resources/gsi-adapt/`（git 忽略）：
+
+```
+.agents/resources/gsi-adapt/
+├── framework-res.apk            # 从 GSI 的 /system/framework/ 提取
+├── props-pd2172f-a17.txt        # 设备快照，序列号与 SIM 身份已清空
+└── org.codeaurora.ims.apk       # release resources-v1
+```
+
+基线默认是 `PD2172F_EX_A_15.3.19.0.W30.V000L1` 与
+`crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img`，用 `OTA_PACKAGE` /
+`GSI_IMAGE` 覆盖。IMS APK 用 `IMS_RELEASE_TAG` / `IMS_APK_NAME` 覆盖。
+
+`org.codeaurora.ims.apk` 是唯一需要联网的输入：它由 TrebleApp 在运行时下载，
+无法从 OTA 或 GSI 里提取，所以单独发在 release 里。其余都能本地生成。
+
 ## 快速开始
 
 ```bash
-# 0. 设备快照：属性、电池、CPU
-adb shell getprop > props.txt
-adb shell cat /sys/class/power_supply/battery/uevent > battery-uevent.txt
+# 0. 备齐输入
+./dev/fetch-resources.sh
 
-# 1. 从 GSI 取出 framework-res.apk（EROFS 示例）
-dump.erofs --cat --path=/system/framework/framework-res.apk gsi.img > framework-res.apk
-
-# 2. 只读对比：确认 profile 与设备匹配、看清会改哪些值
+# 1. 只读对比：确认 profile 与设备匹配、看清会改哪些值
 ./tools/gsi-adapt/gsi-adapt probe \
   --profile pd2172f-a16-crdroid \
-  --device-props props.txt \
-  --framework-res framework-res.apk \
-  --battery-uevent battery-uevent.txt
+  --device-props .agents/resources/gsi-adapt/props-pd2172f-a17.txt \
+  --framework-res .agents/resources/gsi-adapt/framework-res.apk
 
-# 3. 预演构建
+# 2. 预演构建
 ./tools/gsi-adapt/gsi-adapt build \
   --profile pd2172f-a16-crdroid \
-  --device-props props.txt \
-  --framework-res framework-res.apk \
+  --device-props .agents/resources/gsi-adapt/props-pd2172f-a17.txt \
+  --framework-res .agents/resources/gsi-adapt/framework-res.apk \
   --output ./overrides \
   --dry-run
 
-# 4. 真正构建（IMS APK 由你自己准备，见下文）
+# 3. 真正构建
 ./tools/gsi-adapt/gsi-adapt build \
   --profile pd2172f-a16-crdroid \
-  --device-props props.txt \
-  --framework-res framework-res.apk \
-  --ims-apk ~/Downloads/ims-caf-s.apk \
+  --device-props .agents/resources/gsi-adapt/props-pd2172f-a17.txt \
+  --framework-res .agents/resources/gsi-adapt/framework-res.apk \
+  --ims-apk .agents/resources/gsi-adapt/org.codeaurora.ims.apk \
   --output ./overrides \
   --report ./overrides-report.md
 
-# 5. 交给转换器
+# 4. 交给转换器
 python3 -m ota2fastboot path/to/PD2172F-...-update-full \
   --gsi path/to/gsi.img \
   --overrides ./overrides \
@@ -257,6 +286,10 @@ AOSP 在用户于自动亮度模式下拖动亮度条时，会把“该 lux 下�
 GSI 不自带高通 IMS 栈。TrebleApp 的做法是运行时从 `treble.phh.me` 下载
 `ims-caf-s.apk`（Qualcomm S+ vendor）装成普通应用；`--ims-apk` 只是把这一步提前到
 构建期，产物落在 `product/app/<包名>/<包名>.apk`，首开即已安装。
+
+`org.codeaurora.ims.apk` 无法从 OTA 或 GSI 提取，也不适合提交进 git，所以发在
+release `resources-v1` 里，由 `dev/fetch-resources.sh` 下载并校验。它由 TrebleApp
+分发，不属于本仓库。
 
 能装进 `product/app` 而不是 `priv-app` 还能拿到特权权限，是因为 PHH 版 GSI 的
 `services.jar` 里 `PackageManagerServiceUtils.doesSignatureMatchPHH()` 把
