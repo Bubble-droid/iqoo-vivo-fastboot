@@ -337,8 +337,9 @@ IMS APN 仍 `CONNECTED`、通话正常，它只是额外挂一个 `requestNetwor
 
 `/sys/class/power_supply/battery` 的 `charge_full` 与 `charge_full_design` 由内核 /
 电量计上报，overlay 改不了。本机实测 `charge_full/charge_full_design ≈ 47%`，
-`bq_bms` 里单电芯 `soh=86`，两者单位与串并联关系不同，工具只把它作为警告打印，
-不会伪造数值。
+两者单位与串并联关系不同，工具只把它作为警告打印，不会伪造数值。
+`bq_bms` 的 `cycle_count` 可以读到（本机 955），`soh` 节点在部分内核上不存在，
+读不到就跳过，不作为失败。
 
 ## 实机验证
 
@@ -397,6 +398,10 @@ adb uninstall dev.gsiadapt.pd2172f.runtime
 adb shell pm path org.codeaurora.ims
 adb shell dumpsys package org.codeaurora.ims | grep -E "sharedUser=|privateFlags="
 
+# IMS 服务应已注册（空输出说明没连上）
+adb shell cmd phone ims get-ims-service -c
+adb shell cmd phone ims get-ims-service -d
+
 # 三个属性应由 init 写好（即使 /data/property 里没有）
 adb shell getprop persist.dbg.volte_avail_ovr
 adb shell getprop persist.dbg.wfc_avail_ovr
@@ -408,6 +413,27 @@ adb logcat -d -b all | grep -iE "gsi-adapt-ims|Do not have permissions"
 # 设置里应出现 VoLTE / WiFi Calling 开关，IMS APN 应 CONNECTED
 adb shell dumpsys telephony.registry | grep -i "ims"
 ```
+
+判断哪个 overlay 真正生效：
+
+```bash
+# 只能看 lookup 的最后一行，不要拿 mPriority 比大小
+adb shell cmd overlay lookup --verbose --user 0 android \
+  android:integer/config_screenBrightnessSettingMinimum
+```
+
+`cmd overlay dump` / `dumpsys overlay` 里的 `mPriority` 是按扫描顺序重新编的序号
+（本机 gsi-adapt 为 80，manifest 声明的 500 不会出现在这里），不是
+`android:priority`，不能用来比较两个 overlay 的胜负。
+
+设备上若另装了 PHH 的 `me.phh.treble.overlay.misc.minimal_brightness`，
+它的 manifest 带 `android:requiredSystemPropertyName` /
+`requiredSystemPropertyValue`，属性不满足时即使 `overlay list` 显示 `[x]`、
+`mState=STATE_ENABLED` 也不参与覆盖。此时 `minimal_brightness` 的属性为
+`persist.sys.overlay.minimal_brightness`，需要显式设为 `true` 才会生效；
+一旦生效它会写 `config_screenBrightnessSettingMinimum=1`，与
+`config_screenBrightnessBacklight` 首项 4 失配，最低亮度会退回背光 0。
+两者共存时先把最小值对齐，或保持该属性为 `false`。
 
 `ims` 不能像 overlay 那样用 `--runtime` 预演：属性脚本要重启才生效，APK 也只能靠
 `pm install` 后手动 `reboot` 才走特权路径，所以以静态产物 + 刷机验证为准。
