@@ -2,13 +2,16 @@
 
 > 本文为本地开发记录，设备序列号与本机绝对路径不写入正文。
 
-日期：2026-12-04（power_profile / display）、2026-12-08（ims、合并为单 overlay）
+日期：2026-12-04（power_profile / display）、2026-12-08（ims、合并为单 overlay、
+设备侧只读复核）
 状态：power_profile 实现、单测、runtime overlay 与静态刷入验证完成；设备开机后
 overlay 已启用并映射到 `xml/power_profile`，实际耗电统计效果尚未长期观察。
 display domain 的最低亮度与斜坡已解决并刷入验证；自动亮度“自动模式下拖低滑块后
 不升亮”未解决，已暂缓，等后续新方案再修（见第 9 节）。
-ims domain 实现、单测与产物构建完成；init 通道与 IMS 栈的实机刷入验证未做
-（设备 `/system` 只读、内核不支持 overlay），见第 11 节。
+ims domain 实现、单测、产物构建与刷入完成；设备侧确认 IMS 服务已注册、APN 已连、
+`persist.dbg.*` 三项生效，见第 11 节。
+2026-12-08 在 A17 GSI 上做了一次只读复核，逐条比对产物与运行时值，结论与偏差
+记在第 10.2 节。
 第 12 节记录设备侧电话 / 短信 / 4G 的排查结论，属诊断背景，不是工具产物。
 目标目录：`tools/gsi-adapt/`
 
@@ -34,14 +37,19 @@ ims domain 实现、单测与产物构建完成；init 通道与 IMS 栈的实�
 - 指纹：`iQOO/2022i/2022:12/SP2A.220305.013/compiler250809163527:user/release-keys`。
 - GSI：crDroid 12.12 A16 QPR2 vanilla，`ro.vndk.version=32`，
   `ro.crdroid.version=16.0`，SDK 36。
+- 2026-12-08 已换 crDroid 13.1 A17 GSI：`ro.crdroid.version=17.0`、
+  `ro.crdroid.build.version=13.1`、SDK 37，`ro.vndk.version=32` 与内核
+  `5.10.233` 不变；profile 的 `gsi` 段已补 17 / 37 / 13.。
 - 设备已 root（KernelSU，`context=u:r:ksu:s0`）。
 - health HAL 正常，level / voltage / temp / charge_counter 与 sysfs 一致。
 
-电池 sysfs 的现状：
+电池 sysfs 的现状（2026-12-04 A16 / 2026-12-08 A17 两次读数）：
 
-- `charge_full=1966000`、`charge_full_design=4150000`，比值约 47.4%；
-- `bq_bms` 单电芯 `soh=86`、`cycle_count=949`；
-- `voltage_now=8372000`，双电芯串联。
+- `charge_full` 1966000 → 1961000，`charge_full_design=4150000`，
+  比值约 47.4% → 47.3%，同一问题；
+- `bq_bms` 单电芯 `cycle_count` 949 → 955；`soh` 节点在 A17 内核下已不存在，
+  读不到旧值 86；
+- `voltage_now` 8372000 → 8705000，双电芯串联。
 
 这些值由内核 / 电量计上报，overlay 改不了；工具只报警告，不伪造数值。
 
@@ -49,10 +57,16 @@ ims domain 实现、单测与产物构建完成；init 通道与 IMS 栈的实�
 
 GSI `framework-res.apk` 的 `res/xml/power_profile.xml`：
 
-- `battery.capacity=1000`；
+- `battery.capacity` 是占位值：A16 GSI 为 `1000`，A17 GSI（crDroid 13.1）为 `2`；
 - 多数电流项为 `0.1`；
 - CPU 用已过期的 `cpu.speeds.cluster0` / `cpu.active.cluster0`，
   `cpu.clusters.cores=[1]`。
+
+A17 GSI 的其余占位值与 A16 一致，可作为跨版本参照：`config_brightness_ramp_rate_slow=60`、
+`config_autoBrightnessShortTermModelTimeout=300000`、
+`config_autoBrightnessAdjustmentMaxGamma=300%`、
+`config_automatic_brightness_available=false`、
+`config_screenBrightnessSettingMinimum=10`。
 
 A16 `PowerProfile`（`android16-qpr2-release` 源码确认）：
 
@@ -179,6 +193,8 @@ runtime overlay（不刷机）：
   `STATE_ENABLED`、`mIsMutable=false`、priority 72；
   `cmd overlay dump` 的 Mapping 同上，overlay 路径为
   `/system/product/overlay/dev.gsiadapt.pd2172f.power.apk`。
+  （这里的 72 是运行时重新编的扫描序号，不是 manifest 的 `priority=500`，
+  见 10.1。）
 - 设备端 APK sha256 与本地一致；`cmd overlay lookup --user 0 android
   android:xml/power_profile` 返回 `res/xml/power_profile.xml`；
   logcat 无 PowerProfile 解析错误。
@@ -449,6 +465,82 @@ overlay 后同一 target 上叠了两层优先级，启用、停用与排查都�
 `overlay targetPackage='android' priority='500' isStatic='true'` 不变，大小仍为
 12705 字节（与原 power 包相同，display 资源只增加了几百字节的 arsc）。
 
+### 10.1 运行时 `mPriority` 是扫描序号，不是 manifest 的 `priority`
+
+`dumpsys overlay` / `cmd overlay dump` 里的 `mPriority` 由 `OverlayManagerService`
+按扫描顺序重新编号，与 manifest 的 `android:priority` 不是一回事。实测对照：
+
+| overlay | manifest priority | 运行时 mPriority |
+| --- | --- | --- |
+| `android.overlay.lineage` | 300 | 9 |
+| `android.overlay.vrro` | 1000 | 61 |
+| `dev.gsiadapt.pd2172f` | 500 | 80 |
+| `me.phh.treble.overlay.misc.minimal_brightness` | 8002 | 82 |
+| `me.phh.treble.overlay.highpriomisc` | 8998 | 83 |
+
+所以：
+
+- 判断某个资源最终由谁提供，只能看 `cmd overlay lookup --verbose`；
+  它打印 `Found initial` / `Overlaid` / `Best matching is from`，最后一行是值。
+- 不能拿两个 overlay 的 `mPriority` 直接比大小，也不能拿它和 manifest 对照。
+- 第 6 节记的 "priority 72"、本节旧记录的 "priority 500" 分别是序号与声明值，
+  两者都对，只是语义不同。
+
+同 target 上常有多个 overlay 写同一资源，例如 `string/config_clockFontFamily`
+被 90 多个字体 overlay 同时定义，`integer/config_screenBrightnessSettingMinimum`
+被 `dev.gsiadapt.pd2172f` 与 `me.phh.treble.overlay.misc.minimal_brightness`
+同时定义。多个静态 overlay 并存时，运行时优先级高者胜出。
+
+### 10.2 设备侧复核（2026-12-08，A17 GSI）
+
+只读采集，未写入、未重启：
+
+- 产物一致：`/system/product/overlay/dev.gsiadapt.pd2172f.apk` 12705 字节、
+  sha256 与本机 `overrides` 产物逐字节相同；`product/etc/init/gsi-adapt-ims.rc`
+  与 `product/app/org.codeaurora.ims/org.codeaurora.ims.apk` 的 sha256 也一致。
+- power_profile：`dumpsys batterystats --power-profile` 展开 45 个键，profile 的
+  27 个 `values` 全部命中且数值一致，9 个数组长度与内容一致，`remove` 的
+  `cpu.speeds.cluster0` / `cpu.active.cluster0` / `cpu.active` 已消失。
+- display：`cmd overlay lookup` 全部命中 gsi-adapt，
+  `SettingMinimum=4`、`ramp_rate_slow=150`、`ShortTermModelTimeout=0`、
+  `MaxGamma=100.0%`、`automatic_brightness_available=true`、
+  `Backlight=[4,255]`、`Nits=[2.0,800.0]`、曲线 15 lux / 16 背光点。
+- `dumpsys display`：`mBacklight=[0.011811024,1.0]`、`mBacklightMinimum=0.011811024`、
+  `mShortTermModelTimeout=0`、`mMaxGamma=1.0`、`mAutoBrightnessAvailable=true`；
+  `mBrightnessLevelsMap` 的 16 个点与 `(raw-4)/251` 逐点吻合。
+- `dumpsys power`：`mScreenBrightnessMinimum=0.011811024` = `(4-1)/254`。
+- 斜坡进到运行时（前文未记）：`mBrightnessRampSlowIncrease=0.5866142`≈150/255、
+  `mBrightnessRampFastIncrease=0.70472443`≈180/255，与 `ramp_rate_slow=150` 对得上。
+- ims：`cmd phone ims get-ims-service -d` 返回 `org.codeaurora.ims`，
+  `privateFlags` 含 `PRIVILEGED` / `PRODUCT`；IMS APN `CONNECTED`（IPv4v6，
+  P-CSCF 为 IPv6）；`persist.dbg.*` 三项均为 1 且已落
+  `/data/property/persistent_properties`；`ro.com.google.gmsversion=17_202606`
+  由 `/system/product/etc/init/gapps.rc` 写入，反证 product 侧 rc 会被 init 解析。
+- idmap 健康：`/data/resource-cache` 的 231 个文件逐个 `idmap2 dump` 全部通过，
+  开机日志里的 `idmap2 create-multiple failed` / `failed to parse idmap header`
+  只是噪声，未影响实际映射。
+
+一处容易误判的现场：设备侧还装着一个手工补的
+`me.phh.treble.overlay.misc.minimal_brightness`（写
+`config_screenBrightnessSettingMinimum=1`），它在 `cmd overlay list` 里显示 `[x]`、
+`mState=STATE_ENABLED`、运行时 `mPriority=82` 高于 gsi-adapt 的 80，但
+`cmd overlay lookup` 拿到的仍是 4。原因是它的 manifest 带
+
+```
+android:requiredSystemPropertyName="persist.sys.overlay.minimal_brightness"
+android:requiredSystemPropertyValue="true"
+```
+
+而该属性当前是 `false`（`persist.sys.overlay.nightmode` 才是 `true`），
+所以它被静态 overlay 的条件过滤掉，实际不参与覆盖。`dumpsys overlay` 里
+`mConstraints` 显示 `None` 不代表条件已满足，判断生效与否要看属性值本身。
+
+风险：若有人把 `persist.sys.overlay.minimal_brightness` 设成 `true`，
+`min` 会变成 1，与 `config_screenBrightnessBacklight` 首项 4 失配，
+`constrainNitsAndBacklightArrays()` 会把数组首项钳到 `mBacklightMinimum`
+（`(1-1)/254=0`），最低亮度回到背光 0，即 9.2 的黑屏问题复现。要保留该
+PHH overlay 时，应把两边的最小值对齐。
+
 ## 11. ims domain：让产物刷完就能打电话
 
 > 2026-12-08 追加，原独立记录 `docs/notes/ims-preset/` 已并入本节。
@@ -570,6 +662,22 @@ on load_persist_props_action
   原厂内核不支持 overlay，KernelSU 模块也挂不上。故只能用
   `gapps.rc` 的同类证据间接支撑。
 - 刷机验证 IMS 栈与三个属性在全新安装上的效果。
+
+2026-12-08 设备侧只读复核（A17 GSI，产物已刷入）：
+
+- `pm path org.codeaurora.ims` →
+  `/system/product/app/org.codeaurora.ims/org.codeaurora.ims.apk`，
+  与 `overrides` 产物 sha256 一致；`privateFlags` 含 `PRIVILEGED` / `PRODUCT`，
+  说明 `doesSignatureMatchPHH` 路线在新 GSI 上依然成立。
+- `cmd phone ims get-ims-service -d` 返回 `org.codeaurora.ims`，
+  AIDL IMS 服务已注册（不再是第 12.4 节的空输出）。
+- IMS APN `state: CONNECTED`，IPv4v6，P-CSCF 为 IPv6 地址。
+- `persist.dbg.volte_avail_ovr` / `wfc_avail_ovr` / `allow_ims_off` 三项均为 1，
+  且已写进 `/data/property/persistent_properties`。
+- `/system/product/etc/init/gsi-adapt-ims.rc` 存在，sha256 与产物一致；
+  `/system/product/etc/init/gapps.rc` 写入的 `ro.com.google.gmsversion=17_202606`
+  能被 `getprop` 读到，反证 product 侧 rc 确实被执行。
+- 仍未做：拨号实测（本次只读，未发起通话）。
 
 ### 11.7 风险
 
