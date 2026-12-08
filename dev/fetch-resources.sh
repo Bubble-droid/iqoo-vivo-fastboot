@@ -2,17 +2,22 @@
 
 # Fetch the build-time inputs of tools/gsi-adapt and tools/recovery-patch.
 #
-# Everything that can be derived from the two baselines is extracted here and
-# verified; only inputs that cannot be derived are downloaded from the
-# `resources` release. Device-specific files stay in .agents/resources/, which
-# is git-ignored: persistent sources are symlinked, derived files are real.
+# Everything that can be derived from the two baselines is derived here; only
+# the three assets that cannot be derived are downloaded from the `resources`
+# release. Derived files are written to .agents/resources/, which is
+# git-ignored.
+#
+# The device property snapshots are synthesised from the OTA vendor partition
+# and the GSI, so a build works without a connected phone. Pass --from-device
+# to read the full `getprop` of the attached device instead.
 #
 # Override any path from the environment. Nothing is written outside
 # .agents/resources/.
 #
-#   ./dev/fetch-resources.sh              # extract what is missing
-#   ./dev/fetch-resources.sh --force      # re-extract everything
-#   ./dev/fetch-resources.sh --check      # verify only, never write
+#   ./dev/fetch-resources.sh                # derive what is missing
+#   ./dev/fetch-resources.sh --from-device  # capture props from adb
+#   ./dev/fetch-resources.sh --force        # re-derive everything
+#   ./dev/fetch-resources.sh --check        # verify only, never write
 
 set -euo pipefail
 
@@ -21,6 +26,7 @@ cd "$ROOT_DIR"
 
 OTA_DIR="${OTA_DIR:-.android/firmwares/update-full}"
 OTA_PACKAGE="${OTA_PACKAGE:-PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full}"
+OTA_PATH="$OTA_DIR/$OTA_PACKAGE"
 GSI_DIR="${GSI_DIR:-.android/gsi/cr-droid}"
 GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img}"
 
@@ -28,29 +34,38 @@ RESOURCES_DIR="${RESOURCES_DIR:-.agents/resources}"
 ADAPT_DIR="$RESOURCES_DIR/gsi-adapt"
 RECOVERY_RES_DIR="$RESOURCES_DIR/recovery-patch"
 
-# Persistent copies live under .android/ (outside the repository); the files
-# below are only symlinked from there.
-PERSIST_DIR="${PERSIST_DIR:-.android/recovery}"
-DONOR_SOURCE="${DONOR_SOURCE:-$PERSIST_DIR/recovery-taro-20260906.img}"
-HAPTIC_SOURCE="${HAPTIC_SOURCE:-$PERSIST_DIR/aw8697_haptic.bin}"
-
-# The only input that is device independent but cannot be derived from the
-# baselines: the Qualcomm IMS stack that TrebleApp downloads. It is published
-# as a release asset.
-IMS_RELEASE_TAG="${IMS_RELEASE_TAG:-resources-v1}"
+# Assets published as the `resources-v1` release. They are device independent
+# but cannot be derived from the OTA or the GSI, so they are downloaded.
+RELEASE_TAG="${RELEASE_TAG:-resources-v1}"
 IMS_APK_NAME="${IMS_APK_NAME:-org.codeaurora.ims.apk}"
-IMS_APK="${IMS_APK:-$ADAPT_DIR/$IMS_APK_NAME}"
+DONOR_NAME="${DONOR_NAME:-recovery-taro-20260906.img}"
+FONT_NAME="${FONT_NAME:-porsche-none.ttf}"
 
+IMS_APK="${IMS_APK:-$ADAPT_DIR/$IMS_APK_NAME}"
+DONOR_IMAGE="${DONOR_IMAGE:-$RECOVERY_RES_DIR/$DONOR_NAME}"
+FONT_PATH="${FONT_PATH:-$RESOURCES_DIR/font-patch/$FONT_NAME}"
+
+# sha256 of the release assets, so a corrupted or swapped download fails loudly
+# instead of being baked into an image.
+IMS_APK_SHA256="${IMS_APK_SHA256:-09a72f205255a5d86b596373a4c85797decad9067beaaf7cee8df1a03d952fe8}"
+DONOR_SHA256="${DONOR_SHA256:-86b2db6bca32607505a0c60fdb24d00c9ff66fc1337954e4937ade8fc0e24c23}"
+FONT_SHA256="${FONT_SHA256:-e2a3c093b8de331b4a6dd362a129553ab0843413451198f8c97b93d80dc73749}"
+
+# Snapshots: one for gsi-adapt (device + GSI facts), one for recovery-patch
+# (device facts only).
 DEVICE_PROPS="${DEVICE_PROPS:-$ADAPT_DIR/props-pd2172f-a17.txt}"
+RECOVERY_PROPS="${RECOVERY_PROPS:-$RECOVERY_RES_DIR/props-pd2172-a15.txt}"
 
 FORCE=0
 CHECK_ONLY=0
+FROM_DEVICE=0
 for arg in "$@"; do
   case "$arg" in
   -f | --force) FORCE=1 ;;
   -n | --check) CHECK_ONLY=1 ;;
+  -d | --from-device) FROM_DEVICE=1 ;;
   -h | --help)
-    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
@@ -72,6 +87,9 @@ need() {
 
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 
+# Number of `[key]: [value]` lines in a snapshot.
+prop_count() { grep -cE '^\[[^]]+\]:' "$1" || true; }
+
 # True when the file is present, non-empty and (unless --force) reusable.
 ready() {
   [[ -s "$1" ]] && ((!FORCE))
@@ -80,6 +98,35 @@ ready() {
 prepare_dirs() {
   mkdir -p "$ADAPT_DIR" "$RECOVERY_RES_DIR"
 }
+
+# --- scratch files -----------------------------------------------------------
+
+# A unique directory below .agents/resources/ holds the intermediate vendor
+# image and the extracted build.prop files. It is created once, before any
+# scratch file is needed, and removed on exit, including on error. The name is
+# randomised so the cleanup can never touch a directory this script did not
+# create.
+WORK_DIR=""
+
+make_work_dir() {
+  [[ -n "$WORK_DIR" ]] && return 0
+  mkdir -p "$RESOURCES_DIR"
+  WORK_DIR="$(mktemp -d "$RESOURCES_DIR/.fetch-XXXXXX")"
+}
+
+# Print a path inside the scratch directory. The caller must run
+# make_work_dir first, so WORK_DIR is set in the main shell rather than in the
+# subshell that `$(scratch ...)` creates.
+scratch() {
+  printf '%s\n' "$WORK_DIR/$1"
+}
+
+cleanup() {
+  [[ -n "$WORK_DIR" ]] || return 0
+  [[ -d "$WORK_DIR" ]] || return 0
+  rm -rf -- "$WORK_DIR"
+}
+trap cleanup EXIT
 
 # --- baseline extraction -----------------------------------------------------
 
@@ -110,7 +157,7 @@ extract_from_image() {
     ;;
   erofs)
     need dump.erofs
-    dump.erofs --cat --path="$inner" "$image" >"$out"
+    dump.erofs --cat --path="$inner" "$image" >"$out" 2>/dev/null
     ;;
   *)
     die "$image: unknown filesystem, cannot extract $inner"
@@ -135,7 +182,7 @@ fetch_framework_res() {
 # The stock recovery is already a plain file inside the OTA; link it instead of
 # copying ~100 MB.
 link_stock_recovery() {
-  local source="$OTA_DIR/$OTA_PACKAGE/firmware-update/recovery.img"
+  local source="$OTA_PATH/firmware-update/recovery.img"
   local out="$RECOVERY_RES_DIR/recovery-stock.img"
   [[ -f "$source" ]] || die "stock recovery not found: $source"
   if [[ -L "$out" && "$(readlink -f "$out")" == "$(readlink -f "$source")" ]]; then
@@ -148,25 +195,163 @@ link_stock_recovery() {
   say "recovery-stock.img: linked to $source"
 }
 
-link_from_persist() {
-  local source="$1" out="$2" label="$3"
-  [[ -e "$source" ]] || die "$label not found: $source"
-  if [[ -L "$out" && "$(readlink -f "$out")" == "$(readlink -f "$source")" ]]; then
-    say "$label: linked"
+# --- vendor partition --------------------------------------------------------
+
+VENDOR_IMAGE=""
+
+# Assemble vendor.img from the OTA stream once, then reuse it. It is 1.6 GiB and
+# only two small files are taken out of it, so it is deleted again on exit.
+ensure_vendor_image() {
+  [[ -n "$VENDOR_IMAGE" ]] && return 0
+  [[ -f "$OTA_PATH/vendor.transfer.list" ]] ||
+    die "vendor transfer list not found: $OTA_PATH/vendor.transfer.list"
+  ((CHECK_ONLY)) && die "vendor partition is needed but --check cannot write"
+  make_work_dir
+  say "vendor: assembling from the OTA (1.6 GiB, once)"
+  VENDOR_IMAGE="$(scratch vendor.img)"
+  PYTHONPATH="$ROOT_DIR" python3 - "$OTA_PATH" "$VENDOR_IMAGE" <<'PY'
+import sys
+from pathlib import Path
+
+from ota2fastboot.log import Log
+from ota2fastboot.stream import extract_partition
+
+ota = Path(sys.argv[1])
+out = Path(sys.argv[2])
+extract_partition(
+    "vendor",
+    ota / "vendor.transfer.list",
+    out,
+    0,
+    Log(out.with_suffix(".log")),
+)
+PY
+}
+
+fetch_haptic() {
+  local out="$RECOVERY_RES_DIR/aw8697_haptic.bin"
+  if ready "$out"; then
+    say "haptic firmware: present"
     return
   fi
-  ((CHECK_ONLY)) && die "$label missing: $out"
-  rm -f "$out"
-  ln -s "$(realpath --relative-to="$(dirname "$out")" "$source")" "$out"
-  say "$label: linked to $source"
+  ((CHECK_ONLY)) && die "haptic firmware missing: $out"
+  ensure_vendor_image
+  say "haptic firmware: extracting from the vendor partition"
+  extract_from_image "$VENDOR_IMAGE" /firmware/aw8697_haptic.bin "$out"
+  say "  sha256 $(sha256_of "$out")"
 }
 
 # --- device properties -------------------------------------------------------
 
-# Replace values that identify one physical device, so the snapshot can be
-# shared. Everything gsi-adapt and recovery-patch match on is kept.
-#   sanitize_props adb  OUTPUT          # capture from the running device
-#   sanitize_props FILE OUTPUT          # sanitise an existing snapshot
+# `androidboot.hardware` is in the vendor_boot bootconfig, not in build.prop.
+extract_boot_hardware() {
+  local out="$1"
+  local vendor_boot="$OTA_PATH/firmware-update/vendor_boot.img"
+  : >"$out"
+  [[ -f "$vendor_boot" ]] || return 0
+  command -v unpack_bootimg >/dev/null 2>&1 || return 0
+  local dir
+  dir="$(scratch vendor_boot)"
+  rm -rf -- "$dir"
+  mkdir -p "$dir"
+  unpack_bootimg --boot_img "$vendor_boot" --out "$dir" >/dev/null 2>&1 || return 0
+  [[ -f "$dir/bootconfig" ]] || return 0
+  grep -aoE 'androidboot\.hardware=[^[:space:]]+' "$dir/bootconfig" |
+    head -1 | cut -d= -f2- >"$out" || true
+}
+
+# Build a props snapshot from the OTA vendor partition and, when requested, the
+# GSI. Only the keys the profiles match on are emitted; the full runtime
+# snapshot needs a device, hence --from-device.
+synth_props() {
+  local output="$1" with_gsi="$2"
+  local vendor_prop gsi_prop hardware
+  make_work_dir
+  vendor_prop="$(scratch vendor-build.prop)"
+  gsi_prop="$(scratch gsi-product-build.prop)"
+  hardware="$(scratch boot-hardware.txt)"
+
+  ensure_vendor_image
+  extract_from_image "$VENDOR_IMAGE" /build.prop "$vendor_prop"
+  if [[ "$with_gsi" == yes ]]; then
+    [[ -f "$GSI_IMAGE" ]] || die "GSI image not found: $GSI_IMAGE"
+    extract_from_image "$GSI_IMAGE" /system/product/etc/build.prop "$gsi_prop"
+  else
+    : >"$gsi_prop"
+  fi
+  extract_boot_hardware "$hardware"
+
+  python3 - "$vendor_prop" "$gsi_prop" "$hardware" "$output" <<'PY'
+import sys
+
+vendor_path, gsi_path, hardware_path, out_path = sys.argv[1:5]
+
+
+def parse(path):
+    values = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return values
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip()
+    return values
+
+
+vendor = parse(vendor_path)
+gsi = parse(gsi_path)
+
+values = {}
+for key in (
+    "ro.board.platform",
+    "ro.vndk.version",
+    "ro.vendor.build.fingerprint",
+    "ro.product.vendor.device",
+    "ro.product.vendor.model",
+    "ro.product.vendor.name",
+):
+    if key in vendor:
+        values[key] = vendor[key]
+
+# On a Treble device the system properties mirror the vendor ones.
+for source, target in (
+    ("ro.product.vendor.device", "ro.product.device"),
+    ("ro.product.vendor.model", "ro.product.model"),
+    ("ro.product.vendor.name", "ro.product.name"),
+):
+    if source in values:
+        values[target] = values[source]
+
+try:
+    with open(hardware_path, encoding="utf-8", errors="replace") as handle:
+        hardware = handle.read().strip()
+except OSError:
+    hardware = ""
+if hardware:
+    values["ro.boot.hardware"] = hardware
+
+for key in (
+    "ro.build.version.release",
+    "ro.build.version.sdk",
+    "ro.crdroid.version",
+    "ro.crdroid.build.version",
+):
+    if key in gsi:
+        values[key] = gsi[key]
+
+with open(out_path, "w", encoding="utf-8") as dst:
+    for key in sorted(values):
+        dst.write(f"[{key}]: [{values[key]}]\n")
+PY
+}
+
+# Replace values that identify one physical device, so a snapshot captured from
+# a phone can be shared. Everything the profiles match on is kept.
 sanitize_props() {
   local source="$1" output="$2"
   python3 - "$source" "$output" <<'PY'
@@ -224,44 +409,90 @@ fetch_device_props() {
     return
   fi
   ((CHECK_ONLY)) && die "device props missing: $DEVICE_PROPS"
-  need adb
-  say "device props: reading from adb"
-  sanitize_props adb "$DEVICE_PROPS"
-  say "  wrote $DEVICE_PROPS (serial number and SIM identity removed)"
+  if ((FROM_DEVICE)); then
+    need adb
+    say "device props: reading from adb"
+    sanitize_props adb "$DEVICE_PROPS"
+    say "  wrote $DEVICE_PROPS (serial number and SIM identity removed)"
+    return
+  fi
+  say "device props: deriving from the OTA vendor partition and the GSI"
+  synth_props "$DEVICE_PROPS" yes
+  say "  wrote $DEVICE_PROPS ($(prop_count "$DEVICE_PROPS") keys)"
 }
 
-# recovery-patch needs the snapshot taken inside recovery, which cannot be
-# recaptured without booting it again. Sanitise the persistent copy instead.
 fetch_recovery_props() {
-  local source="${RECOVERY_PROPS_SOURCE:-$PERSIST_DIR/props-pd2172-a15.txt}"
-  local out="$RECOVERY_RES_DIR/props-pd2172-a15.txt"
-  if ready "$out"; then
+  if ready "$RECOVERY_PROPS"; then
     say "recovery props: present"
     return
   fi
-  [[ -f "$source" ]] || die "recovery props not found: $source"
-  ((CHECK_ONLY)) && die "recovery props missing: $out"
-  say "recovery props: sanitising $source"
-  sanitize_props "$source" "$out"
-  say "  wrote $out (serial number and SIM identity removed)"
+  ((CHECK_ONLY)) && die "recovery props missing: $RECOVERY_PROPS"
+  if ((FROM_DEVICE)); then
+    need adb
+    say "recovery props: reading from adb (boot recovery first)"
+    sanitize_props adb "$RECOVERY_PROPS"
+    say "  wrote $RECOVERY_PROPS (serial number and SIM identity removed)"
+    return
+  fi
+  say "recovery props: deriving from the OTA vendor partition"
+  synth_props "$RECOVERY_PROPS" no
+  say "  wrote $RECOVERY_PROPS ($(prop_count "$RECOVERY_PROPS") keys)"
 }
 
-# --- release asset -----------------------------------------------------------
+# --- release assets ----------------------------------------------------------
+
+verify_sha256() {
+  local path="$1" expected="$2" label="$3"
+  [[ -n "$expected" ]] || return 0
+  local actual
+  actual="$(sha256_of "$path")"
+  [[ "$actual" == "$expected" ]] ||
+    die "$label sha256 mismatch: $actual != $expected"
+}
+
+download_asset() {
+  local name="$1" dir="$2" label="$3"
+  need gh
+  say "$label: downloading $RELEASE_TAG/$name"
+  gh release download "$RELEASE_TAG" --pattern "$name" --dir "$dir" --clobber
+  [[ -s "$dir/$name" ]] || die "download failed: $dir/$name"
+}
 
 fetch_ims_apk() {
   if ready "$IMS_APK"; then
     say "IMS APK: present"
+    verify_sha256 "$IMS_APK" "$IMS_APK_SHA256" "IMS APK"
     return
   fi
   ((CHECK_ONLY)) && die "IMS APK missing: $IMS_APK"
-  need gh
-  say "IMS APK: downloading $IMS_RELEASE_TAG/$IMS_APK_NAME"
-  gh release download "$IMS_RELEASE_TAG" \
-    --pattern "$IMS_APK_NAME" \
-    --dir "$ADAPT_DIR" \
-    --clobber
-  [[ -s "$IMS_APK" ]] || die "download failed: $IMS_APK"
+  download_asset "$IMS_APK_NAME" "$ADAPT_DIR" "IMS APK"
+  verify_sha256 "$IMS_APK" "$IMS_APK_SHA256" "IMS APK"
   say "  sha256 $(sha256_of "$IMS_APK")"
+}
+
+fetch_donor() {
+  if ready "$DONOR_IMAGE"; then
+    say "donor TWRP: present"
+    verify_sha256 "$DONOR_IMAGE" "$DONOR_SHA256" "donor TWRP"
+    return
+  fi
+  ((CHECK_ONLY)) && die "donor TWRP missing: $DONOR_IMAGE"
+  download_asset "$DONOR_NAME" "$RECOVERY_RES_DIR" "donor TWRP"
+  verify_sha256 "$DONOR_IMAGE" "$DONOR_SHA256" "donor TWRP"
+  say "  sha256 $(sha256_of "$DONOR_IMAGE")"
+}
+
+fetch_font() {
+  if ready "$FONT_PATH"; then
+    say "font: present"
+    verify_sha256 "$FONT_PATH" "$FONT_SHA256" "font"
+    return
+  fi
+  ((CHECK_ONLY)) && die "font missing: $FONT_PATH"
+  mkdir -p "$(dirname "$FONT_PATH")"
+  download_asset "$FONT_NAME" "$(dirname "$FONT_PATH")" "font"
+  verify_sha256 "$FONT_PATH" "$FONT_SHA256" "font"
+  say "  sha256 $(sha256_of "$FONT_PATH")"
 }
 
 # --- reporting ---------------------------------------------------------------
@@ -271,11 +502,13 @@ summary() {
   say "inputs under $RESOURCES_DIR:"
   local path
   for path in \
+    "$FONT_PATH" \
     "$ADAPT_DIR/framework-res.apk" \
     "$ADAPT_DIR/$IMS_APK_NAME" \
     "$DEVICE_PROPS" \
     "$RECOVERY_RES_DIR/recovery-stock.img" \
-    "$RECOVERY_RES_DIR/recovery-taro-20260906.img" \
+    "$DONOR_IMAGE" \
+    "$RECOVERY_PROPS" \
     "$RECOVERY_RES_DIR/aw8697_haptic.bin"; do
     if [[ -s "$path" ]]; then
       say "  ok      $path"
@@ -288,10 +521,11 @@ summary() {
 }
 
 prepare_dirs
+fetch_font
 fetch_framework_res
 link_stock_recovery
-link_from_persist "$DONOR_SOURCE" "$RECOVERY_RES_DIR/recovery-taro-20260906.img" "donor TWRP"
-link_from_persist "$HAPTIC_SOURCE" "$RECOVERY_RES_DIR/aw8697_haptic.bin" "haptic firmware"
+fetch_donor
+fetch_haptic
 fetch_device_props
 fetch_recovery_props
 fetch_ims_apk
