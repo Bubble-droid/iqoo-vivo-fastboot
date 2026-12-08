@@ -324,8 +324,9 @@ def check_kernel(info: GsiInfo, boot_image: Path | None, log: Log) -> dict:
             )
         else:
             log(
-                f"  warning: the GSI requires kernel >= {required_text}, but "
-                f"the OTA boot.img is {firmware}; the GSI may fail at bpfloader"
+                f"  warning: the GSI expects kernel >= {required_text}, but "
+                f"the OTA boot.img is {firmware}; it may still boot, but "
+                f"kernel-dependent features can be missing"
             )
 
     return {
