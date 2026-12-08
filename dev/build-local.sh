@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+
+# Example local build wrapper for this device.
+#
+# dev/build.sh is generic and carries no defaults. This script fills them in for
+# one device and firmware combination, prepares the tool inputs, and runs the
+# full chain:
+#
+#   fetch-resources -> font-patch -> gsi-adapt -> recovery-patch -> ota2fastboot
+#
+# Copy it, or keep your own variant outside the repository, when your device,
+# OTA, GSI or font differ. Every value can be overridden from the environment;
+# a matching ota2fastboot option on the command line still wins.
+#
+#   ./dev/build-local.sh                 # full build
+#   ./dev/build-local.sh --dry-run       # preview, write nothing
+#   ./dev/build-local.sh --help          # ota2fastboot help
+#
+# Requirements: the OTA and the GSI below must exist, and an AVB private key is
+# needed for signing. `dev/fetch-resources.sh` downloads the three assets that
+# cannot be derived from them.
+
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+
+# --- personal inputs ---------------------------------------------------------
+
+# AVB signing key. Generate one with `avbtool make_key` if you do not have it;
+# never commit it.
+AVB_KEY="${AVB_KEY:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo-vivo-fastboot/avb.pem}"
+
+PACKAGE_NAME="${PACKAGE_NAME:-PD2172F_EX_A_15.3.19.0.W30.V000L1}"
+OTA_DIR="${OTA_DIR:-.android/firmwares/update-full}"
+GSI_DIR="${GSI_DIR:-.android/gsi}"
+GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/cr-droid/crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img}"
+
+RESOURCES_DIR="${RESOURCES_DIR:-.agents/resources}"
+ADAPT_DIR="$RESOURCES_DIR/gsi-adapt"
+RECOVERY_DIR="$RESOURCES_DIR/recovery-patch"
+OVERRIDES_DIR="${OVERRIDES_DIR:-$RESOURCES_DIR/overrides}"
+
+OTA_PACKAGE="${OTA_PACKAGE:-$OTA_DIR/$PACKAGE_NAME-update-full}"
+OUTPUT_DIR="${OUTPUT_DIR:-./out/$PACKAGE_NAME-crdroid-13.1-gsi-gapps-fastboot}"
+
+# --- inputs written by dev/fetch-resources.sh --------------------------------
+
+FONT_PATH="${FONT_PATH:-$RESOURCES_DIR/font-patch/porsche-none.ttf}"
+
+RECOVERY_IMAGE="${RECOVERY_IMAGE:-$RECOVERY_DIR/recovery-pd2172-twrp-3.7.1.img}"
+RECOVERY_DONOR="${RECOVERY_DONOR:-$RECOVERY_DIR/recovery-taro-20260906.img}"
+RECOVERY_STOCK="${RECOVERY_STOCK:-$RECOVERY_DIR/recovery-stock.img}"
+RECOVERY_PROPS="${RECOVERY_PROPS:-$RECOVERY_DIR/props-pd2172-a15.txt}"
+RECOVERY_HAPTIC="${RECOVERY_HAPTIC:-$RECOVERY_DIR/aw8697_haptic.bin}"
+
+GSI_ADAPT_PROFILE="${GSI_ADAPT_PROFILE:-pd2172f-a16-crdroid}"
+GSI_ADAPT_PROPS="${GSI_ADAPT_PROPS:-$ADAPT_DIR/props-pd2172f-a17.txt}"
+GSI_ADAPT_FRAMEWORK_RES="${GSI_ADAPT_FRAMEWORK_RES:-$ADAPT_DIR/framework-res.apk}"
+GSI_ADAPT_IMS_APK="${GSI_ADAPT_IMS_APK:-$ADAPT_DIR/org.codeaurora.ims.apk}"
+GSI_ADAPT_KEYSTORE="${GSI_ADAPT_KEYSTORE:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo-vivo-fastboot/gsi-adapt.p12}"
+
+# --- helpers -----------------------------------------------------------------
+
+say() { printf '%s\n' "$*" >&2; }
+die() {
+  printf 'build-local: %s\n' "$*" >&2
+  exit 2
+}
+
+# Preview and help must not rebuild the recovery image or the overrides.
+TOOL_EXTRA=()
+for arg in "$@"; do
+  case "$arg" in
+  -h | --help)
+    exec ./dev/build.sh "$@"
+    ;;
+  --dry-run)
+    TOOL_EXTRA+=(--dry-run)
+    ;;
+  esac
+done
+
+# dev/build.sh splits every --tool string with shlex; quote the tokens here so
+# paths with spaces or shell metacharacters survive that round trip.
+tool_string() {
+  python3 -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' "$@"
+}
+
+# Print the caller's positional OTA directory, if any. --tool is a dev/build.sh
+# option, so its value must not be mistaken for the OTA directory.
+find_positional() {
+  python3 - "$@" <<'PY'
+import sys
+from ota2fastboot.cli import make_parser
+
+value_options = {
+    option
+    for action in make_parser()._actions
+    if action.nargs != 0
+    for option in action.option_strings
+}
+value_options.add("--tool")
+args = sys.argv[1:]
+expect_value = False
+for arg in args:
+    if expect_value:
+        expect_value = False
+    elif arg.startswith("--") and "=" in arg:
+        continue
+    elif arg.startswith("-"):
+        if arg in value_options:
+            expect_value = True
+    else:
+        print(arg)
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# --- checks ------------------------------------------------------------------
+
+[[ -d "$OTA_PACKAGE" ]] || die "OTA not found: $OTA_PACKAGE (set PACKAGE_NAME or pass the path)"
+[[ -f "$GSI_IMAGE" ]] || die "GSI image not found: $GSI_IMAGE (set GSI_IMAGE)"
+
+if [[ ! -f "$AVB_KEY" ]]; then
+  cat >&2 <<EOF
+build-local: AVB key not found: $AVB_KEY
+
+ota2fastboot signs the images it rebuilds, so it needs a private key.
+Create one and keep it outside the repository:
+
+  mkdir -p "\$(dirname "$AVB_KEY")"
+  avbtool make_key --output "$AVB_KEY" --key_size 4096
+
+Or point AVB_KEY at an existing key.
+EOF
+  exit 2
+fi
+
+# --- inputs ------------------------------------------------------------------
+
+# Prepare anything missing. --check keeps a preview from downloading, and a
+# missing input then fails here with the exact path instead of mid-build.
+if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
+  ./dev/fetch-resources.sh
+else
+  ./dev/fetch-resources.sh --check ||
+    say "build-local: some inputs are missing; run ./dev/fetch-resources.sh"
+fi
+
+# --- arguments ---------------------------------------------------------------
+
+USER_PACKAGE="$(find_positional "$@" || true)"
+ARGS=()
+if [[ -n "$USER_PACKAGE" ]]; then
+  ARGS+=("$USER_PACKAGE")
+else
+  ARGS+=("$OTA_PACKAGE")
+fi
+
+ARGS+=(
+  --gsi "$GSI_IMAGE"
+  --overrides "$OVERRIDES_DIR"
+  --avb-key "$AVB_KEY"
+  --output "$OUTPUT_DIR"
+  --force
+)
+
+# recovery-patch writes RECOVERY_IMAGE during the build, so a preview runs
+# before the file exists. Skip --recovery only for --dry-run; a real build
+# passes it and ota2fastboot sees the image the tool just produced.
+if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]] || [[ -f "$RECOVERY_IMAGE" ]]; then
+  ARGS+=(--recovery "$RECOVERY_IMAGE")
+else
+  say "build-local: $RECOVERY_IMAGE not built yet; preview without --recovery"
+fi
+
+ARGS+=(
+  --tool "$(tool_string font-patch \
+    --font "$FONT_PATH" \
+    --ota "$OTA_PACKAGE" \
+    --gsi "$GSI_IMAGE" \
+    --output "$OVERRIDES_DIR" \
+    --force \
+    "${TOOL_EXTRA[@]}")"
+)
+
+ARGS+=(
+  --tool "$(tool_string gsi-adapt build \
+    --profile "$GSI_ADAPT_PROFILE" \
+    --device-props "$GSI_ADAPT_PROPS" \
+    --framework-res "$GSI_ADAPT_FRAMEWORK_RES" \
+    --ims-apk "$GSI_ADAPT_IMS_APK" \
+    --keystore "$GSI_ADAPT_KEYSTORE" \
+    --output "$OVERRIDES_DIR" \
+    --force \
+    "${TOOL_EXTRA[@]}")"
+)
+
+ARGS+=(
+  --tool "$(tool_string recovery-patch \
+    --donor "$RECOVERY_DONOR" \
+    --stock "$RECOVERY_STOCK" \
+    --device-props "$RECOVERY_PROPS" \
+    --haptic-firmware "$RECOVERY_HAPTIC" \
+    --avb-key "$AVB_KEY" \
+    --output "$RECOVERY_IMAGE" \
+    --force \
+    "${TOOL_EXTRA[@]}")"
+)
+
+exec ./dev/build.sh "${ARGS[@]}" "$@"
