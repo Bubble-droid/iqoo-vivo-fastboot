@@ -18,11 +18,24 @@ class WrittenFile:
 
 
 def write_overrides(
-    apk: Path,
+    source: Path,
     relative: str,
     output: Path,
     force: bool,
 ) -> WrittenFile:
+    """Copy *source* into ``output/relative``."""
+
+    return write_bytes(source.read_bytes(), relative, output, force)
+
+
+def write_bytes(
+    data: bytes,
+    relative: str,
+    output: Path,
+    force: bool,
+) -> WrittenFile:
+    """Write *data* into ``output/relative``."""
+
     if output.is_symlink():
         raise GsiAdaptError("--output must not be a symbolic link")
     if output.exists() and not output.is_dir():
@@ -33,7 +46,6 @@ def write_overrides(
             f"{target} already exists; pass --force to replace files written "
             "by this tool"
         )
-    data = apk.read_bytes()
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".tmp")
     temporary.write_bytes(data)
