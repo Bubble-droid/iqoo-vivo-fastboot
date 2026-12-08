@@ -45,22 +45,39 @@ recovery 镜像。工具默认只生成镜像、哈希和报告，**不刷机**�
 | `--verbose` | 打印逐文件细节 |
 | `--list-profiles` | 列出内置 profile |
 
-抓取属性快照：
+输入统一放在 `.agents/resources/recovery-patch/`（git 忽略），由
+`./dev/fetch-resources.sh` 准备：
+
+| 文件 | 来源 |
+| --- | --- |
+| `recovery-stock.img` | 软链接到 OTA 的 `firmware-update/recovery.img`，sha256 与 profile 一致 |
+| `recovery-taro-20260906.img` | donor TWRP，平台专属，profile 已固定 sha256 |
+| `props-pd2172-a15.txt` | recovery 内的 `getprop` 快照，序列号已清空 |
+| `aw8697_haptic.bin` | 原厂 vendor 分区的振动波形 |
+
+donor 是第三方镜像，不随仓库或 release 分发；从
+[lingqiqi5211/twrp_device_xiaomi_taro](https://github.com/lingqiqi5211/twrp_device_xiaomi_taro)
+自取后放到 `PERSIST_DIR`，或直接用 `--donor` 指定。抓取属性快照（在 recovery 里）：
 
 ```bash
-adb shell getprop > .agents/works/recovery-patch/tmp/props.txt
+adb shell getprop > .agents/resources/recovery-patch/props-pd2172-a15.txt
 ```
+
+该文件含序列号，`./dev/fetch-resources.sh` 会清空敏感字段后再使用。
 
 ## 快速开始
 
 ```bash
+# 备齐输入：stock recovery 与 donor 用软链接，props 与振动固件落成文件
+./dev/fetch-resources.sh
+
 ./tools/recovery-patch/recovery-patch \
-  --donor path/to/recovery-taro.img \
-  --stock path/to/recovery-stock.img \
-  --device-props .agents/works/recovery-patch/tmp/props.txt \
-  --haptic-firmware path/to/vendor/firmware/aw8697_haptic.bin \
+  --donor .agents/resources/recovery-patch/recovery-taro-20260906.img \
+  --stock .agents/resources/recovery-patch/recovery-stock.img \
+  --device-props .agents/resources/recovery-patch/props-pd2172-a15.txt \
+  --haptic-firmware .agents/resources/recovery-patch/aw8697_haptic.bin \
   --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-  --output .agents/works/recovery-patch/out/recovery-patched.img \
+  --output .agents/resources/recovery-patch/recovery-pd2172-twrp-3.7.1.img \
   --dry-run
 ```
 
