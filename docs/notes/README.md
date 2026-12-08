@@ -15,3 +15,4 @@
 | [recovery-patch 工具规格与实现](recovery-patch/notes.md) | 2026-12-03 | 实现完成；离线校验、实机刷入与 TWRP 功能验证通过 |
 | [gsi-adapt 机型适配层（power_profile + display）](gsi-adapt/notes.md) | 2026-12-04 | power_profile 验证通过；display 最低亮度与斜坡已解决，自动亮度拖低后不升亮暂缓 |
 | [gsi-adapt 的 IMS 预设](ims-preset/notes.md) | 2026-12-08 | 实现、单测与产物构建完成；init 通道与 IMS 栈的实机验证因设备只读、内核无 overlay 未做 |
+| [gsi-adapt / recovery-patch 的构建资源](res-pipeline/notes.md) | 2026-12-08 | 提取与下载脚本完成；端到端真实构建通过，release `resources-v1` 已发布 |
