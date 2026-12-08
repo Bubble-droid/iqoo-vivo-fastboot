@@ -16,6 +16,22 @@ overrides，不直接修改镜像、GSI 或 OTA。
 ./tools/font-patch/font-patch --help
 ```
 
+## 默认字体
+
+仓库自带的构建示例使用保时捷字体（`porsche-none.ttf`，即时钟不带冒号的 `none`
+变体）。字体文件不进 git，发布在 release `resources-v1`，由
+`./dev/fetch-resources.sh` 下载到 `.agents/resources/font-patch/` 并校验 sha256。
+
+来源：
+
+- [ayss2188/porsche-font](https://github.com/ayss2188/porsche-font) —— 字体模块本体与
+  release 打包；
+- [ayss2188/custom-font-switcher](https://github.com/ayss2188/custom-font-switcher) ——
+  导入并应用这些字体模块的切换器。
+
+字体本身未随上游仓库声明许可，`name` 表为 `PorscheSans-Regular`，属于专有字体；
+随 release 分发沿用上游项目的条件，不要假定可商用。换字体只需改 `--font`。
+
 ## 快速开始
 
 ```bash

@@ -697,17 +697,20 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/verify.ps1` | Package integrity verification template |
 | `scripts/windows/resign.ps1` | AVB re-sign template for locally modified images |
 | `scripts/windows/*.cmd` | Launchers that bypass the execution policy |
-| `dev/build.sh` | Generic build wrapper: forwards `ota2fastboot` options and can run tool steps before the build; keep personal defaults in an untracked local script |
-| `dev/fetch-resources.sh` | Prepares the build inputs of `tools/gsi-adapt` and `tools/recovery-patch`: extracts from the OTA/GSI, downloads release assets, sanitises device snapshots |
+| `dev/build.sh` | Generic build wrapper: forwards `ota2fastboot` options and can run tool steps before the build; carries no device defaults |
+| `dev/build-local.sh` | Example wrapper for this device: prepares the inputs, then runs font-patch → gsi-adapt → recovery-patch → `ota2fastboot` |
+| `dev/fetch-resources.sh` | Prepares the build inputs of the `tools/` helpers: extracts from the OTA/GSI, downloads release assets, sanitises device snapshots |
 | `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | Archived development notes (goals, process, conclusions, verification); index in [`docs/notes/README.md`](docs/notes/README.md) |
 | `out/` | Generated fastboot packages (git ignored) |
 
 Tools under `tools/` are not part of the conversion pipeline; see [`tools/README.md`](tools/README.md) for the list and usage.
 
-`dev/build.sh` is a generic wrapper with no device defaults: it forwards its arguments to `ota2fastboot` unchanged, and `--tool 'name args...'` runs `tools/<name>/<name>` before the build in command-line order, with `{package}`, `{gsi}`, `{overrides}` and `{output}` in the argument string resolved to this build's values. Keep personal OTA, GSI, key and output defaults in an untracked local script (for example `.agents/scripts/build-local.sh`) that fills them in and calls `dev/build.sh`. See the script header for a full example.
+`dev/build.sh` is a generic wrapper with no device defaults: it forwards its arguments to `ota2fastboot` unchanged, and `--tool 'name args...'` runs `tools/<name>/<name>` before the build in command-line order, with `{package}`, `{gsi}`, `{overrides}` and `{output}` in the argument string resolved to this build's values. See the script header for a full example.
 
-`dev/fetch-resources.sh` prepares the inputs of `tools/gsi-adapt` and `tools/recovery-patch`: it extracts what can be derived from the OTA/GSI, downloads what cannot, and writes device-specific files to the git-ignored `.agents/resources/`. Run it before either tool on its own.
+`dev/build-local.sh` is the worked example for this device: it calls `dev/fetch-resources.sh`, runs font-patch → gsi-adapt → recovery-patch, and hands the result to `ota2fastboot`. Copy it and change the defaults for your own device, OTA, GSI or font; every value can be overridden from the environment.
+
+`dev/fetch-resources.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `resources-v1` release, and writes everything to the git-ignored `.agents/resources/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
 
 The converter can also be run as a module:
 
