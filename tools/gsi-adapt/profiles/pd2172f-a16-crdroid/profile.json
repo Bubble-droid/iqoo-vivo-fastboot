@@ -13,9 +13,11 @@
     "crdroid_versions": ["16.", "17."],
     "crdroid_build_versions": ["12.", "13."]
   },
+  "overlay": {
+    "package": "dev.gsiadapt.pd2172f",
+    "priority": 500
+  },
   "power_profile": {
-    "package": "dev.gsiadapt.pd2172f.power",
-    "priority": 500,
     "values": {
       "battery.capacity": 4700,
       "screen.on.display0": 50,
@@ -83,8 +85,6 @@
     ]
   },
   "display": {
-    "package": "dev.gsiadapt.pd2172f.display",
-    "priority": 500,
     "values": {
       "config_autoBrightnessShortTermModelTimeout": 0,
       "config_automatic_brightness_available": true,

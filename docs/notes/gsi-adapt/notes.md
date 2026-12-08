@@ -239,6 +239,7 @@ python3 -m unittest discover -s tools/gsi-adapt/tests
 3. 复用现有 profile / probe / build / overrides 机制，输出静态 RRO；
 4. 一个工具、一个 profile，内部按 domain 分模块：`...power.apk` 与
    `...display.apk` 各出一个 APK。
+   （2026-12-08 已改为合并成一个 APK，见第 10 节。）
 
 ### 9.2 最低亮度黑屏的根因
 
@@ -417,3 +418,27 @@ short-term model / user data point / adjustment / wakefulness`，复现过程的
   仍在锚点 ±60% 内，会重新验证并保留控制点。
 - runtime overlay 对 system_server 启动时读取的 framework-res 配置不可靠，
   必须走 `/product/overlay` 静态 RRO。
+
+## 10. 合并为单个 overlay APK（2026-12-08）
+
+原先 `power_profile` 与 `display` 各自出一个 APK（`dev.gsiadapt.pd2172f.power` /
+`dev.gsiadapt.pd2172f.display`）。两者改的都是 `framework-res` 资源，拆成两个静态
+overlay 后同一 target 上叠了两层优先级，启用、停用与排查都要分别处理，实际没有收益。
+
+现在：
+
+- profile 顶层新增 `overlay` 段，只放 `package` 与 `priority`；`power_profile` 与
+  `display` 只保留数据（`values` / `arrays` / `fractions` / `remove`）。
+- 构建时把 `xml/power_profile.xml` 与 `values.xml` 写进同一个 `res/` 目录，只
+  `aapt2 link` 一次，产物是 `product/overlay/dev.gsiadapt.pd2172f.apk`。
+- `--domain power`、`--domain display`、`--domain overlay` 三者等价，都构建这个合并包，
+  只为兼容旧命令保留；`--domain ims` 仍只出 IMS 文件。
+- 没有顶层 `overlay` 段的旧 profile 仍能构建：取第一个存在的资源段的包名。
+- 若 `--output` 里还留着旧的 `<package>.power.apk` / `<package>.display.apk`，
+  构建后会打印警告，提示删除，避免两层 overlay 同时启用。
+
+实测：合并后的 APK 里同时有 `xml/power_profile`、`array/config_autoBrightnessLevels`、
+`integer/config_brightness_ramp_rate_slow` 等条目，manifest 的
+`overlay targetPackage='android' priority='500' isStatic='true'` 不变，大小仍为
+12705 字节（与原 power 包相同，display 资源只增加了几百字节的 arsc）。
+

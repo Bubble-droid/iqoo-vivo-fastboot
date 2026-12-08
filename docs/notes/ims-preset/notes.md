@@ -82,16 +82,23 @@ REQUEST 212 只是额外监听者，不是 PDN 的前提。因此该开关非必
 - 新模块 `gsi_adapt/ims.py`：读 APK 包名（`aapt2 dump badging`）、校验属性名与值、
   生成 rc、给出 changes 与警告。
 - `patch.py` 增加 `write_bytes()`，`write_overrides()` 改为薄封装。
-- `cli.py`：`_DOMAINS` 加 `ims`；`--ims-apk`；`--framework-res` 改为按需
+- `cli.py`：`--domain` 增加 `ims`；`--ims-apk`；`--framework-res` 改为按需
   （只构建 ims 时不需要）；构建循环支持一个 domain 多文件输出；report/json 增加
   `outputs` 列表。
 - profile 增加 `ims` 段：`apk_dir`、`init_rc`、`properties`。
 - profile 的 `gsi` 段补上 17 / 37 / 13.，因为 A17 已验证可用。
 
+后续同一轮里又把 `power_profile` 与 `display` 合并成单个 overlay APK：两者改的都是
+`framework-res` 资源，拆成两个静态 overlay 会在同一个 target 上叠优先级，启用/停用
+也要分别处理。现在 profile 顶层只有一个 `overlay` 段（包名 + 优先级），两个资源段只
+保留数据；`--domain power|display|overlay` 都构建同一个包，仅为兼容旧命令保留。
+没有顶层 `overlay` 段的旧 profile 仍可用：取第一个资源段的包名。
+
 产物：
 
 ```
 overrides/
+├── product/overlay/dev.gsiadapt.pd2172f.apk        # power_profile + display
 ├── product/app/org.codeaurora.ims/org.codeaurora.ims.apk
 └── product/etc/init/gsi-adapt-ims.rc
 ```
@@ -109,10 +116,12 @@ on load_persist_props_action
 
 已做：
 
-- `python3 -m unittest discover -s tools/gsi-adapt/tests`：38 项通过。
+- `python3 -m unittest discover -s tools/gsi-adapt/tests`：43 项通过。
 - `python3 -m unittest discover -s tests`：17 项通过。
-- 用真实 `org.codeaurora.ims.apk` 与设备 getprop 快照实际构建，产出上述两个文件；
-  `--domain ims` 时不需要 `--framework-res`；`--dry-run`、`--report`、`--json` 均正常。
+- 用真实 `org.codeaurora.ims.apk` 与设备 getprop 快照实际构建，产出合并后的
+  `product/overlay/dev.gsiadapt.pd2172f.apk`、`product/app/org.codeaurora.ims/...` 与
+  `product/etc/init/gsi-adapt-ims.rc`；`--domain ims` 时不需要 `--framework-res`；
+  `--dry-run`、`--report`、`--json` 均正常。
 
 未做（设备条件不允许）：
 
