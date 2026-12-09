@@ -109,7 +109,7 @@
   },
   "fod": {
     "arrays": {
-      "config_udfps_sensor_props": [720, 2684, 127]
+      "config_udfps_sensor_props": [720, 2500, 127]
     }
   },
   "ims": {
