@@ -40,16 +40,23 @@ RELEASE_TAG="${RELEASE_TAG:-resources-v1}"
 IMS_APK_NAME="${IMS_APK_NAME:-org.codeaurora.ims.apk}"
 DONOR_NAME="${DONOR_NAME:-recovery-taro-20260906.img}"
 FONT_NAME="${FONT_NAME:-porsche-none.ttf}"
+# Stock FingerprintUI dex for the UDFPS fix module. Tied to the firmware base
+# below; a firmware major upgrade needs a freshly extracted dex and a new asset.
+FPUI_BASE="${FPUI_BASE:-PD2172F_EX_A_15.3.19.0.W30.V000L1}"
+FPUI_NAME="${FPUI_NAME:-fpui-dex-pd2172f-a15_${FPUI_BASE}.dex}"
 
 IMS_APK="${IMS_APK:-$ADAPT_DIR/$IMS_APK_NAME}"
 DONOR_IMAGE="${DONOR_IMAGE:-$RECOVERY_RES_DIR/$DONOR_NAME}"
 FONT_PATH="${FONT_PATH:-$RESOURCES_DIR/font-patch/$FONT_NAME}"
+UDFPS_DIR="${UDFPS_DIR:-$RESOURCES_DIR/udfps-fix}"
+FPUI_DEX="${FPUI_DEX:-$UDFPS_DIR/$FPUI_NAME}"
 
 # sha256 of the release assets, so a corrupted or swapped download fails loudly
 # instead of being baked into an image.
 IMS_APK_SHA256="${IMS_APK_SHA256:-09a72f205255a5d86b596373a4c85797decad9067beaaf7cee8df1a03d952fe8}"
 DONOR_SHA256="${DONOR_SHA256:-86b2db6bca32607505a0c60fdb24d00c9ff66fc1337954e4937ade8fc0e24c23}"
 FONT_SHA256="${FONT_SHA256:-e2a3c093b8de331b4a6dd362a129553ab0843413451198f8c97b93d80dc73749}"
+FPUI_SHA256="${FPUI_SHA256:-80e961cf62ee59ef76c9511db1079d3747bbd5f22302e529c0a678f6d229437a}"
 
 # Snapshots: one for gsi-adapt (device + GSI facts), one for recovery-patch
 # (device facts only).
@@ -96,7 +103,7 @@ ready() {
 }
 
 prepare_dirs() {
-  mkdir -p "$ADAPT_DIR" "$RECOVERY_RES_DIR"
+  mkdir -p "$ADAPT_DIR" "$RECOVERY_RES_DIR" "$UDFPS_DIR"
 }
 
 # --- scratch files -----------------------------------------------------------
@@ -495,6 +502,20 @@ fetch_font() {
   say "  sha256 $(sha256_of "$FONT_PATH")"
 }
 
+# Stock FingerprintUI dex for the UDFPS fix module. Firmware-derived and tied
+# to FPUI_BASE; published as a release asset so the module builds offline.
+fetch_fpui_dex() {
+  if ready "$FPUI_DEX"; then
+    say "FingerprintUI dex ($FPUI_BASE): present"
+    verify_sha256 "$FPUI_DEX" "$FPUI_SHA256" "FingerprintUI dex"
+    return
+  fi
+  ((CHECK_ONLY)) && die "FingerprintUI dex missing: $FPUI_DEX"
+  download_asset "$FPUI_NAME" "$UDFPS_DIR" "FingerprintUI dex"
+  verify_sha256 "$FPUI_DEX" "$FPUI_SHA256" "FingerprintUI dex"
+  say "  sha256 $(sha256_of "$FPUI_DEX")"
+}
+
 # --- reporting ---------------------------------------------------------------
 
 summary() {
@@ -509,7 +530,8 @@ summary() {
     "$RECOVERY_RES_DIR/recovery-stock.img" \
     "$DONOR_IMAGE" \
     "$RECOVERY_PROPS" \
-    "$RECOVERY_RES_DIR/aw8697_haptic.bin"; do
+    "$RECOVERY_RES_DIR/aw8697_haptic.bin" \
+    "$FPUI_DEX"; do
     if [[ -s "$path" ]]; then
       say "  ok      $path"
     elif [[ -L "$path" && -e "$path" ]]; then
@@ -529,4 +551,5 @@ fetch_haptic
 fetch_device_props
 fetch_recovery_props
 fetch_ims_apk
+fetch_fpui_dex
 summary

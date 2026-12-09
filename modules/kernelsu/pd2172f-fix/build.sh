@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Build / prepare the PD2172F UDFPS fix KernelSU module.
+# Build the PD2172F UDFPS fix KernelSU module.
 #
 # The module needs two dex files under dex/:
 #   autoenroll.jar — built here from daemon/AutoEnroll.java (javac + d8).
-#   fpui.dex       — extracted from the device's stock FingerprintUI. It is
-#                    firmware-derived, so it is NOT committed; run this script
-#                    with a device connected to fetch it.
+#   fpui.dex       — firmware-derived stock FingerprintUI dex, downloaded by
+#                    dev/fetch-resources.sh into .agents/resources/udfps-fix/.
+#                    It is NOT committed. Run ./dev/fetch-resources.sh first.
+#
+# Both inputs come from the local repo, so this script is fully offline.
 #
 # Usage:
-#   ./build.sh                 # build autoenroll.jar and fetch fpui.dex via adb
-#   ./build.sh --no-fetch      # only rebuild autoenroll.jar
-#   ./build.sh --flash         # after building, install module via KernelSU
+#   ./dev/fetch-resources.sh                  # once, to fetch fpui.dex
+#   modules/kernelsu/pd2172f-fix/build.sh     # build autoenroll.jar + stage dex
+#   ./build.sh --flash                        # print manual install instructions
 
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -20,11 +22,17 @@ mkdir -p "$DEX_DIR"
 # --- tools -------------------------------------------------------------------
 D8="${D8:-d8}"
 JAVAC="${JAVAC:-javac}"
-ADB="${ADB:-adb}"
 
 die() { printf 'build.sh: %s\n' "$*" >&2; exit 2; }
 command -v "$JAVAC" >/dev/null || die "javac not found (install a JDK)"
 command -v "$D8" >/dev/null || die "d8 not found (install Android build-tools and set D8)"
+
+# --- locate the resource fetched by dev/fetch-resources.sh --------------------
+ROOT_DIR="$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null || echo "$HERE/../..")"
+FPUI_BASE="${FPUI_BASE:-PD2172F_EX_A_15.3.19.0.W30.V000L1}"
+FPUI_NAME="${FPUI_NAME:-fpui-dex-pd2172f-a15_${FPUI_BASE}.dex}"
+FPUI_SRC="${FPUI_SRC:-$ROOT_DIR/.agents/resources/udfps-fix/$FPUI_NAME}"
+[[ -f "$FPUI_SRC" ]] || die "$FPUI_SRC missing; run ./dev/fetch-resources.sh from the repo root"
 
 # --- build daemon dex --------------------------------------------------------
 BUILD_TMP="$(mktemp -d)"
@@ -42,40 +50,16 @@ PY
 )
 printf 'built %s\n' "$DEX_DIR/autoenroll.jar"
 
-# --- fetch stock FingerprintUI dex ------------------------------------------
-NO_FETCH=0
+cp "$FPUI_SRC" "$DEX_DIR/fpui.dex"
+printf 'staged %s -> %s\n' "$FPUI_SRC" "$DEX_DIR/fpui.dex"
+
+# --- optional install hint ---------------------------------------------------
 FLASH=0
 for a in "$@"; do
   case "$a" in
-    --no-fetch) NO_FETCH=1 ;;
     --flash) FLASH=1 ;;
   esac
 done
-
-if [ "$NO_FETCH" -eq 0 ]; then
-  # Prefer the firmware-derived dex already extracted in the main repo's work
-  # area (it is not committed there either). Fall back to a device APK.
-  ROOT_DIR="$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null || echo "$HERE/../..")"
-  FPUI_SRC="${FPUI_SRC:-$ROOT_DIR/.agents/works/fod-fix/tmp/fpui/classes.dex}"
-  if [ -f "$FPUI_SRC" ]; then
-    cp "$FPUI_SRC" "$DEX_DIR/fpui.dex"
-    printf 'copied %s -> %s\n' "$FPUI_SRC" "$DEX_DIR/fpui.dex"
-  else
-    command -v "$ADB" >/dev/null || die "adb not found"
-    "$ADB" get-state >/dev/null 2>&1 || die "no device connected"
-    FPUI_PATH="$("$ADB" shell 'pm path com.vivo.fingerprintui 2>/dev/null | head -1 | cut -d: -f2' | tr -d '\r')"
-    [ -n "$FPUI_PATH" ] || die "cannot locate FingerprintUI apk on device; set FPUI_SRC"
-    APK_TMP="$BUILD_TMP/fpui.apk"
-    "$ADB" pull "$FPUI_PATH" "$APK_TMP" >/dev/null
-    unzip -p "$APK_TMP" classes.dex > "$DEX_DIR/fpui.dex" \
-      || die "failed to extract classes.dex from $FPUI_PATH"
-    printf 'fetched %s -> %s\n' "$FPUI_PATH" "$DEX_DIR/fpui.dex"
-  fi
-fi
-
-[ -f "$DEX_DIR/fpui.dex" ] || die "$DEX_DIR/fpui.dex missing; run without --no-fetch once"
-
-# --- optional install --------------------------------------------------------
 if [ "$FLASH" -eq 1 ]; then
   printf 'Install this module in KernelSU manually, or copy to /data/adb/modules/.\n'
   printf 'Module dir: %s\n' "$HERE"

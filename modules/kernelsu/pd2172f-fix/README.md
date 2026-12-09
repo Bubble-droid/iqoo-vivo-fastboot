@@ -41,25 +41,32 @@ GSI 的 UDFPS 图标（`udfpsBounds=Rect(445,1918-635,2108)` @1080×2400，中�
 
 - KernelSU（模块以 root 运行 `app_process` 读取 input 设备）
 - 原厂 `FingerprintUI` 的 `classes.dex`（`dex/fpui.dex`）
-  - 固件派生文件，**不入库**；由 `build.sh` 从设备提取。
-  - 换固件后需重新用 `build.sh` 提取。
+  - 固件派生文件，**不入库**；由仓库统一的 `dev/fetch-resources.sh` 从 release 下载。
+  - 锁定底包 `PD2172F_EX_A_15.3.19.0.W30.V000L1`；换固件后需更新 release 资产。
 - 主触摸屏必须是 `/dev/input/event4`。若机型/内核不同，需改 `AutoEnroll.java` 里的设备路径。
 
 ## 构建与安装
 
-本模块**不接入主仓库构建流程**，可独立构建、刷机后手动安装：
+`fpui.dex` 由 `dev/fetch-resources.sh` 下载到 `.agents/resources/udfps-fix/`，
+构建全程离线、不接设备。模块刷机后手动安装：
 
 ```sh
-# 连接设备后，编译 daemon 并从设备提取 fpui.dex
-D8=/path/to/android-sdk/build-tools/37.0.0/d8 ./build.sh
+# 仓库根目录：拉起资源（首次或换机器后）
+./dev/fetch-resources.sh
+
+# 构建模块 dex
+D8=/path/to/android-sdk/build-tools/37.0.0/d8 modules/kernelsu/pd2172f-fix/build.sh
 
 # 安装方式（二选一）：
 # 1) KernelSU Manager: 从本地安装本目录为模块
-# 2) 手动复制到模块目录后重启：
-adb push . /data/adb/modules/pd2172f_fix_udfps/
-adb shell chmod +x /data/adb/modules/pd2172f_fix_udfps/service.sh
+# 2) 手动复制到模块目录后重启（adb push 需先落到 shell 可写目录再 su cp）：
+adb push . /data/local/tmp/pd2172f-mod/
+adb shell 'su -c "cp -r /data/local/tmp/pd2172f-mod/* /data/adb/modules/pd2172f_fix_udfps/ && chmod 755 /data/adb/modules/pd2172f_fix_udfps/service.sh"'
 adb reboot
 ```
+
+底包升级后需重新提取 `fpui.dex`、发布新 release 资产，并更新
+`dev/fetch-resources.sh` 里的 `FPUI_BASE` / `FPUI_NAME` / `FPUI_SHA256`。
 
 重启后检查 daemon：
 
