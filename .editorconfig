@@ -1,0 +1,65 @@
+# EditorConfig is awesome: https://EditorConfig.org
+
+# top-most EditorConfig file
+root = true
+
+# Defaults for new file types.
+[*]
+indent_style = space
+indent_size = 2
+max_line_length = 80
+end_of_line = lf
+charset = utf-8
+trim_trailing_whitespace = true
+insert_final_newline = true
+
+# Existing upstream formats keep their current conventions.
+[*.py]
+indent_size = 4
+max_line_length = off
+
+[*.ps1]
+indent_size = 4
+max_line_length = off
+
+[*.sh]
+indent_style = space
+indent_size = 2
+max_line_length = off
+
+[*.{json,yml,yaml}]
+indent_size = 2
+max_line_length = off
+
+[*.toml]
+indent_size = 2
+max_line_length = off
+
+[*.{md,markdown}]
+trim_trailing_whitespace = false
+max_line_length = off
+
+[*.{txt,html}]
+max_line_length = off
+
+[{Makefile, GNUmakefile, *.mk}]
+indent_style = tab
+
+[*.go]
+indent_style = tab
+
+# Repo-wide `* text=auto eol=lf` forces LF even for Windows scripts.
+[*.{bat,cmd}]
+end_of_line = lf
+
+# Android/upstream overlay files: tabs and long single-line values.
+[*.xml]
+indent_style = tab
+max_line_length = off
+
+[*.rc]
+indent_size = 4
+max_line_length = off
+
+[*.{prop,default,flags,fstab,conf}]
+max_line_length = off
