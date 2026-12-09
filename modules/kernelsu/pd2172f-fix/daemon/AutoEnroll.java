@@ -30,33 +30,44 @@ public class AutoEnroll {
 
     public static void main(String[] args) {
         int seconds = args.length > 0 ? Integer.parseInt(args[0]) : 0;
-        try {
-            // Use the stock FingerprintUI proxy (H1.c) so we do not depend on
-            // the exact HIDL parcel layout of this vendor build.
-            Class<?> c = Class.forName("H1.c");
-            Method inst = null;
-            for (Method m : c.getDeclaredMethods())
-                if (m.getParameterTypes().length == 0 && m.getReturnType() == c) { inst = m; break; }
-            if (inst == null) throw new NoSuchMethodException("H1.c.a()");
-            inst.setAccessible(true);
-            proxy = inst.invoke(null);
-            for (Method m : c.getMethods())
-                if (m.getName().equals("b") && m.getParameterTypes().length == 4) { sendCmd = m; break; }
-            if (sendCmd == null)
+        // At boot the fingerprint HAL may not have registered yet. Retry the
+        // proxy lookup instead of dying (HwBinder.getService throws
+        // NoSuchElementException until the service is up).
+        boolean ready = false;
+        for (int attempt = 0; attempt < 60 && !ready; attempt++) {
+            try {
+                // Use the stock FingerprintUI proxy (H1.c) so we do not depend on
+                // the exact HIDL parcel layout of this vendor build.
+                Class<?> c = Class.forName("H1.c");
+                Method inst = null;
                 for (Method m : c.getDeclaredMethods())
-                    if (m.getParameterTypes().length == 4) { sendCmd = m; break; }
-            if (sendCmd == null) throw new NoSuchMethodException("H1.c.b(IJJString)");
-            sendCmd.setAccessible(true);
-            System.out.println("proxy=" + proxy + " send=" + sendCmd);
-        } catch (Throwable t) {
-            System.out.println("INIT ERR: " + t);
-            t.printStackTrace();
+                    if (m.getParameterTypes().length == 0 && m.getReturnType() == c) { inst = m; break; }
+                if (inst == null) throw new NoSuchMethodException("H1.c.a()");
+                inst.setAccessible(true);
+                proxy = inst.invoke(null);
+                for (Method m : c.getMethods())
+                    if (m.getName().equals("b") && m.getParameterTypes().length == 4) { sendCmd = m; break; }
+                if (sendCmd == null)
+                    for (Method m : c.getDeclaredMethods())
+                        if (m.getParameterTypes().length == 4) { sendCmd = m; break; }
+                if (sendCmd == null) throw new NoSuchMethodException("H1.c.b(IJJString)");
+                sendCmd.setAccessible(true);
+                System.out.println("proxy=" + proxy + " send=" + sendCmd);
+                ready = true;
+            } catch (Throwable t) {
+                System.out.println("INIT attempt " + attempt + " failed: " + t);
+                try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+            }
+        }
+        if (!ready) {
+            System.out.println("INIT FAILED after retries");
             return;
         }
 
         final int DOWN = 0, UP = 1;
         int x = 0, y = 0;
         boolean fingerDown = false;
+        boolean downFired = false;   // DOWN event sent for the current touch?
         int downCount = 0;
         // seconds<=0 => run forever
         long deadline = seconds > 0 ? System.currentTimeMillis() + seconds * 1000L : Long.MAX_VALUE;
@@ -71,6 +82,19 @@ public class AutoEnroll {
                 int type = bb.getShort() & 0xffff;
                 int code = bb.getShort() & 0xffff;
                 int value = bb.getInt();
+                if (type == 0 && code == 0) {
+                    // SYN_REPORT: end of a frame. The TRACKING_ID event arrives
+                    // BEFORE the X/Y events of the same frame, so sending DOWN
+                    // on TRACKING_ID used the PREVIOUS touch's coordinates.
+                    // Fire DOWN here, with this frame's final coordinates.
+                    if (fingerDown && !downFired && x > 0 && y > 0) {
+                        downFired = true;
+                        downCount++;
+                        System.out.println("DOWN raw=(" + x + "," + y + ") #" + downCount);
+                        fire(DOWN, x, y);
+                    }
+                    continue;
+                }
                 if (type != 3) continue; // ABS
                 if (code == 0x35) { x = value; }        // ABS_MT_POSITION_X
                 else if (code == 0x36) { y = value; }   // ABS_MT_POSITION_Y
@@ -79,12 +103,11 @@ public class AutoEnroll {
                         fingerDown = false;
                         fire(UP, x, y);
                         System.out.println("UP   raw=(" + x + "," + y + ")");
-                    } else if (value != -1 && !fingerDown && x > 0 && y > 0) {
-                        // x>0 && y>0 filters the first-frame (0,0) spurious event.
+                    } else if (value != -1 && !fingerDown) {
+                        // New touch. x/y are stale here; the real coordinates
+                        // arrive later in this frame. Fire DOWN at SYN_REPORT.
                         fingerDown = true;
-                        downCount++;
-                        System.out.println("DOWN raw=(" + x + "," + y + ") #" + downCount);
-                        fire(DOWN, x, y);
+                        downFired = false;
                     }
                 }
             }
