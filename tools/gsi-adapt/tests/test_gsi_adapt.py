@@ -20,6 +20,8 @@ for path in (str(TOOL_DIR), str(REPO_ROOT)):
 from gsi_adapt import cli  # noqa: E402
 from gsi_adapt import ims  # noqa: E402
 from gsi_adapt.errors import GsiAdaptError  # noqa: E402
+from gsi_adapt.fod import diff as diff_fod  # noqa: E402
+from gsi_adapt.fod import validate as validate_fod  # noqa: E402
 from gsi_adapt.ims import diff as diff_ims  # noqa: E402
 from gsi_adapt.ims import plan, properties, render_rc  # noqa: E402
 from gsi_adapt.patch import write_bytes, write_overrides  # noqa: E402
@@ -196,6 +198,8 @@ DISPLAY_CURRENT = {
     "config_screenBrightnessSettingMaximumFloat": "-2",
 }
 
+FOD_CURRENT = {"config_udfps_sensor_props": ""}
+
 DISPLAY_VALUES = {"config_automatic_brightness_available": True}
 DISPLAY_ARRAYS = {
     "config_autoBrightnessLevels": [16, 32, 50],
@@ -284,6 +288,28 @@ class DisplayTest(unittest.TestCase):
         self.assertTrue(any("above the framework minimum" in p for p in problems))
 
 
+class FodTest(unittest.TestCase):
+    def test_diff_reports_geometry(self) -> None:
+        changes = diff_fod(
+            FOD_CURRENT, {"config_udfps_sensor_props": [720, 2684, 127]}
+        )
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0].target, "720 2684 127")
+
+    def test_validate_accepts_triplet(self) -> None:
+        self.assertEqual(
+            validate_fod({"config_udfps_sensor_props": [720, 2684, 127]}), []
+        )
+
+    def test_validate_rejects_wrong_length(self) -> None:
+        problems = validate_fod({"config_udfps_sensor_props": [720, 2684]})
+        self.assertTrue(any("exactly 3" in item for item in problems))
+
+    def test_validate_rejects_non_positive_radius(self) -> None:
+        problems = validate_fod({"config_udfps_sensor_props": [720, 2684, 0]})
+        self.assertTrue(any("radius must be positive" in item for item in problems))
+
+
 class ProfileTest(unittest.TestCase):
     def test_builtin_profile_is_listed(self) -> None:
         self.assertIn("pd2172f-a16-crdroid", list_profiles())
@@ -297,7 +323,7 @@ class ProfileTest(unittest.TestCase):
     def test_builtin_profile_has_one_shared_overlay(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
         self.assertEqual(profile["overlay"]["package"], "dev.gsiadapt.pd2172f")
-        for section in ("power_profile", "display"):
+        for section in ("power_profile", "display", "fod"):
             self.assertNotIn("package", profile[section])
             self.assertNotIn("priority", profile[section])
 
@@ -457,7 +483,10 @@ class OverlayPlanTest(unittest.TestCase):
             with mock.patch.object(
                 cli, "read_display_current", return_value=DISPLAY_CURRENT
             ):
-                return cli._plan_overlay(profile, args)
+                with mock.patch.object(
+                    cli, "read_fod_current", return_value=FOD_CURRENT
+                ):
+                    return cli._plan_overlay(profile, args)
 
     def _args(self, root: Path) -> argparse.Namespace:
         return argparse.Namespace(
@@ -475,6 +504,7 @@ class OverlayPlanTest(unittest.TestCase):
         self.assertEqual(len(plan["outputs"]), 1)
         self.assertIn("xml/power_profile.xml", plan["files"])
         self.assertIn("config_autoBrightnessLevels", plan["values_xml"])
+        self.assertIn("config_udfps_sensor_props", plan["values_xml"])
 
     def test_single_domain_still_builds_the_merged_apk(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
@@ -540,21 +570,24 @@ class CliTest(unittest.TestCase):
                 with mock.patch.object(
                     cli, "read_display_current", return_value=DISPLAY_CURRENT
                 ):
-                    with contextlib.redirect_stdout(buffer):
-                        code = cli.main(
-                            [
-                                "build",
-                                "--profile",
-                                "pd2172f-a16-crdroid",
-                                "--device-props",
-                                str(props),
-                                "--framework-res",
-                                str(framework),
-                                "--output",
-                                str(output),
-                                "--dry-run",
-                            ]
-                        )
+                    with mock.patch.object(
+                        cli, "read_fod_current", return_value=FOD_CURRENT
+                    ):
+                        with contextlib.redirect_stdout(buffer):
+                            code = cli.main(
+                                [
+                                    "build",
+                                    "--profile",
+                                    "pd2172f-a16-crdroid",
+                                    "--device-props",
+                                    str(props),
+                                    "--framework-res",
+                                    str(framework),
+                                    "--output",
+                                    str(output),
+                                    "--dry-run",
+                                ]
+                            )
             self.assertEqual(code, 0)
             self.assertFalse(output.exists())
             self.assertIn("battery.capacity", buffer.getvalue())
@@ -573,17 +606,21 @@ class CliTest(unittest.TestCase):
                     "gsi_adapt.probe.read_display_current",
                     return_value=DISPLAY_CURRENT,
                 ):
-                    code = cli.main(
-                        [
-                            "probe",
-                            "--profile",
-                            "pd2172f-a16-crdroid",
-                            "--device-props",
-                            str(props),
-                            "--framework-res",
-                            str(framework),
-                        ]
-                    )
+                    with mock.patch(
+                        "gsi_adapt.probe.read_fod_current",
+                        return_value=FOD_CURRENT,
+                    ):
+                        code = cli.main(
+                            [
+                                "probe",
+                                "--profile",
+                                "pd2172f-a16-crdroid",
+                                "--device-props",
+                                str(props),
+                                "--framework-res",
+                                str(framework),
+                            ]
+                        )
             self.assertEqual(code, 1)
 
     def test_unknown_profile_is_an_error(self) -> None:

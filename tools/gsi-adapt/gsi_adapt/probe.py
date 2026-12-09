@@ -10,6 +10,8 @@ from .changes import Change
 from .display import diff as diff_display
 from .display import read_current as read_display_current
 from .display import validate as validate_display
+from .fod import diff as diff_fod
+from .fod import read_current as read_fod_current
 from .ims import diff as diff_ims
 from .power import PowerProfile, format_value, read_power_profile
 
@@ -118,6 +120,13 @@ def probe(
         )
         errors.extend(validate_display(display_values, display_arrays, display_current))
 
+    fod_section = profile.get("fod", {})
+    fod_arrays = fod_section.get("arrays", {})
+    fod_changes: list[Change] = []
+    if fod_section:
+        fod_current = read_fod_current(framework_res, fod_arrays)
+        fod_changes = diff_fod(fod_current, fod_arrays)
+
     battery = battery_report(battery_uevent)
     if battery and battery.get("charge_full_ratio") is not None:
         ratio = battery["charge_full_ratio"]
@@ -152,6 +161,10 @@ def probe(
         "display": {
             "framework_res": str(framework_res),
             "changes": [asdict(change) for change in display_changes],
+        },
+        "fod": {
+            "framework_res": str(framework_res),
+            "changes": [asdict(change) for change in fod_changes],
         },
         "ims": {
             "changes": [asdict(change) for change in ims_changes],

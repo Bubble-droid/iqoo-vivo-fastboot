@@ -4,18 +4,20 @@
 [`ota2fastboot --overrides`](../../README.md) 的目录。工具只读分析 GSI 与设备快照、
 只写 overrides，不直接修改镜像、GSI 或 OTA。
 
-当前有三类内容，产物只有一个 overlay APK：
+当前有四类内容，产物只有一个 overlay APK：
 
 - `power_profile`：`framework-res` 的 `res/xml/power_profile.xml`。GSI 的该文件基本是
   AOSP 占位值，会让耗电统计、mAh 换算和“预计可用时间”严重失真。
 - `display`：`framework-res` 的自动亮度曲线与亮度→背光映射。GSI 的曲线为空，
   自动亮度不可用；亮度映射为空，亮度条拉到最低时背光为 0，屏幕全黑。
+- `fod`：`framework-res` 的 `config_udfps_sensor_props`。GSI 的该数组为空，framework
+  把 HIDL 指纹识别成后置传感器，SystemUI 因此不显示屏下指纹图标、不注册 UDFPS 触摸。
 - `ims`：把高通 IMS 栈（`org.codeaurora.ims`）装进 `product`，并用一个 init 脚本
   预设 `persist.dbg.*`，让“4G Calling / VoLTE”开关一开机就在。APK 由
   `--ims-apk` 提供；仓库只通过 release `resources-v1` 分发，不提交进 git。
 
-`power_profile` 与 `display` 改的都是 `framework-res` 资源，合并进同一个 overlay APK
-（`dev.gsiadapt.pd2172f`），不再按 domain 拆成两个包：只装一个包、只启用一次，避免
+`power_profile`、`display` 与 `fod` 改的都是 `framework-res` 资源，合并进同一个 overlay
+APK（`dev.gsiadapt.pd2172f`），不再按 domain 拆成多个包：只装一个包、只启用一次，避免
 同一 target 上多个 overlay 的优先级互相牵制。
 
 ## 依赖
@@ -131,8 +133,8 @@ overrides/
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
 overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
 
-`build --domain` 只保留一个开关的语义：`power`、`display`、`overlay` 都构建同一个
-合并后的 overlay APK（三者等价，仅为兼容旧命令保留）；`ims` 只构建 IMS 文件；
+`build --domain` 只保留一个开关的语义：`power`、`display`、`fod`、`overlay` 都构建同一个
+合并后的 overlay APK（四者等价，仅为兼容旧命令保留）；`ims` 只构建 IMS 文件；
 `all`（默认）构建 profile 里存在的全部内容。
 
 `--report FILE` 写一份 Markdown 报告（改了哪些键、当前值、目标值、警告）；
@@ -158,7 +160,7 @@ overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
     "crdroid_versions": ["16.", "17."],
     "crdroid_build_versions": ["12.", "13."]
   },
-  "overlay": {                // 唯一的 overlay APK，承载下面两类资源
+  "overlay": {                // 唯一的 overlay APK，承载下面三类资源
     "package": "dev.gsiadapt.pd2172f",
     "priority": 500
   },
@@ -171,6 +173,10 @@ overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
     "values":  { "config_automatic_brightness_available": true },  // <bool>/<integer>
     "arrays":  { "config_autoBrightnessLevels": [16, 32, 50] }     // <integer-array>/<array>
   },
+  "fod": {
+    // [传感器中心 x, 中心 y, 半径]，物理分辨率坐标；必须来自原厂固件
+    "arrays": { "config_udfps_sensor_props": [720, 2684, 127] }
+  },
   "ims": {                     // 不需要 overlay，只有文件与属性
     "apk_dir": "product/app",                                  // APK 落点
     "init_rc": "product/etc/init/gsi-adapt-ims.rc",            // 属性脚本落点
@@ -182,8 +188,8 @@ overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
 旧 profile 把 `package` / `priority` 写在 `power_profile` 与 `display` 里，工具仍然
 兼容：没有顶层 `overlay` 段时，取第一个存在的资源段的包名，合并后的 APK 用它。
 
-`probe` 把两类资源合并成一组 change 打印；`--json` 里仍保留 `power_profile` /
-`display` 两个键，方便按来源筛选。
+`probe` 把三类资源合并成一组 change 打印；`--json` 里仍保留 `power_profile` /
+`display` / `fod` 三个键，方便按来源筛选。
 
 合并规则：以 `--framework-res` 里的 `power_profile.xml` 为基线，先 `remove`，
 再写 `values` / `arrays`，最后整体重新生成 XML。GSI 独有的键会保留，不认识的
@@ -437,6 +443,36 @@ adb shell cmd overlay lookup --verbose --user 0 android \
 
 `ims` 不能像 overlay 那样用 `--runtime` 预演：属性脚本要重启才生效，APK 也只能靠
 `pm install` 后手动 `reboot` 才走特权路径，所以以静态产物 + 刷机验证为准。
+
+## fod 的取值依据
+
+GSI 的 `config_udfps_sensor_props` 为空，framework 在
+`HidlFingerprintSensorConfig.mapHidlToAidlSensorConfiguration()` 里据此把 HIDL
+指纹判定为 `TYPE_REAR`，SystemUI 的 `isAnyUdfpsType()` 为 false，于是不显示屏下
+指纹图标、不注册 UDFPS 触摸。数组格式为 `[x, y, radius]`（3 个整数，物理分辨率坐标），
+非空即走 UDFPS 分支。
+
+本机的几何来自原厂 `vivo-res.apk`（A12、A15 两份固件交叉验证一致）：
+
+| 资源 | 值 |
+| --- | --- |
+| `dimen/fingerprint_view_x` | 445 px |
+| `dimen/fingerprint_view_y` | 1918 px |
+| `dimen/fingerprint_view_width` | 190 px |
+| `dimen/fingerprint_view_height` | 190 px |
+
+以 1080×2400 逻辑屏计，`x/y` 是图标左上角：`445 + 190/2 = 540` 正好水平居中；
+中心 `(540, 1918 + 95) = (540, 2013)`，半径 `95`。物理最大分辨率是 1440×3200，
+`mScaleFactor = min(1080/1440, 2400/3200) = 0.75`，因此配置填物理值：
+中心 `(720, 2684)`、半径 `127`（`95 / 0.75 ≈ 126.7`），写入 `[720, 2684, 127]`。
+
+交叉验证：触控 AOI（`/sys/class/vts/vivo_ts/touch_aoi/aoi_set`）为
+`414 2209 1026 2599` @1440×3200，中心 `x=720` 与推算完全一致；`y` 偏上属触控
+检测区与 UI 图标的刻意错位，不影响 UI 几何。
+
+注意：`config_udfps_sensor_props` 只影响 framework/SystemUI 的识别与绘图；指纹 HAL
+（`vendor.vivo.hardware.biometrics.fingerprint@3.0-service-qfs`）与触控 AOI 在
+`/vendor` 分区，刷 GSI 时保留。该数组必须来自原厂固件或实测，不要照抄其他机型。
 
 ## 测试
 
