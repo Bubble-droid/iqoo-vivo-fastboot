@@ -15,3 +15,4 @@
 | [recovery-patch 工具规格与实现](recovery-patch/notes.md) | 2026-12-03 | 实现完成；离线校验、实机刷入与 TWRP 功能验证通过 |
 | [gsi-adapt 机型适配层（power_profile + display + ims）](gsi-adapt/notes.md) | 2026-12-08 | power_profile 与 display 最低亮度/斜坡验证通过，自动亮度拖低后不升亮暂缓；ims 已刷入并确认服务注册；含 A17 GSI 只读复核（运行时优先级语义、条件 overlay 未生效的坑）与设备侧 CMCC 电话/短信/4G 排查 |
 | [gsi-adapt / recovery-patch 的构建资源](res-pipeline/notes.md) | 2026-12-08 | 提取、合成与下载脚本完成；属性快照可离线合成，release `resources-v1` 已发布，端到端真实构建通过 |
+| [PD2172F GSI 屏下指纹录入与解锁修复](udfps-enroll/notes.md) | 2026-12-09 | 根因（GSI 不发 cmd 32534）确认；root daemon 反射原厂 dex 转发真实触摸 DOWN/UP，录入 count 0→1、解锁 keyguard unlocked 实机通过；关键事实：真实传感器位置高于图标 |
