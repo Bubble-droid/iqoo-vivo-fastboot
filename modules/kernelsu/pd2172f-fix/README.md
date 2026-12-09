@@ -1,0 +1,86 @@
+# PD2172F UDFPS 录入 / 解锁修复（KernelSU 模块）
+
+修复 iQOO 9 Pro（PD2172F）在 crDroid 13.1 / Android 17 GSI 上的屏下指纹**录入与解锁**。
+
+## 原理
+
+GSI 没有原厂 `FingerprintUI`，没人向 vivo 指纹 HAL 发送 HIDL 命令 `32534`。
+HAL 的 `readEvent()` 因此永远等不到 sensor DOWN/UP，录入必定 59s `ERROR_TIMEOUT`。
+
+实测发现：
+
+- 专用指纹输入设备 `vivo_ts_fp` / `vivo_fp` 在这套固件/内核上**无事件**（qbt 通道未上报）。
+- 但主触摸屏 `vivo_ts`（`/dev/input/event4`）有精确的 DOWN/UP 和坐标。
+- 原厂 `FingerprintUI` 的 `H1.c.b()` 就是发 32534 的代理。
+
+模块启动一个 root daemon，读 `/dev/input/event4`，检测到真实手指 DOWN/UP 时，
+立即反射调用原厂 dex 的 `H1.c.b(32534, state, 0, "x y")`，把真实触摸转成 HAL 能懂的事件。
+录入与解锁共用这条链。
+
+## ⚠️ 真实传感器位置高于当前指纹图标
+
+**必须按指纹图标上方的实体区域，按图标中心无效。**
+
+GSI 的 UDFPS 图标（`udfpsBounds=Rect(445,1918-635,2108)` @1080×2400，中心约 y=2013）
+比物理传感器中心**偏低**。实测成功落点：
+
+- 主触摸原始坐标：x≈5279~6045、y≈18954~21721
+- 换算物理像素（÷7.68）：x≈687~787、y≈2468~2828
+
+即按压位置要比图标中心**明显偏上**。这是硬件与 GSI 图标的几何错位，模块不改图标，
+只按真实触摸坐标触发。
+
+## 状态
+
+**实机验证通过**（2026-12-09）：
+
+- 录入：`count` 0 → 1，`onEnrollResult(fid=..., gid=0, rem=0)`，`BiometricLogger: Enrolled!`
+- 解锁：`keyguard unlocked`、`keyguardShowing=false`
+
+## 依赖
+
+- KernelSU（模块以 root 运行 `app_process` 读取 input 设备）
+- 原厂 `FingerprintUI` 的 `classes.dex`（`dex/fpui.dex`）
+  - 固件派生文件，**不入库**；由 `build.sh` 从设备提取。
+  - 换固件后需重新用 `build.sh` 提取。
+- 主触摸屏必须是 `/dev/input/event4`。若机型/内核不同，需改 `AutoEnroll.java` 里的设备路径。
+
+## 构建与安装
+
+本模块**不接入主仓库构建流程**，可独立构建、刷机后手动安装：
+
+```sh
+# 连接设备后，编译 daemon 并从设备提取 fpui.dex
+D8=/path/to/android-sdk/build-tools/37.0.0/d8 ./build.sh
+
+# 安装方式（二选一）：
+# 1) KernelSU Manager: 从本地安装本目录为模块
+# 2) 手动复制到模块目录后重启：
+adb push . /data/adb/modules/pd2172f_fix_udfps/
+adb shell chmod +x /data/adb/modules/pd2172f_fix_udfps/service.sh
+adb reboot
+```
+
+重启后检查 daemon：
+
+```sh
+adb shell 'cat /data/adb/modules/pd2172f_fix_udfps/daemon.log'
+# 应看到 LISTENING forever... 及 proxy=... 
+```
+
+## 验证
+
+1. 设置 → 指纹录入，按**图标上方区域**多次，应能完成录入。
+2. `dumpsys fingerprint | grep count`，录入后应为 1。
+3. 锁屏亮屏后按同一区域，应解锁。
+
+## 回滚
+
+在 KernelSU Manager 禁用/删除模块，或删除 `/data/adb/modules/pd2172f_fix_udfps/` 后重启。
+模块不写任何分区、不改系统文件，仅运行时读 input + 调 HAL。
+
+## 已知限制
+
+- 依赖原厂 `fpui.dex` 的内部类名 `H1.c`（混淆名），固件大版本更新后可能失效，需重新提取并核对。
+- 首帧 `(0,0)` 误触发已过滤；若出现误触，可检查 daemon.log 的 DOWN/UP 坐标。
+- 解锁依赖 daemon 常驻；进程被杀后需重启（service.sh 仅开机启动一次）。
