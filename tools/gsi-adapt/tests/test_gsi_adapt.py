@@ -291,22 +291,22 @@ class DisplayTest(unittest.TestCase):
 class FodTest(unittest.TestCase):
     def test_diff_reports_geometry(self) -> None:
         changes = diff_fod(
-            FOD_CURRENT, {"config_udfps_sensor_props": [720, 2684, 127]}
+            FOD_CURRENT, {"config_udfps_sensor_props": [720, 2500, 127]}
         )
         self.assertEqual(len(changes), 1)
-        self.assertEqual(changes[0].target, "720 2684 127")
+        self.assertEqual(changes[0].target, "720 2500 127")
 
     def test_validate_accepts_triplet(self) -> None:
         self.assertEqual(
-            validate_fod({"config_udfps_sensor_props": [720, 2684, 127]}), []
+            validate_fod({"config_udfps_sensor_props": [720, 2500, 127]}), []
         )
 
     def test_validate_rejects_wrong_length(self) -> None:
-        problems = validate_fod({"config_udfps_sensor_props": [720, 2684]})
+        problems = validate_fod({"config_udfps_sensor_props": [720, 2500]})
         self.assertTrue(any("exactly 3" in item for item in problems))
 
     def test_validate_rejects_non_positive_radius(self) -> None:
-        problems = validate_fod({"config_udfps_sensor_props": [720, 2684, 0]})
+        problems = validate_fod({"config_udfps_sensor_props": [720, 2500, 0]})
         self.assertTrue(any("radius must be positive" in item for item in problems))
 
 

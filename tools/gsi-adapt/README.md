@@ -175,7 +175,7 @@ overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
   },
   "fod": {
     // [传感器中心 x, 中心 y, 半径]，物理分辨率坐标；必须来自原厂固件
-    "arrays": { "config_udfps_sensor_props": [720, 2684, 127] }
+    "arrays": { "config_udfps_sensor_props": [720, 2500, 127] }
   },
   "ims": {                     // 不需要 overlay，只有文件与属性
     "apk_dir": "product/app",                                  // APK 落点
@@ -452,7 +452,7 @@ GSI 的 `config_udfps_sensor_props` 为空，framework 在
 指纹图标、不注册 UDFPS 触摸。数组格式为 `[x, y, radius]`（3 个整数，物理分辨率坐标），
 非空即走 UDFPS 分支。
 
-本机的几何来自原厂 `vivo-res.apk`（A12、A15 两份固件交叉验证一致）：
+原厂 `vivo-res.apk`（A12、A15 固件一致）的图标几何：
 
 | 资源 | 值 |
 | --- | --- |
@@ -461,18 +461,30 @@ GSI 的 `config_udfps_sensor_props` 为空，framework 在
 | `dimen/fingerprint_view_width` | 190 px |
 | `dimen/fingerprint_view_height` | 190 px |
 
-以 1080×2400 逻辑屏计，`x/y` 是图标左上角：`445 + 190/2 = 540` 正好水平居中；
-中心 `(540, 1918 + 95) = (540, 2013)`，半径 `95`。物理最大分辨率是 1440×3200，
-`mScaleFactor = min(1080/1440, 2400/3200) = 0.75`，因此配置填物理值：
-中心 `(720, 2684)`、半径 `127`（`95 / 0.75 ≈ 126.7`），写入 `[720, 2684, 127]`。
+以 1080×2400 逻辑屏计，`x/y` 是图标左上角：中心 `(540, 2013)`，半径 `95`；
+物理最大分辨率 1440×3200，`mScaleFactor=0.75`。这些值只决定原厂图标画在哪，
+**不等于传感器实际位置**。
 
-交叉验证：触控 AOI（`/sys/class/vts/vivo_ts/touch_aoi/aoi_set`）为
-`414 2209 1026 2599` @1440×3200，中心 `x=720` 与推算完全一致；`y` 偏上属触控
-检测区与 UI 图标的刻意错位，不影响 UI 几何。
+实测发现原厂图标画得比传感器偏低：照图标中心（物理 y≈2684）按压时 HAL 采集
+`coverage≈35~43`，无法录入；往上按到物理 y≈2461~2616 时 `coverage≈76~99`，
+连续成功录入。触控 AOI（`/sys/class/vts/vivo_ts/touch_aoi/aoi_set`）为
+`414 2209 1026 2599` @1440×3200，中心 `y=2404`，与实测高覆盖区吻合。
+
+因此 `config_udfps_sensor_props` 的 y **按实测传感器位置**填 `2500`（AOI 中心
+2404 与高覆盖区 2461~2540 的折中，留出半径余量），半径仍 `127`：
+写入 `[720, 2500, 127]`。这样 SystemUI 图标会画到真实传感器上方，按图标即可录入。
+
+| 落点物理 y | HAL coverage | 结果 |
+| --- | --- | --- |
+| 2461 | 99 | 成功 |
+| 2533 / 2540 | 96 / 91 | 成功 |
+| 2616 | 76 | 成功 |
+| 2656 / 2682 / 2699 | 35~43 | 失败 |
 
 注意：`config_udfps_sensor_props` 只影响 framework/SystemUI 的识别与绘图；指纹 HAL
 （`vendor.vivo.hardware.biometrics.fingerprint@3.0-service-qfs`）与触控 AOI 在
-`/vendor` 分区，刷 GSI 时保留。该数组必须来自原厂固件或实测，不要照抄其他机型。
+`/vendor` 分区，刷 GSI 时保留。该数组的 y 来自实机 coverage 测定，不要照抄原厂
+图标坐标或其他机型。
 
 ## 测试
 
