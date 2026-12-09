@@ -107,6 +107,11 @@
       "config_screenBrightnessNits": [2.0, 800.0]
     }
   },
+  "fod": {
+    "arrays": {
+      "config_udfps_sensor_props": [720, 2684, 127]
+    }
+  },
   "ims": {
     "apk_dir": "product/app",
     "init_rc": "product/etc/init/gsi-adapt-ims.rc",

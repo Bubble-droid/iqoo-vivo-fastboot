@@ -18,6 +18,9 @@ from .display import read_current as read_display_current
 from .display import render_values_xml
 from .display import validate as validate_display
 from .errors import GsiAdaptError, ProfileMismatch
+from .fod import diff as diff_fod
+from .fod import read_current as read_fod_current
+from .fod import validate as validate_fod
 from .ims import plan as plan_ims
 from .log import Log
 from .patch import write_bytes, write_overrides
@@ -33,9 +36,9 @@ from .profile import (
 from .rro import build_rro
 
 _PACKAGE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
-_RESOURCE_DOMAINS = ("power", "display")
-# ``power`` and ``display`` are accepted for compatibility, but both now build
-# the same merged overlay APK.
+_RESOURCE_DOMAINS = ("power", "display", "fod")
+# ``power``, ``display`` and ``fod`` are accepted for compatibility, but all
+# build the same merged overlay APK.
 _ALL_DOMAINS = (*_RESOURCE_DOMAINS, "overlay", "ims")
 _DEFAULT_KEYSTORE = (
     Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
@@ -50,8 +53,8 @@ def _parser() -> argparse.ArgumentParser:
         description=(
             "Adapt a GSI build to one device by generating files for "
             "`ota2fastboot --overrides DIR`. Supported content: one framework "
-            "overlay APK (power profile and display brightness) plus the IMS "
-            "stack."
+            "overlay APK (power profile, display brightness and UDFPS "
+            "geometry) plus the IMS stack."
         ),
     )
     parser.add_argument("--version", action="version", version=__version__)
@@ -119,8 +122,8 @@ def _parser() -> argparse.ArgumentParser:
         choices=("all", *_ALL_DOMAINS),
         default="all",
         help=(
-            "restrict the build; `power`/`display`/`overlay` all produce the "
-            "same merged overlay APK, `ims` produces the IMS files "
+            "restrict the build; `power`/`display`/`fod`/`overlay` all produce "
+            "the same merged overlay APK, `ims` produces the IMS files "
             "(default: everything in the profile)"
         ),
     )
@@ -324,11 +327,15 @@ def _selected_parts(
     has_ims = isinstance(profile.get("ims"), dict)
     if requested == "all":
         if not has_overlay and not has_ims:
-            raise GsiAdaptError("profile has no power_profile, display or ims section")
+            raise GsiAdaptError(
+                "profile has no power_profile, display, fod or ims section"
+            )
         return has_overlay, has_ims
     if requested in _RESOURCE_DOMAINS or requested == "overlay":
         if not has_overlay:
-            raise GsiAdaptError("profile has no power_profile or display section")
+            raise GsiAdaptError(
+                "profile has no power_profile, display or fod section"
+            )
         return True, False
     if requested == "ims":
         if not has_ims:
@@ -366,7 +373,9 @@ def _overlay_identity(profile: dict[str, Any]) -> tuple[str, int]:
             if isinstance(profile.get(_section_name(domain)), dict)
         ]
         if not sections:
-            raise GsiAdaptError("profile has no power_profile or display section")
+            raise GsiAdaptError(
+                "profile has no power_profile, display or fod section"
+            )
         package = str(sections[0].get("package", ""))
         priority = int(sections[0].get("priority", 500))
     if not _PACKAGE.match(package):
@@ -390,6 +399,9 @@ def _plan_overlay(
     target = args.output / relative
     files: dict[str, str] = {}
     values_xml: str | None = None
+    combined_values: dict[str, Any] = {}
+    combined_arrays: dict[str, list[Any]] = {}
+    combined_fractions: dict[str, str] = {}
     changes: list[Change] = []
 
     if isinstance(profile.get("power_profile"), dict):
@@ -414,7 +426,24 @@ def _plan_overlay(
                 "display profile is unsafe: " + "; ".join(problems)
             )
         changes += diff_display(current, values, arrays, fractions)
-        values_xml = render_values_xml(values, arrays, fractions)
+        combined_values.update(values)
+        combined_arrays.update(arrays)
+        combined_fractions.update(fractions)
+
+    if isinstance(profile.get("fod"), dict):
+        section = _section(profile, "fod")
+        arrays = section.get("arrays", {})
+        problems = validate_fod(arrays)
+        if problems:
+            raise GsiAdaptError("fod profile is unsafe: " + "; ".join(problems))
+        current = read_fod_current(args.framework_res, arrays)
+        changes += diff_fod(current, arrays)
+        combined_arrays.update(arrays)
+
+    if combined_values or combined_arrays or combined_fractions:
+        values_xml = render_values_xml(
+            combined_values, combined_arrays, combined_fractions
+        )
 
     return {
         "kind": "overlay",
@@ -535,11 +564,12 @@ def _print_probe(result: dict[str, Any], as_json: bool) -> None:
     print(f"gsi:     release={gsi['release']} sdk={gsi['sdk']} crdroid={gsi['crdroid']}")
     changes = result["power_profile"]["changes"]
     display_changes = result["display"]["changes"]
+    fod_changes = result["fod"]["changes"]
     print(
-        f"overlay (power_profile + display) changes: "
-        f"{len(changes) + len(display_changes)}"
+        f"overlay (power_profile + display + fod) changes: "
+        f"{len(changes) + len(display_changes) + len(fod_changes)}"
     )
-    for change in changes + display_changes:
+    for change in changes + display_changes + fod_changes:
         print(f"  {change['key']}: {change['current']} -> {change['target']}")
     ims_changes = result["ims"]["changes"]
     print(f"ims changes: {len(ims_changes)}")
