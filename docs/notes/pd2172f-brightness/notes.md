@@ -144,13 +144,27 @@ weight = 1 - |log10(1+lux) - log10(1+userLux)| / 0.5
 - **复位三路径**（0.5.0 起）：熄屏、亮屏、关开自动亮度均输出
   `adjustment cleared on 1 strategy(s): sensor off`。
 - `tools/gsi-adapt` 单测 48 项通过；profile 校验（长度、单调、首末项）通过。
+- **完整构建 + 刷入验证**（2026-12-10）：`dev/build-device.sh` 无变量完整构建，
+  `verify.sh` 校验 53 个文件通过；按 safe 清单刷入 boot/dtbo/vbmeta/
+  vbmeta_system/vendor_boot/recovery/vm-bootsys/vbmeta_vgc/super 共 9 个分区
+  （保留 userdata），另刷 vbmeta_oem；开机正常（SDK 37）。
+  - RRO 已生效：`cmd overlay list` 显示 `[x] dev.gsiadapt.pd2172f`，
+    `mSpline` 首点为 `(0.0, 0.0)`，`180–1000 lux` 段变为
+    `0.3386 → 0.3825 → 0.4183 → 0.5219 → 0.5976`，平台消失。
+  - hook 在新曲线上仍生效：`lux=0.166 → unclampedBrt=0.19291338`，
+    与请求值完全一致；熄屏输出 `adjustment cleared ... sensor off`。
+  - 手动端点：`cmd display set-brightness 0.0 → 0%`、`1.0 → 100%`；
+    自动亮度暗室 `lux=1.25 → 0.01119`（滑块约 2%），不再卡在 55%。
+  - UDFPS 模块未受影响：daemon `[running, PID 3466]` 正常转发 32534，
+    指纹 `count=2`，刷机后仍可解锁。
+  - 两个模块由 `dev/build-device.sh` 在本次构建中重新产出，亮度 APK 重装后
+    Vector 识别为 enabled、作用域 `system/0`。
 
 ## 未验证
 
-- profile 改动尚未构建 RRO、未刷入设备（hook 已在无 RRO 的旧曲线上验证生效）。
 - 偏移作用半径 `0.5` 个数量级的实际手感未在多种光照下长期验证。
 - 强光（>10000 lux）实景下的完整 A–E 场景需人工改变光照，仅做了等效的
-  `settings put system screen_brightness` 与熄屏/亮屏验证。
+  `settings put system screen_brightness`、手动端点写入与熄屏/亮屏验证。
 
 ## 风险
 
