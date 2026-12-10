@@ -4,14 +4,14 @@
 #
 # This script carries no machine-specific defaults.  Pass the OTA directory and
 # every option explicitly, or keep a local wrapper that fills them in and calls
-# this script (for example an untracked .agents/scripts/build-local.sh).
+# this script (for example an untracked .agents/scripts/build-device.sh).
 #
 # Tools under tools/ can run before the build. Pass one --tool per step, in
 # order; each string starts with the tool name and is split like a shell
 # command line (quotes and ~ are honoured, globbing and $VAR expansion are
 # not):
 #
-#   build.sh /path/to/ota \
+#   build-gsi.sh /path/to/ota \
 #     --gsi /path/to/system.img \
 #     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
 #     --tool \

@@ -20,7 +20,7 @@ overrides，不直接修改镜像、GSI 或 OTA。
 
 仓库自带的构建示例使用保时捷字体（`porsche-none.ttf`，即时钟不带冒号的 `none`
 变体）。字体文件不进 git，发布在 release `resources-v1`，由
-`./dev/fetch-resources.sh` 下载到 `.agents/resources/font-patch/` 并校验 sha256。
+`./dev/prepare-inputs.sh` 下载到 `.agents/resources/font-patch/` 并校验 sha256。
 
 来源：
 

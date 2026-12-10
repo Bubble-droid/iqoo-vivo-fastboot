@@ -697,20 +697,20 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/verify.ps1` | 包完整性校验模板 |
 | `scripts/windows/resign.ps1` | 修改镜像后的 AVB 重签模板 |
 | `scripts/windows/*.cmd` | 绕过执行策略的启动器 |
-| `dev/build.sh` | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 tools 步骤；不带机型默认值 |
-| `dev/build-local.sh` | 本机示例封装：备齐输入后串起 font-patch → gsi-adapt → recovery-patch → `ota2fastboot` |
-| `dev/fetch-resources.sh` | 备齐 `tools/` 各工具的构建输入：从 OTA/GSI 提取、下载 release 资源、脱敏设备快照 |
+| `dev/build-gsi.sh` | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 tools 步骤；不带机型默认值 |
+| `dev/build-device.sh` | 本机示例封装：备齐输入后串起 font-patch → gsi-adapt → recovery-patch → `ota2fastboot` |
+| `dev/prepare-inputs.sh` | 备齐 `tools/` 各工具的构建输入：从 OTA/GSI 提取、下载 release 资源、脱敏设备快照 |
 | `tools/` | 独立辅助工具，清单与用法见 [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | 已归档的开发记录：目标、过程、结论与验证，索引见 [`docs/notes/README.md`](docs/notes/README.md) |
 | `out/` | 生成的线刷包（git 忽略） |
 
 `tools/` 下的工具不属于转换流程，清单与用途见 [`tools/README.md`](tools/README.md)。
 
-`dev/build.sh` 是一个不带机型默认值的通用封装：参数原样转给 `ota2fastboot`；`--tool '工具名 参数…'` 在构建前按命令行顺序运行 `tools/<工具名>/<工具名>`，参数串里的 `{package}`、`{gsi}`、`{overrides}`、`{output}` 替换成本次构建的值。完整示例见脚本头部注释。
+`dev/build-gsi.sh` 是一个不带机型默认值的通用封装：参数原样转给 `ota2fastboot`；`--tool '工具名 参数…'` 在构建前按命令行顺序运行 `tools/<工具名>/<工具名>`，参数串里的 `{package}`、`{gsi}`、`{overrides}`、`{output}` 替换成本次构建的值。完整示例见脚本头部注释。
 
-`dev/build-local.sh` 是针对本机机型的示例封装：先调 `dev/fetch-resources.sh` 备齐输入，再按 font-patch → gsi-adapt → recovery-patch 的顺序运行工具，最后交给 `ota2fastboot` 打包。换成自己的机型、OTA、GSI 或字体时复制它改默认值即可，所有值都能用环境变量覆盖。
+`dev/build-device.sh` 是针对本机机型的示例封装：先调 `dev/prepare-inputs.sh` 备齐输入，再按 font-patch → gsi-adapt → recovery-patch 的顺序运行工具，最后交给 `ota2fastboot` 打包。换成自己的机型、OTA、GSI 或字体时复制它改默认值即可，所有值都能用环境变量覆盖。
 
-`dev/fetch-resources.sh` 备齐 `tools/` 各工具的输入：能从 OTA/GSI 提取或合成的现场生成，无法提取的从 release `resources-v1` 下载，结果落到 git 忽略的 `.agents/resources/`。属性快照默认由 OTA `vendor` 与 GSI 合成，无需连接手机；`--from-device` 改为抓取真机。
+`dev/prepare-inputs.sh` 备齐 `tools/` 各工具的输入：能从 OTA/GSI 提取或合成的现场生成，无法提取的从 release `resources-v1` 下载，结果落到 git 忽略的 `.agents/resources/`。属性快照默认由 OTA `vendor` 与 GSI 合成，无需连接手机；`--from-device` 改为抓取真机。
 
 也可用模块方式运行：
 

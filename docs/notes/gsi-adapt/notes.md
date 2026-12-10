@@ -241,7 +241,7 @@ python3 -m ota2fastboot <update-full> \
 ```
 
 `props.txt`、`framework-res.apk` 与 `org.codeaurora.ims.apk` 都由
-`./dev/fetch-resources.sh` 备齐，无需连手机。
+`./dev/prepare-inputs.sh` 备齐，无需连手机。
 
 单测：
 

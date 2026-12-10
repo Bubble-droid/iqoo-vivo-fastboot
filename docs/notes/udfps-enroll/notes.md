@@ -191,7 +191,7 @@ kprobe 补充：按压时 `qbt_touch_report_event`=697、`qbt_gpio_isr`=0、
 （AOI 中心 2404 与高覆盖区 2461~2540 折中），让 SystemUI 图标画到真实传感器上方。
 模块本身不改图标，只按真实触摸坐标触发；任何复刻方案都要按实体传感器位置，不能假设图标中心。
 
-2026-12-10 用修正后的 profile 全量构建线刷包（`dev/build-local.sh`）并刷入，
+2026-12-10 用修正后的 profile 全量构建线刷包（`dev/build-device.sh`）并刷入，
 产物 overlay `aapt2 dump resources` 确认 `[720,2500,127]`；用户实机测试
 **按图标中心即可正确触发传感器**，图标与传感器位置最终对齐。
 
@@ -228,7 +228,7 @@ NearbySharing: Screen is unlocked
 - `module.prop` / `service.sh`：开机自启 daemon（含 HAL 未就绪时 60×2s 重试）。
 - `daemon/AutoEnroll.java`：已验证源码；DOWN 事件在 `SYN_REPORT` 帧末发送，避免坐标错位。
 - `build.sh`：编译 daemon + 从 `.agents/resources/udfps-fix/` 取 `fpui.dex` + 产出可安装 zip。
-- `dex/fpui.dex`：固件派生，**不入库**；由 `dev/fetch-resources.sh` 从 release
+- `dex/fpui.dex`：固件派生，**不入库**；由 `dev/prepare-inputs.sh` 从 release
   `resources-v1` 下载（锁定底包 `PD2172F_EX_A_15.3.19.0.W30.V000L1`），构建全程离线。
 - `README.md`：安装 / 验证 / 回滚 / 传感器位置说明。
 
