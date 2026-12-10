@@ -56,6 +56,9 @@
   同架构；不同 KMI 默认拒绝，`--allow-kmi-mismatch` 才能放行。
 - 同 KMI 但补丁版本不同（如 `5.10.233` → `5.10.272`）只警告。
 - 替换内核必须是未压缩的 aarch64 `Image`（偏移 `0x38` 为 `ARMd`）。
+- 同 KMI 只保证符号 ABI，不保证跨 Android 大版本可启动。实测把 A12 的
+  `5.10.66` 内核放进 A15 底包的 boot 会 bootloop；替换内核应与设备的
+  `vendor` / `vendor_boot` / firmware 同版本。
 
 ## ota2fastboot `--boot`
 
@@ -137,10 +140,29 @@ LZ4 往返、boot v4 签名追加/替换、OTA 目录探测、boot 镜像校验�
 - `ro.boot.boot_patchlevel` 在修复前后都为空，因此 KeyMint 具体走哪条属性
   路径尚未完全证实；但“属性必须保留”与原厂行为一致，且实测修复有效。
 
+### `--kernel` 替换内核
+
+用 PD2172F 的两个内核做了对比，输入都是补好 AVB 属性的 `boot-patched.img`：
+
+- 同版本 A15 内核 `5.10.233-android12-9`：
+  - 产物中 kernel 的 sha256 与输入 `Image` 完全一致，AVB 校验通过；
+  - 刷入后正常开机，`uname -r` 不变；
+  - `camera`、`vivo_ts` 等 vendor 模块正常加载（`/proc/modules` 454 项）；
+  - KernelSU 正常，KeyMint 无 keyblob 错误，Hybrid Mount `degraded=false`；
+  - 回读 boot 与产物 sha256 一致。
+- A12 内核 `5.10.66-android12-9`（KMI 同为 `android12-5.10`）：
+  - 工具正确解析 KMI、只警告补丁版本不同；产物 AVB 校验通过；
+  - 刷入后 bootloop；bootloader 接受镜像，说明重打包与签名链路有效；
+  - 手动进 fastboot 刷回 `boot-patched.img` 后恢复；
+  - 判断为 A12 内核与 A15 `vendor` / `vendor_boot` / firmware 不匹配，
+    不是 `--kernel` 的打包问题。
+- 结论：`--kernel` 的替换、重打包、重签链路已实机验证可启动；跨 Android
+  大版本替换不可取，应使用同分支、与 vendor 同版本的 ACK GKI `Image`。
+
 ## 未验证与风险
 
-- `--kernel` 尚未实机启动；需要同 KMI 的新 ACK GKI `Image` 才能验证 vendor
-  模块加载。
+- `--kernel` 的同版本替换已实机验证可启动；跨 Android 大版本的 A12
+  `5.10.66` 内核在 A15 vendor 上 bootloop，说明同 KMI 不足以保证可启动。
 - v4 内嵌签名未重算，依赖 bootloader 不校验它；AOSP 注释与设备既有行为支持
   这一结论，但不同厂商 bootloader 可能不同。
 - AVB 自签依赖设备接受自定义 key；本机已验证，其他机器需要自行确认。

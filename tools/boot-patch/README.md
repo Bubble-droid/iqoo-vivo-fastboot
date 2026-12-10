@@ -137,6 +137,11 @@ ramdisk 的压缩格式从输入探测：legacy LZ4、LZ4 frame、gzip 或无压
 替换内核必须是未压缩的 arm64 `Image`（偏移 `0x38` 为 `ARMd`）。不同 KMI、
 mainline 或非 ACK 内核不应使用该参数。
 
+同 KMI 只保证符号 ABI，不保证能跨 Android 大版本启动。实测把 A12 的
+`5.10.66` 内核放进 A15 底包的 boot 会 bootloop；替换内核应与设备的
+`vendor` / `vendor_boot` / firmware 同版本，优先使用同一分支、更新的 ACK
+GKI `Image`。
+
 ## Hybrid Mount / overlayfs
 
 overlayfs 模块挂载由 KernelSU 的 **Hybrid Mount metamodule** 提供，不是本工具

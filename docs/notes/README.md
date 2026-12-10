@@ -16,4 +16,4 @@
 | [gsi-adapt 机型适配层（power_profile + display + ims）](gsi-adapt/notes.md) | 2026-12-08 | power_profile 与 display 最低亮度/斜坡验证通过，自动亮度拖低后不升亮暂缓；ims 已刷入并确认服务注册；含 A17 GSI 只读复核（运行时优先级语义、条件 overlay 未生效的坑）与设备侧 CMCC 电话/短信/4G 排查 |
 | [gsi-adapt / recovery-patch 的构建资源](res-pipeline/notes.md) | 2026-12-08 | 提取、合成与下载脚本完成；属性快照可离线合成，release `resources-v1` 已发布，端到端真实构建通过 |
 | [PD2172F GSI 屏下指纹录入与解锁修复](udfps-enroll/notes.md) | 2026-12-10 | 合并 fod-fix + udfps-enroll 两份工作记录；两个独立缺陷（空几何致 SystemUI 不识别、无人发 cmd 32534）分别修复；root daemon 反射原厂 dex 转发触摸，录入/解锁实机通过；原厂图标偏低，实测传感器有效区 y≈2461~2616，gsi-adapt 将 config_udfps_sensor_props y 改为 2500 并刷机验证按图标中心可触发 |
-| [boot-patch 与 ota2fastboot --boot](boot-patch/notes.md) | 2026-12-10 | KernelSU LKM 注入、AVB 自签与可选同 KMI 内核替换完成；ramdisk 与设备原有修补逐文件一致，离线构建、实机刷入、KernelSU 与 Hybrid Mount 验证通过；首个产物漏掉 AVB footer 属性导致解锁失败，修复后实机解锁通过；`--kernel` 实机未验证 |
+| [boot-patch 与 ota2fastboot --boot](boot-patch/notes.md) | 2026-12-10 | KernelSU LKM 注入、AVB 自签与可选同 KMI 内核替换完成；ramdisk 与设备原有修补逐文件一致，离线构建、实机刷入、KernelSU 与 Hybrid Mount 验证通过；首个产物漏掉 AVB footer 属性导致解锁失败，修复后实机解锁通过；`--kernel` 同版本替换实机通过，A12 跨版本内核 bootloop 已回滚 |
