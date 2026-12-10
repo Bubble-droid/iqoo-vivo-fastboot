@@ -407,27 +407,31 @@ short-term model / user data point / adjustment / wakefulness`，复现过程的
    `cmd display reset-brightness-configuration`，可立即清掉控制点。
    复位后 spline 在 50 lux 为 0.223（复位前同段被压到 0.0564）。
 
-### 9.8 未采用的方案与后续
+### 9.8 后续：已由 Xposed 模块解决
 
 - **RRO 扩展曲线到高 lux**（零风险）：把 `config_autoBrightnessLevels` 扩到
   100000 lux，可保证锚点不落在曲线外；但 `smoothCurve()` 的 `MAX_GRAD=1.0`
   仍按 lux 比例限幅，16435 lux 拖到 0.0557 后，50k lux 大约只能回到 0.17
   （背光约 380），到不了满亮。可作为低成本兜底，但不算“完美兼容”。
-- **Xposed / KernelSU hook**（效果最好，暂缓）：KernelSU 无内置 Zygisk，需要
-  NeoZygisk 或 ReZygisk，再装 Vector（LSPosed 分支，A16 QPR2 需 2.x），作用域选
-  `system_server`，hook `com.android.server.display.BrightnessMappingStrategy`：
-  - 拦截 `addUserDataPoint(lux, brightness)`：不插入控制点，记录全局增益
-    `factor = clamp(brightness / OEM曲线(lux), 0.25, 1.0)`；
-  - 拦截 `getBrightness(lux)`：返回 `clamp(OEM曲线(lux) * factor)`；
-  - `clearUserDataPoints()` 时重置 factor；
-  - 效果：滑块变成全局调光，曲线保形，强光仍能升到接近满亮，低光不被压死；
-  - 风险：system_server hook 异常可能开机循环；影响 Play Integrity；
-    GSI 更新后类名/签名可能变；与 crDroid 自带亮度功能可能冲突；需要新增一套
-    运行时依赖，和本工具“只出 RRO”的定位冲突。
+- **已实施：Xposed 模块 `modules/xposed/pd2172f-brightness`**（结论）
+  - 环境：KernelSU + `zygisksu` + Vector 2.2（libxposed API 102），作用域 `system`。
+  - 挂载点必须是**具体子类** `BrightnessMappingStrategy$SimpleMappingStrategy` /
+    `$PhysicalMappingStrategy`；这三个方法在基类是 `PUBLIC ABSTRACT`，挂基类完全无效
+    （早期实现失效的根因）。
+  - `addUserDataPoint(lux, brightness)` 不再调用 `proceed()`，即不插控制点，
+    只记录 `(userLux, userBrightness)`；
+  - `getBrightness(lux, pkg, cat)` 把曲线归一化到 `[0, 1]`（原曲线首点 0.1036
+    只对应滑块约 55%，归一化后才覆盖 2 nits–800 nits），并把内部平台段按对数 lux
+    插值展开；随后叠加用户偏移，权重随 `|log10(1+lux) - log10(1+userLux)|` 衰减，
+    超过 `0.5` 个数量级（约 3.2 倍）即完全回到原曲线；
+  - 复位：实测本 build 的 `clearUserDataPoints()` 只由 `resetShortTermModel()`
+    调用，而后者经 `switchMode()` 且有 `isInIdleMode()` 等前置条件，熄屏/关开自动
+    都不触发。改挂 `AutomaticBrightnessController.setLightSensorEnabled(Z)Z`，
+    该值变化即熄屏、亮屏、关开自动亮度，以此作为复位信号。
+  - 效果：拖到哪就是哪（实测 `lux=1.8586` 拖到 `0.1929`，输出精确等于 `0.1929`），
+    离开该光照后回到原曲线（10 lux 起权重为 0），10000 lux 仍为 `1.0`。
 - **App 自管自动亮度**（无 root/hook）：关闭系统自动亮度，前台服务读光感并写
   `screen_brightness`；但耗电、锁屏/Doze、与系统 UI 冲突，不作为首选。
-- 当前决定：显示适配到此为止，保留已解决的最低亮度/斜坡/曲线改动；自动亮度
-  滑块问题等后续有新的突破再修。
 
 ### 9.9 风险
 
