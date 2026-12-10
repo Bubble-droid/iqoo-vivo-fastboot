@@ -730,7 +730,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/resign.ps1` | AVB re-sign template for locally modified images |
 | `scripts/windows/*.cmd` | Launchers that bypass the execution policy |
 | `dev/build-gsi.sh` | Generic build wrapper: forwards `ota2fastboot` options and can run tool steps before the build; carries no device defaults |
-| `dev/build-device.sh` | Example wrapper for this device: prepares the inputs, then runs font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
+| `dev/build-device.sh` | Example wrapper for this device: prepares the inputs, builds the UDFPS and brightness-fix modules, then runs font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
 | `dev/prepare-inputs.sh` | Prepares the build inputs of the `tools/` helpers: extracts from the OTA/GSI, downloads release assets, sanitises device snapshots |
 | `dev/clean.sh` | Removes regenerable build outputs and caches; `--resources` also cleans `.agents/resources/` but keeps device backups |
 | `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](tools/README.md) |
@@ -741,11 +741,11 @@ Tools under `tools/` are not part of the conversion pipeline; see [`tools/README
 
 `dev/build-gsi.sh` is a generic wrapper with no device defaults: it forwards its arguments to `ota2fastboot` unchanged, and `--tool 'name args...'` runs `tools/<name>/<name>` before the build in command-line order, with `{package}`, `{gsi}`, `{overrides}` and `{output}` in the argument string resolved to this build's values. See the script header for a full example.
 
-`dev/build-device.sh` is the worked example for this device: it calls `dev/prepare-inputs.sh`, runs font-patch → gsi-adapt → recovery-patch → boot-patch, and hands the result to `ota2fastboot`. Copy it and change the defaults for your own device, OTA, GSI or font; every value can be overridden from the environment.
+`dev/build-device.sh` is the worked example for this device: it calls `dev/prepare-inputs.sh`, builds the UDFPS fix KernelSU module and the auto-brightness fix Xposed module (both installed by hand after flashing, never baked into the OTA), runs font-patch → gsi-adapt → recovery-patch → boot-patch, and hands the result to `ota2fastboot`. Copy it and change the defaults for your own device, OTA, GSI or font; every value can be overridden from the environment.
 
 `dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `resources-v1` release, and writes everything to the git-ignored `.agents/resources/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
 
-`dev/clean.sh` removes regenerable artifacts: by default `out/`, legacy package files, Python caches, scratch directories and the KernelSU module dex/zip; `--resources` also removes the inputs that `prepare-inputs.sh` downloads or derives plus the images built from them, keeping only `.nobackup` and `boot-device-backup*`. Run `--dry-run` and read the list before deleting; `./dev/prepare-inputs.sh` fetches the removed inputs again.
+`dev/clean.sh` removes regenerable artifacts: by default `out/`, legacy package files, Python caches, scratch directories, the KernelSU module dex/zip and the Xposed module APK; `--resources` also removes the inputs that `prepare-inputs.sh` downloads or derives plus the images built from them, keeping only `.nobackup` and `boot-device-backup*`. Run `--dry-run` and read the list before deleting; `./dev/prepare-inputs.sh` fetches the removed inputs again.
 
 The converter can also be run as a module:
 
