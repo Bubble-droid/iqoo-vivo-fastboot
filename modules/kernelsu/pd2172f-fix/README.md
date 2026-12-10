@@ -73,6 +73,23 @@ adb shell 'cat /data/adb/modules/pd2172f_fix_udfps/daemon.log'
 # 应看到 LISTENING forever... 及 proxy=... 
 ```
 
+`service.sh` 用 `/proc/<pid>/cmdline` 里的 `AutoEnroll` 判断 daemon 是否已在运行，
+不只看 PID 是否存在。`daemon.pid` 会跨重启保留，若只做 `kill -0`，重启后旧 PID
+可能已被别的进程复用，脚本会误以为 daemon 在跑而整次开机都不启动。
+
+## 模块状态
+
+daemon 状态会写到 `module.prop` 的 `description` 开头，KernelSU Manager 的模块
+列表可直接看到：
+
+- `[starting]`：开机脚本已运行，daemon 正在拉起；
+- `[running, PID N]`：daemon 在跑；
+- `[stopped, ...]`：daemon 不在，方括号里是最近一次退出的时间与退出码；
+- `, restarted xN`：本次开机以来异常退出并被自动拉起的次数。
+
+daemon 由 `service.sh` 里的 supervisor 监管，异常退出后 5 秒自动重启，不需要
+手动重启手机。退出码和最后 20 行日志追加到 `crash.log`（上限 4 KiB）。
+
 ## 日志
 
 daemon 输出写到模块目录的 `daemon.log`，每次触摸一行 DOWN/UP。日志会自动轮转，
@@ -81,6 +98,8 @@ daemon 输出写到模块目录的 `daemon.log`，每次触摸一行 DOWN/UP。�
 - 开机时上一份日志转存为 `daemon.log.1`，新日志从空开始。
 - 运行中每 5 分钟检查一次，超过 `LOG_MAX_KB`（默认 1024，即 1 MiB）就把当前日志
   复制为 `daemon.log.1` 并原地清空；模块最多占用约 2 MiB。
+- 异常退出的记录追加到 `crash.log`（时间、退出码、最后 20 行日志），超过 4 KiB
+  只保留最新部分。
 - 查看：`adb shell 'tail -n 50 /data/adb/modules/pd2172f_fix_udfps/daemon.log'`
 - 手动清空（daemon 运行中也可安全执行，不打断日志写入）：
   `adb shell 'su -c ": > /data/adb/modules/pd2172f_fix_udfps/daemon.log"'`
@@ -103,4 +122,5 @@ daemon 输出写到模块目录的 `daemon.log`，每次触摸一行 DOWN/UP。�
 
 - 依赖原厂 `fpui.dex` 的内部类名 `H1.c`（混淆名），固件大版本更新后可能失效，需重新提取并核对。
 - 首帧 `(0,0)` 误触发已过滤；若出现误触，可检查 daemon.log 的 DOWN/UP 坐标。
-- 解锁依赖 daemon 常驻；进程被杀后需重启（service.sh 仅开机启动一次）。
+- daemon 异常退出会自动重启并记录到 `crash.log`；若反复重启，模块描述会显示
+  `restarted xN`，请检查该日志。
