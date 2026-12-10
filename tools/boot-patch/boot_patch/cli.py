@@ -16,6 +16,7 @@ from common.util import parse_size, sha256_file, fmt_size
 from . import __version__
 from .bootimg import (
     avb_info,
+    footer_props,
     has_avb_footer,
     repack,
     require_tools,
@@ -352,6 +353,11 @@ def main(argv: list[str] | None = None) -> int:
         signature_data = _read_signature(signature) if signature else None
 
         footer = avb_info(input_image) if avb_key is not None and has_avb_footer(input_image) else {}
+        footer_properties = (
+            footer_props(input_image)
+            if avb_key is not None and has_avb_footer(input_image)
+            else []
+        )
         algorithm = args.avb_algorithm or footer.get("Algorithm") or DEFAULT_AVB_ALGORITHM
         salt = args.salt or footer.get("Salt") or DEFAULT_AVB_SALT
         partition_name = args.partition_name or footer.get("Partition Name") or DEFAULT_PARTITION_NAME
@@ -360,6 +366,9 @@ def main(argv: list[str] | None = None) -> int:
             or (int(footer["Image size"].split()[0]) if footer.get("Image size") else 0)
             or input_image.stat().st_size
         )
+        rollback_index = int(footer.get("Rollback Index", "0"))
+        rollback_index_location = int(footer.get("Rollback Index Location", "0"))
+        flags = int(footer.get("Flags", "0"))
 
         if signature_data is not None:
             data["warnings"].append(
@@ -422,6 +431,10 @@ def main(argv: list[str] | None = None) -> int:
                 partition_size,
                 algorithm,
                 salt,
+                props=footer_properties,
+                rollback_index=rollback_index,
+                rollback_index_location=rollback_index_location,
+                flags=flags,
             )
             verify(args.output, avb_key, partition_name)
             data["signed"] = True
@@ -432,6 +445,10 @@ def main(argv: list[str] | None = None) -> int:
             data["applied"].append(
                 f"AVB footer: {partition_name}, {partition_size} bytes, {algorithm}"
             )
+            if footer_properties:
+                data["applied"].append(
+                    f"AVB footer properties: {len(footer_properties)} preserved"
+                )
         if signature:
             data["applied"].append(f"boot signature: preserved from {signature}")
 

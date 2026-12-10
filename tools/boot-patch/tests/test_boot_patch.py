@@ -18,6 +18,7 @@ for path in (str(TOOL_DIR), str(REPO_ROOT)):
 from boot_patch.bootimg import (  # noqa: E402
     SIGNATURE_SIZE_OFFSET,
     apply_boot_signature,
+    parse_footer_props,
 )
 from boot_patch.cli import find_boot_image  # noqa: E402
 from boot_patch.errors import BootPatchError, KernelMismatch  # noqa: E402
@@ -221,6 +222,31 @@ class BootSignatureTests(unittest.TestCase):
                 len(new),
             )
             self.assertEqual(data[-len(new) :], new)
+
+
+class FooterPropsTests(unittest.TestCase):
+    def test_reads_boot_props_and_keeps_duplicates_out(self) -> None:
+        text = """
+    Prop: com.android.build.boot.fingerprint -> 'iQOO/2022i/2022:12/SP2A.220305.013/compiler250809163527:user/release-keys'
+    Prop: com.android.build.boot.os_version -> '12'
+    Prop: com.android.build.boot.security_patch -> '2025-02-01'
+    Prop: com.android.build.boot.security_patch -> '2025-02-01'
+"""
+        self.assertEqual(
+            parse_footer_props(text),
+            [
+                (
+                    "com.android.build.boot.fingerprint",
+                    "iQOO/2022i/2022:12/SP2A.220305.013/compiler250809163527:user/release-keys",
+                ),
+                ("com.android.build.boot.os_version", "12"),
+                ("com.android.build.boot.security_patch", "2025-02-01"),
+            ],
+        )
+
+    def test_ignores_unrelated_lines(self) -> None:
+        text = "  Salt: abc\n  Prop: something\n  Prop: key -> value\n"
+        self.assertEqual(parse_footer_props(text), [("key", "value")])
 
 
 class CliTests(unittest.TestCase):

@@ -149,6 +149,33 @@ def has_avb_footer(path: Path) -> bool:
         return False
 
 
+def parse_footer_props(text: str) -> list[tuple[str, str]]:
+    """Extract ``Prop: key -> 'value'`` lines from ``avbtool info_image``.
+
+    These properties are boot image metadata (fingerprint, OS version, security
+    patch level) that firmware and KeyMint may consume.  A re-sign must copy
+    them unchanged: dropping them still boots, but can break credential
+    handling such as KeyMint keyblob upgrades.
+    """
+
+    props: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("Prop: "):
+            continue
+        rest = stripped[len("Prop: ") :]
+        if " -> " not in rest:
+            continue
+        key, value = rest.rsplit(" -> ", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+            value = value[1:-1]
+        pair = (key.strip(), value)
+        if pair[0] and pair not in props:
+            props.append(pair)
+    return props
+
+
 def avb_info(path: Path) -> dict[str, str]:
     """Read the AVB footer fields that a repack must preserve."""
 
@@ -164,6 +191,8 @@ def avb_info(path: Path) -> dict[str, str]:
             continue
         if stripped.startswith("Chain Partition descriptor:"):
             section = "chain"
+            continue
+        if stripped.startswith("Prop: "):
             continue
         if ":" not in stripped:
             continue
@@ -192,6 +221,15 @@ def avb_info(path: Path) -> dict[str, str]:
     return info
 
 
+def footer_props(path: Path) -> list[tuple[str, str]]:
+    """Return the AVB footer properties of *path* (empty when unsigned)."""
+
+    result = _run(["avbtool", "info_image", "--image", str(path)], check=False)
+    if result.returncode != 0:
+        return []
+    return parse_footer_props(result.stdout)
+
+
 def sign_hash_footer(
     image: Path,
     key: Path,
@@ -199,34 +237,43 @@ def sign_hash_footer(
     partition_size: int,
     algorithm: str,
     salt: str,
+    props: list[tuple[str, str]] | None = None,
+    rollback_index: int = 0,
+    rollback_index_location: int = 0,
+    flags: int = 0,
 ) -> None:
     if image.stat().st_size > partition_size:
         raise BootPatchError(
             f"patched image is {image.stat().st_size} bytes but the partition is "
             f"only {partition_size}; pass a larger --partition-size"
         )
-    _run(
-        [
-            "avbtool",
-            "add_hash_footer",
-            "--image",
-            str(image),
-            "--partition_name",
-            partition_name,
-            "--partition_size",
-            str(partition_size),
-            "--hash_algorithm",
-            "sha256",
-            "--salt",
-            salt,
-            "--key",
-            str(key),
-            "--algorithm",
-            algorithm,
-            "--flags",
-            "0",
-        ]
-    )
+    command = [
+        "avbtool",
+        "add_hash_footer",
+        "--image",
+        str(image),
+        "--partition_name",
+        partition_name,
+        "--partition_size",
+        str(partition_size),
+        "--hash_algorithm",
+        "sha256",
+        "--salt",
+        salt,
+        "--key",
+        str(key),
+        "--algorithm",
+        algorithm,
+        "--flags",
+        str(flags),
+        "--rollback_index",
+        str(rollback_index),
+        "--rollback_index_location",
+        str(rollback_index_location),
+    ]
+    for prop_key, prop_value in props or []:
+        command.extend(["--prop", f"{prop_key}:{prop_value}"])
+    _run(command)
 
 
 def verify(image: Path, key: Path, partition_name: str = "boot") -> str:
