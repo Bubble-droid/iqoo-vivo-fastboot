@@ -19,7 +19,7 @@ Usage: dev/clean.sh [options]
 Remove build outputs and caches that dev/ and tools/ can regenerate.
 
   -n, --dry-run    list what would be removed, delete nothing
-  -r, --resources  also clean the regenerable inputs in .agents/resources
+  -r, --resources  also clean the regenerable inputs in resources
   -a, --all        same as --resources
   -h, --help       show this help
 
@@ -28,12 +28,12 @@ caches, scratch directories and the KernelSU module dex/zip.
 
 --resources additionally removes the inputs that dev/prepare-inputs.sh
 downloads or derives, plus the images built from them. Only .nobackup and
-boot-device-backup* files survive under .agents/resources/; re-fetch the rest
+boot-device-backup* files survive under resources/; re-fetch the rest
 with ./dev/prepare-inputs.sh.
 
 Never touched: .android/, .firmwares/, .agents/references/,
 releases/, .agents/works/ plans and notes (only tmp/ is cleaned), and
-any boot-device-backup* file under .agents/resources/.
+any boot-device-backup* file under resources/.
 
 --resources deletes files, so run --dry-run and read the list first.
 EOF
@@ -115,8 +115,8 @@ collect_scratch() {
     add_path "$path"
   done < <(
     {
-      find .agents/resources -mindepth 1 -maxdepth 1 -name '.fetch-*' -type d -print0 2>/dev/null || true
-      find .agents/resources -mindepth 1 -maxdepth 2 -type d -name tmp -print0 2>/dev/null || true
+      find resources -mindepth 1 -maxdepth 1 -name '.fetch-*' -type d -print0 2>/dev/null || true
+      find resources -mindepth 1 -maxdepth 2 -type d -name tmp -print0 2>/dev/null || true
       find .agents/works -mindepth 2 -maxdepth 2 -type d -name tmp -print0 2>/dev/null || true
     }
   )
@@ -139,23 +139,23 @@ collect_module_outputs() {
   while IFS= read -r -d '' path; do
     add_path "$path"
   done < <(
-    find .agents/resources/udfps-fix -maxdepth 1 \
+    find resources/udfps-fix -maxdepth 1 \
       -name 'pd2172f-fix-*.zip' -type f -print0 2>/dev/null || true
-    find .agents/resources/brightness-fix -maxdepth 1 \
+    find resources/brightness-fix -maxdepth 1 \
       -name 'pd2172f-brightness-*.apk*' -type f -print0 2>/dev/null || true
   )
 }
 
 collect_resources() {
-  [[ -d .agents/resources ]] || return 0
-  say '--- .agents/resources ---'
+  [[ -d resources ]] || return 0
+  say '--- resources ---'
   # Collect files and symlinks only; empty directories are pruned after the
   # removal. Deleting a top-level directory would take a boot-device-backup*
   # file with it.
   while IFS= read -r -d '' path; do
     add_path "$path"
   done < <(
-    find .agents/resources -mindepth 1 \
+    find resources -mindepth 1 \
       \( -name .nobackup -o -name 'boot-device-backup*' \) -prune -o \
       ! -type d -print0
   )
@@ -184,8 +184,8 @@ for path in "${TARGETS[@]}"; do
   fi
 done
 
-if ((!DRY_RUN && WITH_RESOURCES)); then
-  find .agents/resources -mindepth 1 -depth -type d -empty -delete
+if ((!DRY_RUN && WITH_RESOURCES)) && [[ -d resources ]]; then
+  find resources -mindepth 1 -depth -type d -empty -delete
 fi
 
 if ((DRY_RUN)); then

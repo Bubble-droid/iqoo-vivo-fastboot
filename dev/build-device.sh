@@ -41,7 +41,7 @@ OTA_DIR="${OTA_DIR:-.android/firmwares/update-full}"
 GSI_DIR="${GSI_DIR:-.android/gsi}"
 GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/cr-droid/crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img}"
 
-RESOURCES_DIR="${RESOURCES_DIR:-.agents/resources}"
+RESOURCES_DIR="${RESOURCES_DIR:-resources}"
 ADAPT_DIR="$RESOURCES_DIR/gsi-adapt"
 RECOVERY_DIR="$RESOURCES_DIR/recovery-patch"
 BOOT_DIR="$RESOURCES_DIR/boot-patch"
@@ -69,13 +69,13 @@ GSI_ADAPT_IMS_APK="${GSI_ADAPT_IMS_APK:-$ADAPT_DIR/org.codeaurora.ims.apk}"
 GSI_ADAPT_KEYSTORE="${GSI_ADAPT_KEYSTORE:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo-vivo-fastboot/gsi-adapt.p12}"
 
 # UDFPS fix KernelSU module: built offline from the fetched fpui.dex. The zip
-# lands in .agents/resources/udfps-fix/ and is installed after flashing, so it
+# lands in resources/udfps-fix/ and is installed after flashing, so it
 # is not part of the OTA/--overrides chain.
 UDFPS_MODULE_BUILD="${UDFPS_MODULE_BUILD:-modules/kernelsu/pd2172f-fix-udfps/build.sh}"
 UDFPS_MODULE_D8="${UDFPS_MODULE_D8:-${D8:-}}"
 
 # Auto-brightness fix Xposed module: a plain installable APK built offline
-# against the libxposed stubs. It lands in .agents/resources/brightness-fix/ and
+# against the libxposed stubs. It lands in resources/brightness-fix/ and
 # is installed after flashing (plus enabled in Vector), so like the UDFPS module
 # it is not part of the OTA/--overrides chain.
 XPOSED_MODULE_BUILD="${XPOSED_MODULE_BUILD:-modules/xposed/pd2172f-brightness/build.sh}"

@@ -4,12 +4,12 @@
 # The module needs two dex files under dex/:
 #   autoenroll.jar — built here from daemon/AutoEnroll.java (javac + d8).
 #   fpui.dex       — firmware-derived stock FingerprintUI dex, downloaded by
-#                    dev/prepare-inputs.sh into .agents/resources/udfps-fix/.
+#                    dev/prepare-inputs.sh into resources/udfps-fix/.
 #                    It is NOT committed. Run ./dev/prepare-inputs.sh first.
 #
 # Both inputs come from the local repo, so this script is fully offline.
 # It also produces an installable KernelSU module zip under
-# .agents/resources/udfps-fix/ for manual installation.
+# resources/udfps-fix/ for manual installation.
 #
 # Usage:
 #   ./dev/prepare-inputs.sh                        # once, to fetch fpui.dex
@@ -26,7 +26,7 @@ source "$HERE/../../common/build-lib.sh"
 
 # --- locate the resource fetched by dev/prepare-inputs.sh --------------------
 FPUI_NAME="${FPUI_NAME:-fpui-dex-pd2172f-a15.dex}"
-FPUI_SRC="${FPUI_SRC:-$ROOT_DIR/.agents/resources/udfps-fix/$FPUI_NAME}"
+FPUI_SRC="${FPUI_SRC:-$ROOT_DIR/resources/udfps-fix/$FPUI_NAME}"
 [[ -f "$FPUI_SRC" ]] || module_die "$FPUI_SRC missing; run ./dev/prepare-inputs.sh from the repo root"
 
 # --- build daemon dex --------------------------------------------------------
@@ -45,7 +45,7 @@ done
 
 if [ "$NO_ZIP" -eq 0 ]; then
   VERSION="$(sed -n 's/^version=//p' "$HERE/module.prop" | head -1)"
-  OUT_DIR="$ROOT_DIR/.agents/resources/udfps-fix"
+  OUT_DIR="$ROOT_DIR/resources/udfps-fix"
   mkdir -p "$OUT_DIR"
   ZIP="$OUT_DIR/pd2172f-fix-udfps-${VERSION}.zip"
   pack_module_zip "$ZIP" "$HERE" \

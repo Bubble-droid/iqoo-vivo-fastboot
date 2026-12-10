@@ -129,7 +129,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "temporary extraction directory (default: a timestamped directory "
-            "under .agents/resources/font-patch/tmp)"
+            "under resources/font-patch/tmp)"
         ),
     )
     parser.add_argument(
@@ -175,7 +175,7 @@ def _repo_root() -> Path:
 
 
 def _default_work_dir() -> Path:
-    # Scratch directory under .agents/resources/, created with mkdtemp so the
+    # Scratch directory under resources/, created with mkdtemp so the
     # name is unique and cleanup can only remove what this run created.
     root = _repo_root()
     base = root / ".agents" / "resources" / "font-patch" / "tmp"

@@ -5,7 +5,7 @@
 #
 # Everything that can be derived from the two baselines is derived or
 # synthesised here; only the assets that cannot be derived are downloaded from
-# the `resources-v1` release. All files are written to .agents/resources/,
+# the `resources-v1` release. All files are written to resources/,
 # which is git-ignored, and verified against pinned sha256 values.
 #
 # The device property snapshots are synthesised from the OTA vendor partition
@@ -13,7 +13,7 @@
 # to read the full `getprop` of the attached device instead.
 #
 # Override any path from the environment. Nothing is written outside
-# .agents/resources/.
+# resources/.
 #
 #   ./dev/prepare-inputs.sh                # derive what is missing
 #   ./dev/prepare-inputs.sh --from-device  # capture props from adb
@@ -31,7 +31,7 @@ OTA_PATH="$OTA_DIR/$OTA_PACKAGE"
 GSI_DIR="${GSI_DIR:-.android/gsi/cr-droid}"
 GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img}"
 
-RESOURCES_DIR="${RESOURCES_DIR:-.agents/resources}"
+RESOURCES_DIR="${RESOURCES_DIR:-resources}"
 ADAPT_DIR="$RESOURCES_DIR/gsi-adapt"
 RECOVERY_RES_DIR="$RESOURCES_DIR/recovery-patch"
 BOOT_PATCH_DIR="$RESOURCES_DIR/boot-patch"
@@ -120,7 +120,7 @@ prepare_dirs() {
 
 # --- scratch files -----------------------------------------------------------
 
-# A unique directory below .agents/resources/ holds the intermediate vendor
+# A unique directory below resources/ holds the intermediate vendor
 # image and the extracted build.prop files. It is created once, before any
 # scratch file is needed, and removed on exit, including on error. The name is
 # randomised so the cleanup can never touch a directory this script did not
