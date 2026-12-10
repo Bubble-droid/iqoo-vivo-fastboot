@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-# Prepare the build-time inputs of tools/gsi-adapt and tools/recovery-patch.
+# Prepare the build-time inputs of tools/gsi-adapt, tools/recovery-patch and
+# tools/boot-patch.
 #
 # Everything that can be derived from the two baselines is derived or
 # synthesised here; only the assets that cannot be derived are downloaded from
@@ -33,6 +34,7 @@ GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202
 RESOURCES_DIR="${RESOURCES_DIR:-.agents/resources}"
 ADAPT_DIR="$RESOURCES_DIR/gsi-adapt"
 RECOVERY_RES_DIR="$RESOURCES_DIR/recovery-patch"
+BOOT_PATCH_DIR="$RESOURCES_DIR/boot-patch"
 
 # Assets published as the `resources-v1` release. They are device independent
 # but cannot be derived from the OTA or the GSI, so they are downloaded.
@@ -46,12 +48,18 @@ FONT_NAME="${FONT_NAME:-porsche-none.ttf}"
 # a new FPUI_SHA256.
 FPUI_BASE="${FPUI_BASE:-PD2172F_EX_A_15.3.19.0.W30.V000L1}"
 FPUI_NAME="${FPUI_NAME:-fpui-dex-pd2172f-a15.dex}"
+# KernelSU LKM assets for boot-patch. The module name encodes the KMI; another
+# KMI needs a different asset (pass --ksu-module explicitly in that case).
+KSUINIT_NAME="${KSUINIT_NAME:-ksuinit-aarch64}"
+KSU_LKM_NAME="${KSU_LKM_NAME:-lkm-aarch64-android12-5.10_kernelsu.ko}"
 
 IMS_APK="${IMS_APK:-$ADAPT_DIR/$IMS_APK_NAME}"
 DONOR_IMAGE="${DONOR_IMAGE:-$RECOVERY_RES_DIR/$DONOR_NAME}"
 FONT_PATH="${FONT_PATH:-$RESOURCES_DIR/font-patch/$FONT_NAME}"
 UDFPS_DIR="${UDFPS_DIR:-$RESOURCES_DIR/udfps-fix}"
 FPUI_DEX="${FPUI_DEX:-$UDFPS_DIR/$FPUI_NAME}"
+KSUINIT="${KSUINIT:-$BOOT_PATCH_DIR/$KSUINIT_NAME}"
+KSU_LKM="${KSU_LKM:-$BOOT_PATCH_DIR/$KSU_LKM_NAME}"
 
 # sha256 of the release assets, so a corrupted or swapped download fails loudly
 # instead of being baked into an image.
@@ -59,6 +67,8 @@ IMS_APK_SHA256="${IMS_APK_SHA256:-09a72f205255a5d86b596373a4c85797decad9067beaaf
 DONOR_SHA256="${DONOR_SHA256:-86b2db6bca32607505a0c60fdb24d00c9ff66fc1337954e4937ade8fc0e24c23}"
 FONT_SHA256="${FONT_SHA256:-e2a3c093b8de331b4a6dd362a129553ab0843413451198f8c97b93d80dc73749}"
 FPUI_SHA256="${FPUI_SHA256:-80e961cf62ee59ef76c9511db1079d3747bbd5f22302e529c0a678f6d229437a}"
+KSUINIT_SHA256="${KSUINIT_SHA256:-365c66e5435a9ecdb3dbb23ceda2d9253568defeee3682af95220087094eff5d}"
+KSU_LKM_SHA256="${KSU_LKM_SHA256:-11373ebe84e2ff1848b0e075f6ad325b96f298f19c45db5c180a48119e476256}"
 
 # Snapshots: one for gsi-adapt (device + GSI facts), one for recovery-patch
 # (device facts only).
@@ -105,7 +115,7 @@ ready() {
 }
 
 prepare_dirs() {
-  mkdir -p "$ADAPT_DIR" "$RECOVERY_RES_DIR" "$UDFPS_DIR"
+  mkdir -p "$ADAPT_DIR" "$RECOVERY_RES_DIR" "$BOOT_PATCH_DIR" "$UDFPS_DIR"
 }
 
 # --- scratch files -----------------------------------------------------------
@@ -518,6 +528,30 @@ fetch_fpui_dex() {
   say "  sha256 $(sha256_of "$FPUI_DEX")"
 }
 
+fetch_ksuinit() {
+  if ready "$KSUINIT"; then
+    say "KernelSU init stub: present"
+    verify_sha256 "$KSUINIT" "$KSUINIT_SHA256" "KernelSU init stub"
+    return
+  fi
+  ((CHECK_ONLY)) && die "KernelSU init stub missing: $KSUINIT"
+  download_asset "$KSUINIT_NAME" "$BOOT_PATCH_DIR" "KernelSU init stub"
+  verify_sha256 "$KSUINIT" "$KSUINIT_SHA256" "KernelSU init stub"
+  say "  sha256 $(sha256_of "$KSUINIT")"
+}
+
+fetch_ksu_lkm() {
+  if ready "$KSU_LKM"; then
+    say "KernelSU LKM ($KSU_LKM_NAME): present"
+    verify_sha256 "$KSU_LKM" "$KSU_LKM_SHA256" "KernelSU LKM"
+    return
+  fi
+  ((CHECK_ONLY)) && die "KernelSU LKM missing: $KSU_LKM"
+  download_asset "$KSU_LKM_NAME" "$BOOT_PATCH_DIR" "KernelSU LKM"
+  verify_sha256 "$KSU_LKM" "$KSU_LKM_SHA256" "KernelSU LKM"
+  say "  sha256 $(sha256_of "$KSU_LKM")"
+}
+
 # --- reporting ---------------------------------------------------------------
 
 summary() {
@@ -533,7 +567,9 @@ summary() {
     "$DONOR_IMAGE" \
     "$RECOVERY_PROPS" \
     "$RECOVERY_RES_DIR/aw8697_haptic.bin" \
-    "$FPUI_DEX"; do
+    "$FPUI_DEX" \
+    "$KSUINIT" \
+    "$KSU_LKM"; do
     if [[ -s "$path" ]]; then
       say "  ok      $path"
     elif [[ -L "$path" && -e "$path" ]]; then
@@ -554,4 +590,6 @@ fetch_device_props
 fetch_recovery_props
 fetch_ims_apk
 fetch_fpui_dex
+fetch_ksuinit
+fetch_ksu_lkm
 summary

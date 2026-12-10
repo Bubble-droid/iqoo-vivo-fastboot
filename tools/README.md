@@ -10,6 +10,7 @@ README 和测试，不进入转换器的构建与刷机包。需要复用转换�
 | [font-patch](font-patch/README.md) | 用指定字体生成 `--overrides` 目录 | `./tools/font-patch/font-patch` |
 | [gsi-adapt](gsi-adapt/README.md) | 把 GSI 的通用占位资源换成机型真实值、预置 IMS 栈，生成 `--overrides` 目录 | `./tools/gsi-adapt/gsi-adapt` |
 | [recovery-patch](recovery-patch/README.md) | 按机型与固件把第三方 recovery 适配成可刷入镜像 | `./tools/recovery-patch/recovery-patch` |
+| [boot-patch](boot-patch/README.md) | 给 GKI `boot.img` 注入 KernelSU LKM、可选替换同 KMI 内核，并重签 AVB | `./tools/boot-patch/boot-patch` |
 
 使用方法、依赖、参数和测试命令见各工具自己的 README；转换器本身的用法见
 [根 README](../README.md)。
