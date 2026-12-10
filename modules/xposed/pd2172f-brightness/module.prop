@@ -1,0 +1,6 @@
+id=pd2172f_brightness_fix
+name=PD2172F Auto Brightness Fix
+version=0.1.0
+versionCode=1
+author=Bubble-droid
+description=Xposed hook for system_server: turns auto-brightness slider adjustments into a global gain instead of control points, so the display can still reach full brightness in strong light and the minimum in the dark. Requires Vector with scope "Android System".
