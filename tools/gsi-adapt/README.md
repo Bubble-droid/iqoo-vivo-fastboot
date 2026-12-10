@@ -236,12 +236,18 @@ overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
 
 GSI 的 `config_automatic_brightness_available=false`，
 `config_autoBrightnessLevels` / `config_autoBrightnessLcdBacklightValues` 为空，
-所以系统里没有自动亮度曲线。profile 用国行 `PD2171_A_12.0.20.11` 的曲线：
+所以系统里没有自动亮度曲线。profile 以国行 `PD2171_A_12.0.20.11` 的曲线为底，
+只改两处：首点从 `30` 降到 `4`（贴合 `config_screenBrightnessSettingMinimum`，
+否则自动亮度永远停在滑块约 55%），以及把 `180–1000 lux` 的 5 个等值 `102`
+按对数插值展开（原曲线在这段完全不变化，环境光变化时亮度不动）。
 
 | 资源 | 值 |
 | --- | --- |
 | `config_autoBrightnessLevels` | `16 32 50 100 140 180 240 300 600 1000 2000 3000 4000 8000 10000`（lux） |
-| `config_autoBrightnessLcdBacklightValues` | `30 40 50 60 70 80 102 102 102 102 102 180 200 210 230 255` |
+| `config_autoBrightnessLcdBacklightValues` | `4 40 50 60 70 80 89 100 109 135 154 180 200 210 230 255` |
+
+低端 `40–80` 与原厂一致，保留原厂手感；`180–1000 lux` 段由恒定的 `102`
+变为 `89 100 109 135 154`。
 
 去抖、采样率、`config_autoBrightnessAdjustmentMaxGamma` 等 GSI 与原厂已经一致，
 不需要覆盖。设备的光感是 `tcs3707`，有 `android.sensor.light` 数据。
@@ -268,7 +274,7 @@ GSI 的 `config_screenBrightnessBacklight` / `config_screenBrightnessNits` 为�
 | `config_screenBrightnessBacklight` | `4 255` | `DisplayDeviceConfig` 把亮度 0 映射到首项，背光约 24/2047（原厂下限是 73） |
 | `config_screenBrightnessNits` | `2.0 800.0` | 面板 HDR 峰值 800 nits 的近似值；当前没有 HDR brightness data，只影响日志/潜在 HDR 映射 |
 | `config_brightness_ramp_rate_slow` | `150` | 自动亮度用慢速斜坡；GSI 的 60（0-255 单位/秒）从最低到最亮要 4.2 秒，150 约 1.7 秒 |
-| `config_autoBrightnessShortTermModelTimeout` | `0` | 用户拖动亮度条后，AOSP 会生成 short-term model 覆盖原厂曲线；熄屏后立即失效，换到不同光照（变化超过 50%）再亮屏即恢复原厂曲线 |
+| `config_autoBrightnessShortTermModelTimeout` | `0` | 用户拖动亮度条后，AOSP 会生成 short-term model 覆盖原厂曲线；熄屏后立即失效，换到不同光照（变化超过 60%）再亮屏即恢复原厂曲线 |
 | `config_autoBrightnessAdjustmentMaxGamma` | `100%` | `getAdjustedCurve()` 的 `gamma=maxGamma^(-adjustment)`；设为 1 后，滑块调整不再把整条曲线持久压暗（仍然会写入当前 lux 的短期控制点） |
 
 `DisplayDeviceConfig.constrainNitsAndBacklightArrays()` 要求首项不大于框架最小亮度、
@@ -282,8 +288,12 @@ AOSP 在用户于自动亮度模式下拖动亮度条时，会把“该 lux 下�
 曲线（`BrightnessMappingStrategy.insertControlPoint()`），并对后续控制点做平滑限幅
 （每步最多 `+0.004`）。拖到最底（亮度 0）时整条曲线会被压到接近 0，太阳直射也不会
 回到高亮，直到 short-term model 失效。资源层改不了这个模型；profile 把 timeout 设为
-0，熄屏后立即失效，再遇到 lux 变化超过锚点 ±50% 就恢复原厂曲线。日常使用仍建议不要
+0，熄屏后立即失效，再遇到 lux 变化超过锚点 ±60% 就恢复原厂曲线。日常使用仍建议不要
 把手动拖动到绝对最低当作“夜间模式”，需要更暗请用最低档本身（已经是 24/2047）。
+
+需要彻底解决这一条，只能绕开 `insertControlPoint()`：`modules/xposed/pd2172f-brightness`
+用 Xposed 拦截 `addUserDataPoint()`，不插控制点，改记“该光照下用户要的亮度”，
+再按环境光距离加权叠加到曲线上，离开该光照后自动回到原曲线。
 
 除斜坡外，光感本身还有 10 秒长窗口平滑（`DisplayDeviceConfig` 的
 `mAmbientHorizonLong`，来自 `/product` 或 `/vendor/etc/displayconfig`，GSI 没有该
