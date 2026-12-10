@@ -1,140 +1,437 @@
+package dev.pd2172f.brightnessfix;
+
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.WeakHashMap;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XC_MethodReplacement;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import io.github.libxposed.api.XposedInterface;
+import io.github.libxposed.api.XposedModule;
+import io.github.libxposed.api.XposedModuleInterface;
 
 /**
- * PD2172F GSI automatic brightness fix.
+ * PD2172F GSI automatic brightness fix (libxposed API 101+).
  *
- * On the GSI the auto-brightness curve ends at 10000 lux (the stock firmware
- * curve). When the user drags the slider while the ambient light is beyond
- * the curve, BrightnessMappingStrategy.insertControlPoint() appends a
- * low-brightness anchor and smoothCurve() clamps everything below 10000 lux
- * to it; the spline then stays mid-range even in strong light until the
- * screen turns off.
+ * <p>Two independent defects make auto-brightness feel broken on this device.
  *
- * Instead of inserting control points, this hook turns each user adjustment
- * into one global gain factor per strategy instance:
+ * <p>1. <b>The curve does not span the panel's usable range.</b> Its first
+ * control point is 0.1036 and its last is 1.0, so auto-brightness can never go
+ * below 0.1036 - the slider shows that as roughly 55%. In a dark room the screen
+ * therefore stops dimming at about half. Note that brightness 0.0 is <i>not</i>
+ * screen-off here: DisplayDeviceConfig maps brightness 0.0 to backlight 0.0118,
+ * i.e. 2 nits with the panel still lit, so 0.0 is the correct floor.
  *
- *   addUserDataPoint(lux, brightness)  ->  factor = brightness / curve(lux)
- *   getBrightness(lux)                 ->  clamp(curve(lux) * factor)
- *   clearUserDataPoints()              ->  factor = 1.0
+ * <p>The curve also holds the same value from 180 to 1000 lux (five equal
+ * control points), so mid-range ambient light produces no change at all - the
+ * "it just hovers in the middle" symptom. Rescaling cannot fix that: equal
+ * inputs stay equal under any linear map, so the plateau itself has to be
+ * spread out.
  *
- * The curve keeps its shape, so the display can still reach full brightness
- * in strong light and the minimum in the dark, whatever the adjustment was.
- * clearUserDataPoints() resets the factor, which covers toggling auto
- * brightness and screen off/on; strategies are recreated on configuration
- * changes, and a fresh instance starts with factor 1.0.
+ * <p>2. <b>Dragging the slider in auto mode flattens the whole curve.</b>
+ * AutomaticBrightnessController hands the drag to
+ * BrightnessMappingStrategy.addUserDataPoint(), which appends a control point
+ * and then runs smoothCurve(). The inserted point caps every brighter entry, so
+ * after dragging down in mid-light the screen stays dim even in direct sun.
+ * This is the reported "it will not brighten again".
  *
- * Verified against the Android 15 AOSP sources: BrightnessMappingStrategy is
- * abstract with the three public methods above, and every concrete subclass
- * inherits them unmodified.
+ * <p>The fix:
+ *
+ * <ul>
+ *   <li>the curve is normalised onto [0, 1] and its interior plateaus are
+ *       spread out, so the mapping covers "lowest lit level" through "panel
+ *       maximum" smoothly;
+ *   <li>a slider drag no longer inserts a control point. It records the
+ *       requested brightness for the ambient light where the drag happened, and
+ *       the offset is applied with a weight that falls off as ambient light
+ *       moves away from that point. The curve itself is never modified, so the
+ *       full range stays reachable in any other lighting.
+ * </ul>
+ *
+ * <p>The offset is dropped when the light sensor is switched on or off, which
+ * covers screen-off/on, toggling auto-brightness, and (through the same
+ * controller being recreated) reboot.
+ *
+ * <p>Hooks go on the concrete strategies (SimpleMappingStrategy and
+ * PhysicalMappingStrategy). Those methods are abstract on the
+ * BrightnessMappingStrategy base class, so hooking the base class installs
+ * nothing at all - that was why an earlier version had no effect.
+ *
+ * <p>The original curve value is obtained by interpolating the strategy's own
+ * mLux/mBrightness arrays, so nothing is hardcoded per device. This also avoids
+ * XposedInterface.Invoker, whose Type.ORIGIN is a sealed record upstream and
+ * cannot be reproduced by a compile-time stub.
  */
-public class BrightnessFix implements IXposedHookLoadPackage {
+public class BrightnessFix extends XposedModule {
     private static final String TAG = "BrightnessFix";
 
-    // Allow enough range for deliberate darkening/brightening, but bound the
-    // damage if the curve lookup returns something tiny or zero.
-    private static final float FACTOR_MIN = 0.05f;
-    private static final float FACTOR_MAX = 3.0f;
+    // android.util.Log priorities, as ints (no android.jar at build time).
+    private static final int LOG_INFO = 4;
+    private static final int LOG_WARN = 5;
+    private static final int LOG_ERROR = 6;
 
-    // Per-instance gain. Strategies are short-lived objects, so a WeakHashMap
-    // keeps instances from leaking; a fresh instance maps to factor 1.0.
-    private static final Map<Object, float[]> FACTORS = new WeakHashMap<>();
+    private static final String BASE_CLASS =
+            "com.android.server.display.BrightnessMappingStrategy";
+    private static final String CONTROLLER_CLASS =
+            "com.android.server.display.AutomaticBrightnessController";
+    private static final String[] STRATEGY_CLASSES = {
+            BASE_CLASS + "$SimpleMappingStrategy",
+            BASE_CLASS + "$PhysicalMappingStrategy",
+    };
+
+    /**
+     * How far the user's adjustment reaches, in decades of ambient light.
+     *
+     * <p>0.5 means the offset is at full strength at the lux where the drag
+     * happened and fades to nothing a factor of about 3.2 away in either
+     * direction. Beyond that the curve takes over untouched, so walking from a
+     * dim room into daylight still reaches full brightness no matter how the
+     * slider was left.
+     */
+    private static final double REACH_DECADES = 0.5;
+
+    /** Per-strategy state; strategies are short-lived, so a weak map is enough. */
+    private static final Map<Object, State> STATES = new WeakHashMap<>();
+
+    /**
+     * Last light-sensor-enabled value seen per controller. A change means the
+     * display turned off or auto-brightness was switched, which is when the
+     * user's adjustment must be forgotten.
+     */
+    private static final Map<Object, Boolean> SENSOR = new WeakHashMap<>();
+
+    private static final class State {
+        /** Ambient light where the user last dragged; NaN when untouched. */
+        float userLux = Float.NaN;
+        /** Requested brightness at that light, on the normalised scale. */
+        float userBrightness;
+        /** The strategy's own curve, copied once and de-plateaued. */
+        float[] lux;
+        float[] brightness;
+
+        boolean adjusted() {
+            return !Float.isNaN(userLux);
+        }
+    }
 
     @Override
-    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpp) {
-        // Vector reports system_server as package "android".
-        if (!"android".equals(lpp.packageName)) {
-            return;
+    public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
+        ClassLoader loader = param.getClassLoader();
+        int hooked = 0;
+        try {
+            for (String name : STRATEGY_CLASSES) {
+                Class<?> cls;
+                try {
+                    cls = Class.forName(name, false, loader);
+                } catch (Throwable ignored) {
+                    continue; // strategy not present on this build
+                }
+                hooked += hookStrategy(cls);
+            }
+            hooked += hookController(loader);
+            log(LOG_INFO, TAG, "hooked " + hooked + " methods");
+        } catch (Throwable t) {
+            log(LOG_ERROR, TAG, "hook failed: " + t);
         }
-        hookStrategyClass("com.android.server.display.BrightnessMappingStrategy");
     }
 
-    private static float getFactor(Object strategy) {
-        synchronized (FACTORS) {
-            float[] v = FACTORS.get(strategy);
-            return v == null ? 1.0f : v[0];
+    /**
+     * Hooks the one call that reliably marks a user-visible session boundary.
+     *
+     * <p>An earlier version relied on clearUserDataPoints() to drop the
+     * adjustment, assuming AOSP calls it on screen-off and on toggling
+     * auto-brightness. On this build it does not: the only caller is
+     * resetShortTermModel(), which in turn is reached from switchMode() - and
+     * that path is guarded by isInIdleMode() and a strategy map lookup that
+     * never fires for a plain screen-off. Measured behaviour confirmed it: the
+     * adjustment survived both a screen-off/on cycle and an auto-brightness
+     * toggle.
+     *
+     * <p>setLightSensorEnabled(boolean) is called with a changed value on
+     * exactly those events (it early-returns when the value is unchanged), so a
+     * transition is used as the reset trigger.
+     */
+    private int hookController(ClassLoader loader) {
+        try {
+            Class<?> cls = Class.forName(CONTROLLER_CLASS, false, loader);
+            Method setLightSensorEnabled = cls.getMethod("setLightSensorEnabled", boolean.class);
+            hook(setLightSensorEnabled, chain -> {
+                Object self = chain.getThisObject();
+                boolean enabled = (Boolean) chain.getArg(0);
+                Object result = chain.proceed();
+                Boolean previous;
+                synchronized (SENSOR) {
+                    previous = SENSOR.put(self, enabled);
+                }
+                if (previous != null && previous != enabled) {
+                    resetAdjustments(enabled ? "sensor on" : "sensor off");
+                }
+                return result;
+            });
+            return 1;
+        } catch (Throwable t) {
+            log(LOG_WARN, TAG, "controller hook failed: " + t);
+            return 0;
         }
     }
 
-    private static void setFactor(Object strategy, float value) {
-        synchronized (FACTORS) {
-            FACTORS.put(strategy, new float[]{value});
+    /** Drops every user adjustment back to the untouched curve. */
+    private void resetAdjustments(String reason) {
+        int changed = 0;
+        synchronized (STATES) {
+            for (State st : STATES.values()) {
+                if (st.adjusted()) {
+                    st.userLux = Float.NaN;
+                    changed++;
+                }
+            }
+        }
+        if (changed > 0) {
+            log(LOG_INFO, TAG, "adjustment cleared on " + changed + " strategy(s): " + reason);
         }
     }
 
-    private static void hookStrategyClass(String className) {
-        Class<?> cls = XposedHelpers.findClass(className, null);
+    /** Installs the three hooks on one concrete strategy class. */
+    private int hookStrategy(Class<?> cls) {
+        int count = 0;
+        String simple = cls.getSimpleName();
+        try {
+            // The three-arg overload is what AutomaticBrightnessController calls.
+            Method getBrightness = findMethod(cls, "getBrightness",
+                    float.class, String.class, int.class);
+            if (getBrightness == null) {
+                log(LOG_WARN, TAG, "no getBrightness on " + simple);
+                return 0;
+            }
+            hook(getBrightness, chain -> {
+                Object raw = chain.proceed();
+                if (!(raw instanceof Float)) {
+                    return raw;
+                }
+                State st = state(chain.getThisObject(), cls);
+                float lux = (Float) chain.getArg(0);
+                return remap((Float) raw, lux, st);
+            });
+            count++;
 
-        // addUserDataPoint(float lux, float brightness): record the gain
-        // instead of inserting a control point that flattens the curve.
-        // Replacing the method also skips the short-term model bookkeeping.
-        XposedHelpers.findAndHookMethod(cls, "addUserDataPoint",
-                float.class, float.class, new XC_MethodReplacement() {
-                    @Override
-                    protected Object replaceHookedMethod(MethodHookParam param) {
-                        float lux = (Float) param.args[0];
-                        float brightness = (Float) param.args[1];
-                        float curve = -1f;
-                        try {
-                            Method get = cls.getMethod("getBrightness", float.class);
-                            curve = (Float) XposedBridge.invokeOriginalMethod(
-                                    get, param.thisObject, new Object[]{lux});
-                        } catch (Throwable t) {
-                            XposedBridge.log("[" + TAG + "] curve lookup failed: " + t);
-                        }
-                        float factor = 1.0f;
-                        if (curve > 0f && brightness > 0f) {
-                            factor = clamp(brightness / curve);
-                        }
-                        setFactor(param.thisObject, factor);
-                        XposedBridge.log("[" + TAG + "] factor=" + factor
-                                + " (lux=" + lux + " user=" + brightness
-                                + " curve=" + curve + ")");
+            Method addUserDataPoint = findMethod(cls, "addUserDataPoint",
+                    float.class, float.class);
+            if (addUserDataPoint != null) {
+                hook(addUserDataPoint, chain -> {
+                    Object self = chain.getThisObject();
+                    float lux = (Float) chain.getArg(0);
+                    float wanted = (Float) chain.getArg(1);
+                    if (Float.isNaN(lux) || Float.isNaN(wanted)) {
                         return null;
                     }
+                    State st = state(self, cls);
+                    st.userLux = lux;
+                    st.userBrightness = clamp(wanted, 0f, 1f);
+                    log(LOG_INFO, TAG, "user point lux=" + lux
+                            + " brightness=" + st.userBrightness);
+                    // Never proceed: inserting a control point is what flattens
+                    // the curve and traps the display mid-range.
+                    return null;
                 });
+                count++;
+            }
 
-        // getBrightness(float lux): apply the recorded gain to the curve.
-        XposedHelpers.findAndHookMethod(cls, "getBrightness",
-                float.class, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        float factor = getFactor(param.thisObject);
-                        if (factor == 1.0f) {
-                            return;
-                        }
-                        float result = (Float) param.getResult();
-                        param.setResult(clamp(result * factor));
+            Method clear = findMethod(cls, "clearUserDataPoints");
+            if (clear != null) {
+                hook(clear, chain -> {
+                    Object result = chain.proceed();
+                    State st = state(chain.getThisObject(), cls);
+                    if (st.adjusted()) {
+                        st.userLux = Float.NaN;
+                        log(LOG_INFO, TAG, "adjustment cleared: clearUserDataPoints");
                     }
+                    return result;
                 });
-
-        // clearUserDataPoints(): the caller wants the stock curve back; the
-        // original method already resets the internal state, we only reset
-        // our gain. Screen off/on and toggling auto brightness both reach
-        // this path.
-        XposedHelpers.findAndHookMethod(cls, "clearUserDataPoints",
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (getFactor(param.thisObject) != 1.0f) {
-                            setFactor(param.thisObject, 1.0f);
-                            XposedBridge.log("[" + TAG + "] factor reset");
-                        }
-                    }
-                });
-
-        XposedBridge.log("[" + TAG + "] hooked " + className);
+                count++;
+            }
+            log(LOG_INFO, TAG, "hooked " + count + " on " + simple);
+        } catch (Throwable t) {
+            log(LOG_ERROR, TAG, "hook " + simple + " failed: " + t);
+        }
+        return count;
     }
 
-    private static float clamp(float v) {
-        return v < FACTOR_MIN ? FACTOR_MIN : (v > FACTOR_MAX ? FACTOR_MAX : v);
+    /**
+     * Maps a raw curve value onto [0, 1], then applies the user's adjustment if
+     * the current ambient light is close to where it was made.
+     *
+     * <p>The normalised curve value is taken from curveAt() rather than from the
+     * raw argument, because curveAt() is the de-plateaued curve. Using the raw
+     * value here would make the baseline disagree with the de-plateaued value in
+     * the 180-1000 lux plateau, which would shift every offset computed there.
+     * The raw argument is only a fallback for when the curve arrays could not be
+     * read.
+     */
+    private static float remap(float raw, float lux, State st) {
+        float t;
+        float curve = Float.isNaN(lux) ? Float.NaN : curveAt(lux, st);
+        if (Float.isNaN(curve)) {
+            t = normalize(raw, st);
+        } else {
+            t = normalize(curve, st);
+        }
+        if (!st.adjusted() || Float.isNaN(lux)) {
+            return t;
+        }
+        double distance = Math.abs(decades(lux) - decades(st.userLux));
+        double weight = 1.0 - distance / REACH_DECADES;
+        if (weight <= 0.0) {
+            return t; // far from the drag: the curve alone decides
+        }
+        float base = normalize(curveAt(st.userLux, st), st);
+        float offset = st.userBrightness - base;
+        return clamp((float) (t + offset * weight), 0f, 1f);
+    }
+
+    /** {@code log10(1 + lux)}, so 0 lux maps to 0 instead of -infinity. */
+    private static double decades(float lux) {
+        return Math.log10(1.0 + Math.max(0f, lux));
+    }
+
+    /** Rescales a raw curve value from the curve's own range onto [0, 1]. */
+    private static float normalize(float raw, State st) {
+        float lo = Float.NaN;
+        float hi = Float.NaN;
+        if (st.brightness != null && st.brightness.length > 0) {
+            lo = st.brightness[0];
+            hi = st.brightness[0];
+            for (float v : st.brightness) {
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+            }
+        }
+        if (Float.isNaN(lo) || Float.isNaN(hi) || !(hi > lo)) {
+            return raw; // range unknown: pass the curve through untouched
+        }
+        return clamp((raw - lo) / (hi - lo), 0f, 1f);
+    }
+
+    /**
+     * Linear interpolation over the strategy's own curve. This is the value the
+     * unhooked getBrightness would return for the same lux.
+     */
+    private static float curveAt(float lux, State st) {
+        float[] xs = st.lux;
+        float[] ys = st.brightness;
+        if (xs == null || ys == null || xs.length == 0 || xs.length != ys.length) {
+            return Float.NaN;
+        }
+        if (lux <= xs[0]) {
+            return ys[0];
+        }
+        int last = xs.length - 1;
+        if (lux >= xs[last]) {
+            return ys[last];
+        }
+        for (int i = 1; i <= last; i++) {
+            if (lux <= xs[i]) {
+                float span = xs[i] - xs[i - 1];
+                if (span <= 0f) {
+                    return ys[i];
+                }
+                float f = (lux - xs[i - 1]) / span;
+                return ys[i - 1] + f * (ys[i] - ys[i - 1]);
+            }
+        }
+        return ys[last];
+    }
+
+    private State state(Object strategy, Class<?> cls) {
+        synchronized (STATES) {
+            State st = STATES.get(strategy);
+            if (st == null) {
+                st = new State();
+                readCurve(strategy, cls, st);
+                STATES.put(strategy, st);
+            }
+            return st;
+        }
+    }
+
+    /**
+     * Copies mLux/mBrightness out of the strategy so curveAt() can use them,
+     * then removes flat runs from the copy.
+     */
+    private static void readCurve(Object strategy, Class<?> cls, State st) {
+        float[] lux = readFloats(cls, strategy, "mLux");
+        float[] bright = readFloats(cls, strategy, "mBrightness");
+        if (lux == null || bright == null || lux.length != bright.length
+                || lux.length < 2) {
+            return; // Fields missing on this build: normalize() passes through.
+        }
+        st.lux = lux.clone();
+        st.brightness = bright.clone();
+        dePlateau(st.lux, st.brightness);
+    }
+
+    private static float[] readFloats(Class<?> cls, Object target, String name) {
+        try {
+            Field f = cls.getField(name);
+            Object value = f.get(target);
+            return value instanceof float[] ? (float[]) value : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Removes flat runs from a lux/brightness curve by interpolating across them
+     * in log-lux space.
+     *
+     * <p>The stock curve on this device holds the same value from 180 to 1000 lux
+     * (five equal control points), so mid-range ambient light produces no change
+     * at all - the "it just hovers in the middle" symptom. Rescaling cannot fix
+     * that, because equal inputs stay equal under any linear map; the plateau
+     * itself has to be spread out.
+     *
+     * <p>Only strictly interior runs whose next value is higher are touched, so a
+     * plateau at either end of the curve is left alone.
+     */
+    private static void dePlateau(float[] lux, float[] b) {
+        final int n = b.length;
+        int i = 1;
+        while (i < n) {
+            int j = i;
+            while (j + 1 < n && Math.abs(b[j + 1] - b[i]) < 1e-6f) {
+                j++;
+            }
+            if (j > i && j + 1 < n && b[j + 1] > b[i] + 1e-6f) {
+                float y0 = b[i - 1];
+                float y1 = b[j + 1];
+                double x0 = Math.log10(1.0 + Math.max(0f, lux[i - 1]));
+                double x1 = Math.log10(1.0 + Math.max(0f, lux[j + 1]));
+                if (x1 > x0 && y1 > y0) {
+                    for (int k = i; k <= j; k++) {
+                        double x = Math.log10(1.0 + Math.max(0f, lux[k]));
+                        double t = (x - x0) / (x1 - x0);
+                        b[k] = (float) (y0 + (y1 - y0) * t);
+                    }
+                }
+            }
+            i = j + 1;
+        }
+    }
+
+    private static Method findMethod(Class<?> cls, String name, Class<?>... params) {
+        try {
+            return cls.getMethod(name, params);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void hook(Method method, XposedInterface.Hooker hooker) {
+        if (method == null) {
+            return;
+        }
+        hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(hooker);
+    }
+
+    private static float clamp(float v, float lo, float hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
     }
 }
