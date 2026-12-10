@@ -3,7 +3,11 @@
 目标读者：需要在其他 vivo/iQOO 机型或 GSI 上复刻 UDFPS 修复的人。
 本文记录从根因定位到实机验证的完整链路，以及最终的交付形态。
 
-状态：**录入与解锁均实机验证通过**（2026-12-09）。
+状态：**录入与解锁均实机验证通过**（2026-12-09）；2026-12-10 刷入修正图标几何的
+overlay 后，按图标中心即可正确触发传感器，全链闭环。
+
+本文合并了早期两份工作记录（`fod-fix`：overlay 几何修复与 FOD 场景位排查；
+`udfps-enroll`：cmd 32534 根因与交付）的最终结论。
 
 ---
 
@@ -20,6 +24,29 @@
 ---
 
 ## 2. 根因
+
+问题由**两个独立缺陷**叠加，必须分别修复：
+
+1. **framework/SystemUI 不识别屏下指纹**（图标不显示、不注册 UDFPS 触摸）——
+   GSI 的 `config_udfps_sensor_props` 为空。修复见第 3 节（gsi-adapt overlay）。
+2. **即使识别了也无法录入**——没人向 vivo HAL 发 cmd 32534，sensor 事件永远不产生。
+   相关排查见第 4 节（FOD 场景位），修复见第 5 节（root daemon）。本节先讲 cmd 32534 的根因。
+
+### 2.1 framework 为何把空数组判成后置传感器
+
+- `config_udfps_sensor_props` 为空 → `HidlFingerprintSensorConfig.mapHidlToAidlSensorConfiguration()`
+  里 `isUdfps=false`、`config_is_powerbutton_fps=false` → `sensorType=TYPE_REAR(1)`。
+- SystemUI `AuthController.handleAllFingerprintAuthenticatorsRegistered()` 用
+  `props.isAnyUdfpsType()` 过滤；`REAR` 不在其中 → `mUdfpsProps=null` →
+  不显示屏下指纹图标、不注册 UDFPS 触摸。
+- A17 `framework.jar` dex 实测：数组非空即 `sensorType=3`（`TYPE_UDFPS_OPTICAL`）；
+  数组须为 `[x,y,radius]` 长度 3 才 `setSensorLocation`，否则回落硬编码 `(540,1636,130)`。
+- 原厂 RRO（`VivoFrameworksResRRO.apk` / `VivoResRRO.apk` /
+  `FrameworksResTarget_Vendor.apk`）只补 `config_biometric_sensors=["0:2:15"]`、
+  圆角/状态栏/图标等，**不含 UDFPS 几何**——所以从原厂 `vivo-res.apk` 取几何并做
+  overlay 是唯一途径。
+
+### 2.2 cmd 32534：HAL sensor DOWN/UP 的唯一来源
 
 GSI 没有原厂 `FingerprintUI`，而 vivo HAL 的 sensor DOWN/UP 依赖一条 HIDL 命令：
 
@@ -51,21 +78,65 @@ sendCommandWithBundle(32534, state, 0, "x y")
 
 ---
 
-## 3. 键盘/内核侧排查（确认不是主因）
+## 3. 修复一：gsi-adapt overlay 让 SystemUI 识别 UDFPS
 
-kprobe 实测（用户按图标中心）：
+在 `tools/gsi-adapt` 增加 `fod` domain，把 `config_udfps_sensor_props` 写进
+`dev.gsiadapt.pd2172f.apk`（静态 overlay，随 `product` 开机启用）。几何最终值
+`[720, 2500, 127]` 来自实机 coverage 测定（见第 5 节），初版 `[720, 2684, 127]`
+来自原厂 `vivo-res.apk` 的 `fingerprint_view_*`（A12/A15 固件交叉验证一致）：
 
-- `qbt_touch_report_event` 大量触发，`qbt_gpio_isr` / `qbt_fd_report_event` 为 0。
-- `qbt_ioctl` 仅收到 107/108；内核 cmd104 门控的 `[0x250]` 恒 0，`queue_work` 分支不执行。
-- dtbo 里 `qcom_qfs2630` 节点只有 `gpio_irq`，没有 `intr2-gpio` / `finger-detect-gpio`
-  （这两个在 `status=disabled` 的 `qcom,qbt_handler` 节点上）。
+| 资源 | 值（1080×2400 逻辑） |
+| --- | --- |
+| `fingerprint_view_x` | 445 |
+| `fingerprint_view_y` | 1918 |
+| `fingerprint_view_width` | 190 |
+| `fingerprint_view_height` | 190 |
 
-结论：内核 qbt 通道确实没完整上报，但录入阻塞点在**上层 eventfd**，
-只要能发出 32534，链路就能走通。因此不改 dtbo、不刷分区。
+中心 `(540, 2013)`、半径 `95`；物理 1440×3200、`mScaleFactor=0.75` → 物理中心 `(720,2684)`。
+
+实机验证（刷入初版 overlay）：
+`cmd overlay lookup android android:array/config_udfps_sensor_props` → `[720,2684,127]`；
+`dumpsys activity service com.android.systemui/.SystemUIService` →
+`mSensorProps=(ID:0, Strength:2, Type:3)`、`fingerprintSensorLocation=Point(540,2013)`、
+`udfpsBounds=Rect(445,1918-635,2108)` —— UDFPS 识别成功，图标与原厂一致。
+
+### 已知但不必修的差异
+
+- AOSP 把 UDFPS 识别为 `TYPE_UDFPS_OPTICAL`（3），本机 HAL 是超声波
+  （`udfp_qcom_qfs2630`，QBT）。`isOptical()` 只影响 illuminate/HBM 与动画，
+  录入/解锁本身不受影响。
+- `config_udfps_touch_detection_options` 沿用 GSI 默认，实测触摸判定正常。
 
 ---
 
-## 4. 最终方案：root daemon 转触摸事件
+## 4. 插曲：FOD 场景位系统（确认不是录入主因）
+
+overlay 修好后录入仍 59s `ERROR_TIMEOUT`，排查发现 vivo 触控驱动有一套 FOD 场景位：
+
+- 按压瞬间内核 dmesg：`sec_ts_read_event: FOD Detect` →
+  `vts_report_event_down: KEY_FINGER_DETECT ... was ignored`。
+- `/sys/devices/virtual/vts/vivo_ts/status/fingerprint` 原厂 SystemUI/指纹 app 会置 1，
+  AOSP SystemUI 不懂这套机制，全机无进程持有，恒为 0 → 事件被驱动丢弃。
+
+授权写 `status/fingerprint=1` 后按压：
+
+- `KEY_FINGER_DETECT` 不再 ignored，内核出现 `[FP_KERN] fp_dispatch_event` +
+  `fp_netlink_sendmsg ... success`，触控 FOD 事件经 netlink 成功发出。
+- 但 HAL 的 qbt_fd 线程 `readEvent` 仍 `evSensor 0 evCancel 1`，无采集进度，仍超时。
+- 结论：netlink 只是 UI 触摸反馈通道；采集真正需要 `/dev/qbt_fd` 的 sensor IRQ
+  （`evSensor 1`），该路径未打通（内核/DT 层，`fp_gpio=-1`、`qbt_ipc` IRQ 恒 0）。
+- 另试 `aoi_int_pin=1`，但该次按压落在物理 (688,2677)，超出 AOI y 上限 2599，
+  未触发 FOD Detect，无法判断；已把两个节点写回 0 恢复现场。
+
+kprobe 补充：按压时 `qbt_touch_report_event`=697、`qbt_gpio_isr`=0、
+`qbt_fd_report_event`=0、`qbt_ioctl`=2（仅 107/108）；dtbo 里 `qcom_qfs2630`
+只有 `gpio_irq`，没有 `intr2-gpio`/`finger-detect-gpio`（在 `status=disabled` 的
+`qcom,qbt_handler` 上）。这条内核 qbt 通道没完整上报，但录入阻塞点在**上层 eventfd**，
+只要能发出 32534 链路就能走通，因此不改 dtbo、不刷分区。
+
+---
+
+## 5. 修复二：root daemon 转触摸事件
 
 ### 为什么不用 Xposed / 自包含 HIDL
 
@@ -99,23 +170,34 @@ kprobe 实测（用户按图标中心）：
 
 ---
 
-## 5. ⚠️ 关键事实：真实传感器位置高于图标
+## 6. ⚠️ 关键事实：原厂图标位置偏低（已在 gsi-adapt 修正）
 
-按压**图标中心的实体区域无效**，必须按**指纹图标上方**。
+按压**原厂图标中心无效**，须按图标上方。根因：原厂 `vivo-res.apk` 的图标几何
+（中心物理 y≈2684）画得比**真实传感器位置**偏低，传感器有效区在物理 y≈2461~2616。
 
-GSI 的 UDFPS 图标 `udfpsBounds=Rect(445,1918-635,2108)` @1080×2400，中心约 y=2013，
-比物理传感器中心（约 y=2684 @3200 物理高）**偏低**。
+实测（HAL `printEnrollResult` 的 `c` = coverage 采集质量）：
 
-实测成功落点：
+| 落点物理 y | coverage | 结果 |
+| --- | --- | --- |
+| 2461 | 99 | 成功 |
+| 2533 / 2540 | 96 / 91 | 成功 |
+| 2616 | 76 | 成功 |
+| 2656 / 2682 / 2699 | 35~43 | 失败 |
 
-- 主触摸原始坐标：x≈5279~6045、y≈18954~21721
-- 换算物理像素（÷7.68）：x≈687~787、y≈2468~2828
+触控 AOI（`/sys/class/vts/vivo_ts/touch_aoi/aoi_set`）为 `414 2209 1026 2599`
+@1440×3200，中心 y=2404，与实测高覆盖区吻合。
 
-模块不改图标，只按真实触摸坐标触发。任何复刻方案都要按实体传感器位置，不能假设图标中心。
+修复：`tools/gsi-adapt` 的 `config_udfps_sensor_props` y 由 2684 改为 **2500**
+（AOI 中心 2404 与高覆盖区 2461~2540 折中），让 SystemUI 图标画到真实传感器上方。
+模块本身不改图标，只按真实触摸坐标触发；任何复刻方案都要按实体传感器位置，不能假设图标中心。
+
+2026-12-10 用修正后的 profile 全量构建线刷包（`dev/build-local.sh`）并刷入，
+产物 overlay `aapt2 dump resources` 确认 `[720,2500,127]`；用户实机测试
+**按图标中心即可正确触发传感器**，图标与传感器位置最终对齐。
 
 ---
 
-## 6. 验证证据
+## 7. 验证证据
 
 录入（2026-12-09 23:03）：
 
@@ -139,21 +221,23 @@ NearbySharing: Screen is unlocked
 
 ---
 
-## 7. 交付形态
+## 8. 交付形态
 
 模块：`modules/kernelsu/pd2172f-fix/`（KernelSU 模块，非 Xposed）。
 
-- `module.prop` / `service.sh`：开机自启 daemon。
-- `daemon/AutoEnroll.java`：已验证源码。
-- `build.sh`：编译 daemon + 从固件资源提取 `fpui.dex`。
-- `dex/fpui.dex`：固件派生，**不入库**，由 build.sh 生成。
+- `module.prop` / `service.sh`：开机自启 daemon（含 HAL 未就绪时 60×2s 重试）。
+- `daemon/AutoEnroll.java`：已验证源码；DOWN 事件在 `SYN_REPORT` 帧末发送，避免坐标错位。
+- `build.sh`：编译 daemon + 从 `.agents/resources/udfps-fix/` 取 `fpui.dex` + 产出可安装 zip。
+- `dex/fpui.dex`：固件派生，**不入库**；由 `dev/fetch-resources.sh` 从 release
+  `resources-v1` 下载（锁定底包 `PD2172F_EX_A_15.3.19.0.W30.V000L1`），构建全程离线。
 - `README.md`：安装 / 验证 / 回滚 / 传感器位置说明。
 
-**不接入主构建流程**：模块独立构建，刷机后手动安装（KernelSU Manager 或复制到模块目录）。
+**不接入主构建流程**：模块独立构建、刷机后手动安装（KernelSU Manager 或复制到模块目录），
+跨 GSI 升级存活。
 
 ---
 
-## 8. 能否集成进 GSI system 分区
+## 9. 能否集成进 GSI system 分区
 
 技术上可行，但**不建议**，保持 KernelSU 模块形态。
 
@@ -177,7 +261,7 @@ NearbySharing: Screen is unlocked
 GSI 构建流程里的可选 `--tool` 回调（类似 `gsi-adapt`）自动注入 dex + sepolicy + init rc。
 当前版本不采用。
 
-## 9. 约束与风险
+## 10. 约束与风险
 
 - 依赖原厂 `fpui.dex` 内部混淆类名 `H1.c`，固件大版本更新后需重新提取并核对。
 - daemon 需 root 读 input 设备；机型/内核不同需改 `AutoEnroll.java` 中的设备路径。
