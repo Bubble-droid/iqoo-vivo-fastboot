@@ -6,7 +6,8 @@
 # one device and firmware combination, prepares the tool inputs, and runs the
 # full chain:
 #
-#   prepare-inputs -> font-patch -> gsi-adapt -> recovery-patch -> ota2fastboot
+#   prepare-inputs -> font-patch -> gsi-adapt -> recovery-patch -> boot-patch
+#   -> ota2fastboot
 #
 # The UDFPS fix KernelSU module is built as a separate step once resources are
 # ready (it is installed after flashing, not baked into the OTA).
@@ -20,8 +21,8 @@
 #   ./dev/build-device.sh --help          # ota2fastboot help
 #
 # Requirements: the OTA and the GSI below must exist, and an AVB private key is
-# needed for signing. `dev/prepare-inputs.sh` downloads the three assets that
-# cannot be derived from them.
+# needed for signing. `dev/prepare-inputs.sh` downloads the assets that cannot be
+# derived from them.
 
 set -euo pipefail
 
@@ -42,6 +43,7 @@ GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/cr-droid/crDroid-13.1-GSI_treble_arm64-ab-GAPPS
 RESOURCES_DIR="${RESOURCES_DIR:-.agents/resources}"
 ADAPT_DIR="$RESOURCES_DIR/gsi-adapt"
 RECOVERY_DIR="$RESOURCES_DIR/recovery-patch"
+BOOT_DIR="$RESOURCES_DIR/boot-patch"
 OVERRIDES_DIR="${OVERRIDES_DIR:-$RESOURCES_DIR/overrides}"
 
 OTA_PACKAGE="${OTA_PACKAGE:-$OTA_DIR/$PACKAGE_NAME-update-full}"
@@ -56,6 +58,8 @@ RECOVERY_DONOR="${RECOVERY_DONOR:-$RECOVERY_DIR/recovery-taro-20260906.img}"
 RECOVERY_STOCK="${RECOVERY_STOCK:-$RECOVERY_DIR/recovery-stock.img}"
 RECOVERY_PROPS="${RECOVERY_PROPS:-$RECOVERY_DIR/props-pd2172-a15.txt}"
 RECOVERY_HAPTIC="${RECOVERY_HAPTIC:-$RECOVERY_DIR/aw8697_haptic.bin}"
+
+BOOT_IMAGE="${BOOT_IMAGE:-$BOOT_DIR/boot-patched.img}"
 
 GSI_ADAPT_PROFILE="${GSI_ADAPT_PROFILE:-pd2172f-a16-crdroid}"
 GSI_ADAPT_PROPS="${GSI_ADAPT_PROPS:-$ADAPT_DIR/props-pd2172f-a17.txt}"
@@ -211,6 +215,14 @@ else
   say "build-device: $RECOVERY_IMAGE not built yet; preview without --recovery"
 fi
 
+# boot-patch runs as the last tool step and writes BOOT_IMAGE. A preview does
+# not write it, so pass --boot only when the image already exists.
+if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]] || [[ -f "$BOOT_IMAGE" ]]; then
+  ARGS+=(--boot "$BOOT_IMAGE")
+else
+  say "build-device: $BOOT_IMAGE not built yet; preview without --boot"
+fi
+
 ARGS+=(
   --tool "$(tool_string font-patch \
     --font "$FONT_PATH" \
@@ -241,6 +253,16 @@ ARGS+=(
     --haptic-firmware "$RECOVERY_HAPTIC" \
     --avb-key "$AVB_KEY" \
     --output "$RECOVERY_IMAGE" \
+    --force \
+    "${TOOL_EXTRA[@]}")"
+)
+
+ARGS+=(
+  --tool "$(tool_string boot-patch \
+    --boot "$OTA_PACKAGE" \
+    --resources "$BOOT_DIR" \
+    --avb-key "$AVB_KEY" \
+    --output "$BOOT_IMAGE" \
     --force \
     "${TOOL_EXTRA[@]}")"
 )

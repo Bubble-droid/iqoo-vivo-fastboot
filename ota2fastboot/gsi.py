@@ -299,7 +299,7 @@ def kernel_version_from_boot(path: Path) -> str | None:
 
 
 def check_kernel(info: GsiInfo, boot_image: Path | None, log: Log) -> dict:
-    """Compare the GSI's kernel baseline with the OTA's boot image."""
+    """Compare the GSI's kernel baseline with the build's boot image."""
 
     firmware = (
         kernel_version_from_boot(boot_image)
@@ -310,7 +310,7 @@ def check_kernel(info: GsiInfo, boot_image: Path | None, log: Log) -> dict:
     compatible: bool | None = None
 
     if firmware is None:
-        log("  kernel check: unknown (cannot read the OTA boot.img)")
+        log("  kernel check: unknown (cannot read the boot image)")
     elif required is None:
         log(f"  kernel check: firmware {firmware}, GSI requirement unknown")
     else:
@@ -325,7 +325,7 @@ def check_kernel(info: GsiInfo, boot_image: Path | None, log: Log) -> dict:
         else:
             log(
                 f"  warning: the GSI expects kernel >= {required_text}, but "
-                f"the OTA boot.img is {firmware}; it may still boot, but "
+                f"the boot image is {firmware}; it may still boot, but "
                 f"kernel-dependent features can be missing"
             )
 

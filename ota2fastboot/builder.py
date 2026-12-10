@@ -12,6 +12,7 @@ from pathlib import Path
 from common.util import fmt_size, sha256_file
 
 from .avb import patch_images, resign_chain
+from .boot import BootImage, inspect_boot, prepare_boot
 from .constants import BLOCK, DEFAULT_DEVICE_SIZE, SUPER_GROUP
 from .device import (
     DeviceInfo,
@@ -106,6 +107,8 @@ def build(args: argparse.Namespace) -> int:
         log.add_redaction(str(args.overrides), "<overrides>")
     if getattr(args, "recovery", None):
         log.add_redaction(str(args.recovery), "<recovery>")
+    if getattr(args, "boot", None):
+        log.add_redaction(str(args.boot), "<boot>")
 
     try:
         return _run(args, package, out, display_out, scripts_dir, log)
@@ -838,6 +841,19 @@ def _run(
         _warn_build_age(device, props, log)
     devcfg_type = _devcfg_type(args, device, log)
 
+    boot: BootImage | None = None
+    if getattr(args, "boot", None) is not None:
+        if args.keep_avb:
+            raise ToolError(
+                "--boot requires AVB re-signing; drop --keep-avb and pass "
+                "--avb-key"
+            )
+        if not args.avb_key:
+            raise ToolError(
+                "--boot requires --avb-key to re-sign the replacement boot image"
+            )
+        boot = inspect_boot(args.boot, _ota_boot_image(package), log)
+
     gsi: GsiInfo | None = None
     gsi_kernel: dict | None = None
     if args.gsi is not None:
@@ -853,7 +869,9 @@ def _run(
                 "--gsi requires --avb-key to re-sign the GSI's AVB footer"
             )
         gsi = inspect_gsi(args.gsi, log)
-        gsi_kernel = check_kernel(gsi, _ota_boot_image(package), log)
+        gsi_kernel = check_kernel(
+            gsi, boot.image if boot else _ota_boot_image(package), log
+        )
 
     skipped: set[str] = set()
     if gsi is not None:
@@ -971,6 +989,9 @@ def _run(
     raw_dir = out / ".raw"
     raw_dir.mkdir(exist_ok=True)
 
+    if boot is not None:
+        prepare_boot(boot, raw_dir / "boot.img", log)
+
     if recovery is not None:
         prepare_recovery(recovery, raw_dir / "recovery.img", log)
 
@@ -991,7 +1012,9 @@ def _run(
         if gsi_kernel is None or gsi_kernel.get("required") is None:
             # A sparse image without a sidecar build.prop can only be read
             # after simg2img has expanded it.
-            gsi_kernel = check_kernel(gsi, _ota_boot_image(package), log)
+            gsi_kernel = check_kernel(
+                gsi, boot.image if boot else _ota_boot_image(package), log
+            )
 
     log("=== copying physical images ===")
     firmware_copied = copy_firmware(package, out_fw, log, devcfg_type)
@@ -1059,6 +1082,18 @@ def _run(
         overridden=bool(overridden),
     )
 
+    if boot is not None:
+        replacement = raw_dir / "boot.img"
+        destination = out_fw / "boot.img"
+        shutil.copyfile(replacement, destination)
+        firmware_copied = _replace_firmware_record(
+            firmware_copied, "boot", destination, "--boot"
+        )
+        log(
+            f"  boot.img: replaced with {boot.source.name} "
+            f"({fmt_size(destination.stat().st_size)})"
+        )
+
     if recovery is not None:
         replacement = raw_dir / "recovery.img"
         destination = out_fw / "recovery.img"
@@ -1123,6 +1158,8 @@ def _run(
             modified=modified,
             recovery=recovery is not None,
             recovery_size=recovery.partition_size if recovery else None,
+            boot=boot is not None,
+            boot_size=boot.partition_size if boot else None,
         )
         if overrides_report:
             avb_patch["overrides"] = overrides_report
@@ -1221,6 +1258,7 @@ def _run(
             gsi_skipped=plan.dropped,
             overrides=overrides_report,
             recovery=recovery,
+            boot=boot,
         ),
         encoding="utf-8",
     )
@@ -1248,6 +1286,7 @@ def _run(
         "gsi_skipped_partitions": plan.dropped,
         "gsi": gsi.to_dict() if gsi else None,
         "gsi_kernel": gsi_kernel,
+        "boot": boot.to_dict() if boot else None,
         "recovery": recovery.to_dict() if recovery else None,
         "devcfg_type": devcfg_type,
         "firmware": firmware_copied,

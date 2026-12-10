@@ -382,6 +382,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 | `--gsi PATH` | 用 GSI 替换 `system`：`PATH` 可以是 `system.img`，也可以是包含 `system.img` 的目录。自动展开 sparse、按需放大 `system` 逻辑分区、重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
 | `--keep-skipped-partitions` | 配合 `--gsi`：保留 `skip_mount.cfg` 声明不挂载的 OTA 逻辑分区，不删除 |
 | `--recovery IMG` | 用 `IMG` 整体替换物理 `recovery` 分区：`IMG` 可以是 recovery 镜像，也可以是包含 `recovery.img` 的目录。自动展开 sparse、按 OTA recovery 分区大小校验、重算 hash footer 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
+| `--boot IMG` | 用 `IMG` 整体替换物理 `boot` 分区：`IMG` 可以是 boot 镜像，也可以是包含 `boot.img` 的目录。按 OTA boot 分区大小校验，重算 hash footer 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
 | `--overrides DIR` | 构建期文件覆盖目录：`DIR` 下按 `system/`、`system_ext/`、`product/`、`vendor/`、`vendor_dlkm/`、`odm/` 组织文件；支持 `.replace` / `.remove` 标记和 `remove.txt` / `replace.txt` 清单。修改后的分区会重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb`、`--no-super` 同用 |
 | `--no-grow-overrides` | 配合 `--overrides`：不要为容纳覆盖内容而扩大逻辑分区；空间不足时直接报错 |
 | `--devcfg-type auto\|0\|1` | 选择 `devcfg` 镜像：`0` 用 `devcfg.mbn`，`1` 用 `devcfg_overlay1.mbn`；`auto` 在探测时读取 `ro.vivo.boot.devcfg_type`，否则按 `0` |
@@ -451,6 +452,11 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
     --recovery /path/to/recovery-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
 
+# 替换 boot（例如 tools/boot-patch 注入 KernelSU 的产物）
+./ota2fastboot.py /path/to/<full-ota> \
+    --boot /path/to/boot-patched.img \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
+
 # 包内保留全部 OEM 修复变体
 ./ota2fastboot.py /path/to/<full-ota> --all-oem
 ```
@@ -491,6 +497,31 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 - **AVB**：替换后的 `recovery.img` 会重算 hash footer，并用 `--avb-key` 重签；需要 `--avb-key`，不能和 `--keep-avb` 同用。若顶层 `vbmeta` 存在 recovery chain，会一并改用自建 key。
 - **与 `--no-super`**：recovery 不在 `super` 内，因此可以单独替换，不受 `--no-super` 限制。
 - **典型用法**：先用 `tools/recovery-patch` 生成已适配的 `recovery-patched.img`，再交给 `--recovery` 打进完整刷机包。
+
+## 替换 boot 分区（--boot）
+
+`--boot IMG` 用整块镜像替换 OTA 的物理 `boot` 分区，主要用于带 KernelSU 等
+启动期补丁的 boot 镜像：
+
+```bash
+./ota2fastboot.py /path/to/<full-ota> \
+    --boot .agents/resources/boot-patch/boot-patched.img \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+    --output out/<full-ota>-ksu-fastboot
+```
+
+- **输入形式**：`IMG` 可以是 boot 镜像，也可以是包含 `boot.img` 或
+  `firmware-update/boot.img` 的目录；必须是 raw 镜像，sparse 会直接报错。
+- **分区大小**：以 OTA 的 `boot.img` 大小作为物理分区大小；替换镜像的数据部分
+  不得超过该值。偏小时由新的 AVB footer 补齐到分区大小。
+- **AVB**：替换后的 `boot.img` 会重算 hash footer，并用 `--avb-key` 重签；
+  需要 `--avb-key`，不能和 `--keep-avb` 同用。boot header v4 的内嵌签名块保持
+  输入原样，bootloader 实际校验的是 AVB footer。
+- **与 `--gsi`**：同时使用时，GSI 的内核基线检查读取替换后的 boot 镜像，而不是
+  OTA 原镜像。
+- **典型用法**：先用 `tools/boot-patch` 生成已注入 KernelSU 的
+  `boot-patched.img`，再交给 `--boot` 打进完整刷机包。boot-patch 已签过一次，
+  打包时会按 OTA 分区大小再签一次，属于预期行为。
 
 ## 构建期文件覆盖（--overrides）
 
@@ -672,6 +703,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `ota2fastboot/cli.py` | 命令行参数 |
 | `ota2fastboot/builder.py` | 构建流程 |
 | `ota2fastboot/avb.py` | 修改 fstab 强制加密标记、重签 AVB 链、重算 hashtree |
+| `ota2fastboot/boot.py` | 替换 `boot` 分区、校验镜像与分区大小 |
 | `ota2fastboot/device.py` | ADB 探测、必要时进 bootloader 补读、机型匹配 |
 | `ota2fastboot/ota.py` | OTA 元数据、transfer list、op list |
 | `ota2fastboot/stream.py` | `.new.dat` 解包 |
@@ -698,7 +730,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/resign.ps1` | 修改镜像后的 AVB 重签模板 |
 | `scripts/windows/*.cmd` | 绕过执行策略的启动器 |
 | `dev/build-gsi.sh` | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 tools 步骤；不带机型默认值 |
-| `dev/build-device.sh` | 本机示例封装：备齐输入后串起 font-patch → gsi-adapt → recovery-patch → `ota2fastboot` |
+| `dev/build-device.sh` | 本机示例封装：备齐输入后串起 font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
 | `dev/prepare-inputs.sh` | 备齐 `tools/` 各工具的构建输入：从 OTA/GSI 提取、下载 release 资源、脱敏设备快照 |
 | `tools/` | 独立辅助工具，清单与用法见 [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | 已归档的开发记录：目标、过程、结论与验证，索引见 [`docs/notes/README.md`](docs/notes/README.md) |
@@ -708,7 +740,7 @@ $env:SKIP_MODEL_CHECK = "1"
 
 `dev/build-gsi.sh` 是一个不带机型默认值的通用封装：参数原样转给 `ota2fastboot`；`--tool '工具名 参数…'` 在构建前按命令行顺序运行 `tools/<工具名>/<工具名>`，参数串里的 `{package}`、`{gsi}`、`{overrides}`、`{output}` 替换成本次构建的值。完整示例见脚本头部注释。
 
-`dev/build-device.sh` 是针对本机机型的示例封装：先调 `dev/prepare-inputs.sh` 备齐输入，再按 font-patch → gsi-adapt → recovery-patch 的顺序运行工具，最后交给 `ota2fastboot` 打包。换成自己的机型、OTA、GSI 或字体时复制它改默认值即可，所有值都能用环境变量覆盖。
+`dev/build-device.sh` 是针对本机机型的示例封装：先调 `dev/prepare-inputs.sh` 备齐输入，再按 font-patch → gsi-adapt → recovery-patch → boot-patch 的顺序运行工具，最后交给 `ota2fastboot` 打包。换成自己的机型、OTA、GSI 或字体时复制它改默认值即可，所有值都能用环境变量覆盖。
 
 `dev/prepare-inputs.sh` 备齐 `tools/` 各工具的输入：能从 OTA/GSI 提取或合成的现场生成，无法提取的从 release `resources-v1` 下载，结果落到 git 忽略的 `.agents/resources/`。属性快照默认由 OTA `vendor` 与 GSI 合成，无需连接手机；`--from-device` 改为抓取真机。
 

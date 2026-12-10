@@ -1227,7 +1227,7 @@ def patch_images(
     report: dict[str, dict | None] = {}
     for name in ("boot", "vendor_boot"):
         if name == "boot" and not include_boot:
-            log("  boot.img: left untouched (custom-key build)")
+            log("  boot.img: content kept, AVB footer re-signed later")
             report[name] = None
             continue
         path = out_fw / f"{name}.img"
@@ -1498,6 +1498,8 @@ def resign_chain(
     modified: set[str] | None = None,
     recovery: bool = False,
     recovery_size: int | None = None,
+    boot: bool = False,
+    boot_size: int | None = None,
 ) -> dict:
     """Re-sign the AVB chain with *key*, keeping verity enabled.
 
@@ -1507,7 +1509,8 @@ def resign_chain(
     and are only re-signed (this preserves the boot header v4 signature);
     ``vendor_boot`` and the modified logical partitions get new hash or
     hashtree footers with correct digests.  With ``recovery`` the replaced
-    physical recovery image gets a fresh hash footer as well.
+    physical recovery image gets a fresh hash footer as well; ``boot`` does the
+    same for a replacement boot image.
     """
 
     key = key.resolve()
@@ -1538,6 +1541,11 @@ def resign_chain(
     for name in ("boot", "dtbo"):
         path = out_fw / f"{name}.img"
         if not path.is_file():
+            continue
+        if name == "boot" and boot:
+            size = boot_size or path.stat().st_size
+            _resign_hash_image(path, "boot", size, key, log)
+            report["signed"].append(name)  # type: ignore[union-attr]
             continue
         if _resign_image(path, key, log, check_signature=False):
             report["signed"].append(name)  # type: ignore[union-attr]
