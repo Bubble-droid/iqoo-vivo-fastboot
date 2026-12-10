@@ -3,3 +3,4 @@ dex/fpui.dex
 dex/autoenroll.jar
 daemon.pid
 daemon.log
+daemon.log.1

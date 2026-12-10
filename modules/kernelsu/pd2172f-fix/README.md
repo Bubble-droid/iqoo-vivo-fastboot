@@ -73,9 +73,24 @@ adb shell 'cat /data/adb/modules/pd2172f_fix_udfps/daemon.log'
 # 应看到 LISTENING forever... 及 proxy=... 
 ```
 
+## 日志
+
+daemon 输出写到模块目录的 `daemon.log`，每次触摸一行 DOWN/UP。日志会自动轮转，
+不会无限增长：
+
+- 开机时上一份日志转存为 `daemon.log.1`，新日志从空开始。
+- 运行中每 5 分钟检查一次，超过 `LOG_MAX_KB`（默认 1024，即 1 MiB）就把当前日志
+  复制为 `daemon.log.1` 并原地清空；模块最多占用约 2 MiB。
+- 查看：`adb shell 'tail -n 50 /data/adb/modules/pd2172f_fix_udfps/daemon.log'`
+- 手动清空（daemon 运行中也可安全执行，不打断日志写入）：
+  `adb shell 'su -c ": > /data/adb/modules/pd2172f_fix_udfps/daemon.log"'`
+
+不要用 `rm` 删运行中的日志文件：daemon 持有打开的描述符，删除后不会自动重建，
+日志会丢失到下次重启。
+
 ## 验证
 
-1. 设置 → 指纹录入，按**图标上方区域**多次，应能完成录入。
+1. 设置 → 指纹录入，按**图标中心区域**多次，应能完成录入。
 2. `dumpsys fingerprint | grep count`，录入后应为 1。
 3. 锁屏亮屏后按同一区域，应解锁。
 
