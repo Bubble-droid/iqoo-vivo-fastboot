@@ -21,11 +21,15 @@ ROOT_DIR="$(dirname "$MODULES_ROOT")"
 
 D8="${D8:-d8}"
 JAVAC="${JAVAC:-javac}"
+AAPT2="${AAPT2:-aapt2}"
+APKSIGNER="${APKSIGNER:-apksigner}"
 
 module_die() { printf '%s: %s\n' "${0##*/}" "$*" >&2; exit 2; }
 
 command -v "$JAVAC" >/dev/null || module_die "javac not found (install a JDK)"
 command -v "$D8" >/dev/null || module_die "d8 not found (install Android build-tools and set D8)"
+command -v "$AAPT2" >/dev/null || module_die "aapt2 not found (install Android build-tools and set AAPT2)"
+command -v "$APKSIGNER" >/dev/null || module_die "apksigner not found (install Android build-tools and set APKSIGNER)"
 
 build_dex_jar() {
   local out="$1"

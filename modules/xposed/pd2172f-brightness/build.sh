@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
-# Build the PD2172F automatic brightness fix Xposed module.
+# Build the PD2172F automatic brightness fix Xposed module (libxposed API 102).
+#
+# The output is a standard, directly installable Xposed module APK using the
+# modern (API 101+) entry mechanism:
+#   - META-INF/xposed/java_init.list -> entry class extending XposedModule
+#   - META-INF/xposed/module.prop    -> minApiVersion / targetApiVersion / staticScope
+#   - META-INF/xposed/scope.list     -> recommended scope ("system" = system_server)
+#   - binary AndroidManifest.xml with xposeddescription for the manager
+#   - classes.dex contains only the hook; libxposed API comes from the framework
 #
 # The hook is compiled against the compile-time stubs in
-# modules/common/xposed-api-stubs/ (same namespace de.robv.android.xposed the
-# framework provides at runtime), so the build is fully offline and needs no
-# Android SDK.
+# modules/common/libxposed-api-stubs/, so the build is fully offline and needs
+# no Android SDK. aapt2 links the manifest against framework-res.apk extracted
+# from the GSI by prepare-inputs.sh.
 #
-# The result is an installable KernelSU module zip containing an Xposed
-# module APK (assets/xposed_init + classes.dex) that Vector loads into
-# system_server. After installing, enable the module in Vector and set its
-# scope to Android System (system_server).
+# Install with `adb install -r <apk>`, then enable the module in Vector; the
+# recommended scope (system) is filled in automatically by the manager.
 #
 # Usage:
-#   modules/xposed/pd2172f-brightness/build.sh           # build apk + zip
-#   modules/xposed/pd2172f-brightness/build.sh --no-zip  # build apk only
+#   modules/xposed/pd2172f-brightness/build.sh
 
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -22,17 +27,30 @@ mkdir -p "$BUILD_DIR"
 
 source "$HERE/../../common/build-lib.sh"
 
-XPOSED_STUBS="$MODULES_ROOT/common/xposed-api-stubs"
+XPOSED_STUBS="$MODULES_ROOT/common/libxposed-api-stubs"
 [[ -d "$XPOSED_STUBS" ]] ||
-  module_die "Xposed API stubs missing: $XPOSED_STUBS"
+  module_die "libxposed API stubs missing: $XPOSED_STUBS"
+FRAMEWORK_RES="$ROOT_DIR/.agents/resources/gsi-adapt/framework-res.apk"
+[[ -f "$FRAMEWORK_RES" ]] ||
+  module_die "framework-res.apk missing: $FRAMEWORK_RES (run dev/prepare-inputs.sh)"
 
 VERSION="$(sed -n 's/^version=//p' "$HERE/module.prop" | head -1)"
+VERSION_CODE="$(sed -n 's/^versionCode=//p' "$HERE/module.prop" | head -1)"
 APK="$BUILD_DIR/pd2172f-brightness-${VERSION}.apk"
+OUT_APK="$ROOT_DIR/.agents/resources/brightness-fix/pd2172f-brightness-${VERSION}.apk"
+UNSIGNED_APK="$BUILD_DIR/unsigned.apk"
 
-rm -rf "$BUILD_DIR/classes" "$BUILD_DIR/apk"
-mkdir -p "$BUILD_DIR/classes" "$BUILD_DIR/apk/assets"
+# Reuse the gsi-adapt self-signed keystore (outside the repo, never committed).
+KEYSTORE="${XPOSED_KEYSTORE:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo-vivo-fastboot/gsi-adapt.p12}"
+KEYPASS="${KEYSTORE}.pass"
+[[ -f "$KEYSTORE" && -f "$KEYPASS" ]] ||
+  module_die "signing keystore missing: $KEYSTORE (generate via tools/gsi-adapt first)"
 
-# --- compile hook + API stubs -------------------------------------------------
+rm -rf "$BUILD_DIR/classes" "$BUILD_DIR/apk" "$BUILD_DIR/res"
+mkdir -p "$BUILD_DIR/classes" "$BUILD_DIR/apk/assets" \
+  "$BUILD_DIR/apk/META-INF/xposed" "$BUILD_DIR/res/values"
+
+# --- compile hook only (stubs are javac classpath, never dexed) ---------------
 (
   cd "$BUILD_DIR"
   mapfile -t STUB_SOURCES < <(find "$XPOSED_STUBS" -name '*.java' | sort)
@@ -40,50 +58,82 @@ mkdir -p "$BUILD_DIR/classes" "$BUILD_DIR/apk/assets"
     "$HERE/hook/BrightnessFix.java" \
     "${STUB_SOURCES[@]}" \
     -d classes
-  [[ -f classes/BrightnessFix.class ]] || module_die "javac failed: BrightnessFix.class missing"
+  # Only the hook classes go into the dex. Never bundle io.github.libxposed.
+  mapfile -t HOOK_CLASSES < <(find classes -name 'BrightnessFix*.class' | sort)
+  [[ ${#HOOK_CLASSES[@]} -gt 0 ]] || module_die "javac failed: no BrightnessFix classes"
+  "$D8" --min-api 26 --output "$BUILD_DIR/apk" "${HOOK_CLASSES[@]}"
 )
 
-# --- dex + apk ----------------------------------------------------------------
-mkdir -p "$BUILD_DIR/apk"
-"$D8" --min-api 26 --output "$BUILD_DIR/apk" \
-  $(find "$BUILD_DIR/classes" -name '*.class')
+# --- modern Xposed module metadata -------------------------------------------
+printf 'dev.pd2172f.brightnessfix.BrightnessFix\n' \
+  >"$BUILD_DIR/apk/META-INF/xposed/java_init.list"
+cat >"$BUILD_DIR/apk/META-INF/xposed/module.prop" <<PROP
+id=pd2172f_brightness_fix
+name=PD2172F Auto Brightness Fix
+version=$VERSION
+author=Bubble-droid
+description=Spreads the auto-brightness curve over the panel full range and keeps slider adjustments local, so the screen reaches its lowest lit level and full brightness in any light.
+minApiVersion=101
+targetApiVersion=102
+staticScope=true
+PROP
+# "system" is Vector's vocabulary for system_server (confirmed in ConfigCache).
+printf 'system\n' >"$BUILD_DIR/apk/META-INF/xposed/scope.list"
 
-cat >"$BUILD_DIR/apk/AndroidManifest.xml" <<XML
+# --- manifest: binary XML with a real description string resource ------------
+# The manager reads android:description via loadDescription(); a literal is not
+# allowed and @android:string/unknownName would literally show "unknown".
+cat >"$BUILD_DIR/res/values/strings.xml" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="module_desc">Spreads the auto-brightness curve over the panel full range and keeps slider adjustments local, so the screen reaches its lowest lit level and full brightness in any light.</string>
+</resources>
+XML
+"$AAPT2" compile --dir "$BUILD_DIR/res" -o "$BUILD_DIR/res.zip"
+cat >"$BUILD_DIR/apk/AndroidManifest.xml.src" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.pd2172f.brightnessfix" android:versionCode="1" android:versionName="$VERSION">
+    package="dev.pd2172f.brightnessfix">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <application android:label="PD2172F Brightness Fix"
+        android:description="@string/module_desc" />
 </manifest>
 XML
-printf 'BrightnessFix\n' >"$BUILD_DIR/apk/assets/xposed_init"
+BASE_APK="$BUILD_DIR/base.apk"
+"$AAPT2" link \
+  --manifest "$BUILD_DIR/apk/AndroidManifest.xml.src" \
+  -I "$FRAMEWORK_RES" \
+  --min-sdk-version 26 --target-sdk-version 35 \
+  --version-code "$VERSION_CODE" --version-name "$VERSION" \
+  -o "$BASE_APK" \
+  "$BUILD_DIR/res.zip" \
+  >/dev/null
 
-python3 - "$APK" "$BUILD_DIR/apk" <<'PY'
+# Start from the aapt2 base APK and append dex + Xposed metadata.
+python3 - "$UNSIGNED_APK" "$BASE_APK" "$BUILD_DIR/apk" <<'PY'
 import sys, zipfile, os
-out, apk = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-    for base, _, names in os.walk(apk):
-        for n in names:
-            p = os.path.join(base, n)
-            z.write(p, os.path.relpath(p, apk))
+out, base, apk = sys.argv[1], sys.argv[2], sys.argv[3]
+extra = [
+    'classes.dex',
+    'META-INF/xposed/java_init.list',
+    'META-INF/xposed/module.prop',
+    'META-INF/xposed/scope.list',
+]
+with zipfile.ZipFile(base) as src, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+    for info in src.infolist():
+        z.writestr(info, src.read(info.filename))
+    for name in extra:
+        p = os.path.join(apk, name)
+        z.write(p, name)
 PY
-printf 'built %s\n' "$APK"
 
-# --- package installable KernelSU module zip ----------------------------------
-NO_ZIP=0
-for a in "$@"; do
-  case "$a" in
-    --no-zip) NO_ZIP=1 ;;
-  esac
-done
+# Sign so PackageManager accepts the APK.
+"$APKSIGNER" sign \
+  --ks "$KEYSTORE" \
+  --ks-pass "file:$KEYPASS" \
+  --out "$APK" \
+  "$UNSIGNED_APK" >/dev/null
 
-if [ "$NO_ZIP" -eq 0 ]; then
-  OUT_DIR="$ROOT_DIR/.agents/resources/brightness-fix"
-  mkdir -p "$OUT_DIR"
-  ZIP="$OUT_DIR/pd2172f-brightness-${VERSION}.zip"
-  rm -rf "$BUILD_DIR/mod"
-  mkdir -p "$BUILD_DIR/mod"
-  cp "$APK" "$BUILD_DIR/mod/module.apk"
-  cp "$HERE/module.prop" "$HERE/customize.sh" "$BUILD_DIR/mod/"
-  pack_module_zip "$ZIP" "$BUILD_DIR/mod" \
-    module.apk module.prop customize.sh
-  printf '  install via KernelSU Manager -> Install from storage\n'
-fi
+mkdir -p "$(dirname "$OUT_APK")"
+cp "$APK" "$OUT_APK"
+printf 'built %s\n' "$OUT_APK"
