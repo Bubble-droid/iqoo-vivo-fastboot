@@ -115,9 +115,12 @@ ramdisk 的压缩格式从输入探测：legacy LZ4、LZ4 frame、gzip 或无压
 - boot header v4 的内嵌签名块默认从输入原样复制，只更新 header 里的
   `signature_size`，**不重算签名**。AOSP `mkbootimg` 明确说明该签名只用于
   VTS，bootloader 校验的是 AVB footer；设备上已修补的 boot 也保留了旧签名。
-- AVB footer 按新内容重算：默认沿用输入 footer 的分区名、算法、salt 和分区
-  大小，可用 `--partition-name` / `--avb-algorithm` / `--salt` /
-  `--partition-size` 覆盖。
+- AVB footer 按新内容重算：默认沿用输入 footer 的分区名、算法、salt、分区
+  大小、rollback 索引与 flags，可用 `--partition-name` / `--avb-algorithm` /
+  `--salt` / `--partition-size` 覆盖。
+- AVB footer 里的 `Prop:` 属性（`com.android.build.boot.fingerprint`、
+  `os_version`、`security_patch` 等）原样复制。它们是 boot 的元数据，丢掉会
+  让 KeyMint 认为 boot patchlevel 变化，可能导致解锁时 keyblob 升级失败。
 - 签名后立即用 `avbtool verify_image` 校验；失败则工具返回非零，不留下
   “看起来成功”的产物。
 

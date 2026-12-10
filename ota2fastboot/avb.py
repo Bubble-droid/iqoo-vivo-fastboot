@@ -1428,34 +1428,71 @@ def _resign_image(
     return True
 
 
+def _footer_props(path: Path) -> list[tuple[str, str]]:
+    """Read AVB footer properties so a re-sign can copy them unchanged.
+
+    They are boot image metadata (fingerprint, OS version, security patch
+    level) that firmware and KeyMint may consume; dropping them still boots,
+    but can break credential handling such as KeyMint keyblob upgrades.
+    """
+
+    if not _has_avb_footer(path):
+        return []
+    result = subprocess.run(
+        ["avbtool", "info_image", "--image", str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if result.returncode != 0:
+        return []
+    props: list[tuple[str, str]] = []
+    for line in result.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("Prop: "):
+            continue
+        rest = stripped[len("Prop: ") :]
+        if " -> " not in rest:
+            continue
+        key, value = rest.rsplit(" -> ", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+            value = value[1:-1]
+        pair = (key.strip(), value)
+        if pair[0] and pair not in props:
+            props.append(pair)
+    return props
+
+
 def _resign_hash_image(
     path: Path, name: str, partition_size: int, key: Path, log: Log
 ) -> None:
     """Recompute the hash footer of a boot/dtbo style image."""
 
     log(f"  {path.name}: recomputing hash footer")
+    props = _footer_props(path)
     if _has_avb_footer(path):
         _avbtool(["erase_footer", "--image", str(path)], log)
-    _avbtool(
-        [
-            "add_hash_footer",
-            "--image",
-            str(path),
-            "--partition_name",
-            name,
-            "--partition_size",
-            str(partition_size),
-            "--hash_algorithm",
-            "sha256",
-            "--salt",
-            AVB_DEFAULT_SALT,
-            "--key",
-            str(key),
-            "--algorithm",
-            AVB_ALGORITHM,
-        ],
-        log,
-    )
+    command = [
+        "add_hash_footer",
+        "--image",
+        str(path),
+        "--partition_name",
+        name,
+        "--partition_size",
+        str(partition_size),
+        "--hash_algorithm",
+        "sha256",
+        "--salt",
+        AVB_DEFAULT_SALT,
+        "--key",
+        str(key),
+        "--algorithm",
+        AVB_ALGORITHM,
+    ]
+    for prop_key, prop_value in props:
+        command.extend(["--prop", f"{prop_key}:{prop_value}"])
+    _avbtool(command, log)
 
 
 def _resign_hashtree_image(
