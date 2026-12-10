@@ -79,6 +79,17 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--boot",
+        type=Path,
+        metavar="IMG",
+        help=(
+            "replace the physical boot partition with IMG (a boot image or a "
+            "directory containing boot.img); the image must fit the OTA boot "
+            "partition, and its AVB hash footer is re-signed with --avb-key "
+            "(requires --avb-key, incompatible with --keep-avb)"
+        ),
+    )
+    parser.add_argument(
         "--overrides",
         type=Path,
         metavar="DIR",

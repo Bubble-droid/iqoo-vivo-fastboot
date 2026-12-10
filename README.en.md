@@ -382,6 +382,7 @@ When diagnosing, note that vivo retail builds hide the IMEI from plain `adb shel
 | `--gsi PATH` | Replace `system` with a GSI: `PATH` is a `system.img` or a directory containing it. Sparse images are expanded, the logical `system` partition grows when needed, and the hashtree / AVB chain is re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
 | `--keep-skipped-partitions` | With `--gsi`: keep OTA logical partitions that `skip_mount.cfg` says not to mount instead of dropping them |
 | `--recovery IMG` | Replace the physical `recovery` partition with `IMG`: a recovery image or a directory containing `recovery.img`. Sparse images are expanded, the image is checked against the OTA recovery partition size, and its AVB hash footer is recomputed and re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
+| `--boot IMG` | Replace the physical `boot` partition with `IMG`: a boot image or a directory containing `boot.img`. The image is checked against the OTA boot partition size, and its AVB hash footer is recomputed and re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
 | `--overrides DIR` | Build-time file overrides: `DIR` contains `system/`, `system_ext/`, `product/`, `vendor/`, `vendor_dlkm/` and/or `odm/`; `.replace` / `.remove` markers and top-level `remove.txt` / `replace.txt` are supported. Changed partitions get fresh hashtrees and a re-signed AVB chain; requires `--avb-key` and cannot be combined with `--keep-avb` or `--no-super` |
 | `--no-grow-overrides` | With `--overrides`: do not grow a logical partition to fit the payload; fail instead when the free space is too small |
 | `--devcfg-type auto\|0\|1` | `0` packages `devcfg.mbn`, `1` packages `devcfg_overlay1.mbn`; `auto` reads `ro.vivo.boot.devcfg_type` when probing, otherwise uses `0` |
@@ -451,6 +452,11 @@ Examples:
     --recovery /path/to/recovery-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
 
+# Replace the boot image (for example the output of tools/boot-patch)
+./ota2fastboot.py /path/to/<full-ota> \
+    --boot /path/to/boot-patched.img \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
+
 # Keep every OEM repair variant in the package
 ./ota2fastboot.py /path/to/<full-ota> --all-oem
 ```
@@ -491,6 +497,31 @@ References: AOSP [GSI flashing requirements](https://source.android.com/setup/bu
 - **AVB**: the replacement gets a fresh hash footer signed with `--avb-key`; `--avb-key` is required and `--keep-avb` cannot be combined. If the top-level `vbmeta` chains recovery, that chain entry also switches to the custom key.
 - **With `--no-super`**: recovery is outside `super`, so it can be replaced on its own.
 - **Typical use**: build `recovery-patched.img` with `tools/recovery-patch`, then hand it to `--recovery` for the full flash package.
+
+## Replacing the boot partition (--boot)
+
+`--boot IMG` swaps the OTA physical `boot` partition for a whole image, mainly for
+boot images carrying a boot-time patch such as KernelSU:
+
+```bash
+./ota2fastboot.py /path/to/<full-ota> \
+    --boot .agents/resources/boot-patch/boot-patched.img \
+    --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+    --output out/<full-ota>-ksu-fastboot
+```
+
+- **Input**: `IMG` is a boot image or a directory containing `boot.img` or
+  `firmware-update/boot.img`; it must be raw, a sparse image is rejected.
+- **Partition size**: the OTA `boot.img` size is the physical partition size. The
+  replacement's data must fit; a smaller image is padded by the new AVB footer.
+- **AVB**: the replacement gets a fresh hash footer signed with `--avb-key`;
+  `--avb-key` is required and `--keep-avb` cannot be combined. The boot header v4
+  signature block is copied unchanged; the bootloader verifies the AVB footer.
+- **With `--gsi`**: the GSI kernel baseline check reads the replacement boot image
+  instead of the OTA one.
+- **Typical use**: build `boot-patched.img` with `tools/boot-patch`, then hand it
+  to `--boot` for the full flash package. boot-patch signs once and the build
+  signs again at the OTA partition size; this is expected.
 
 ## Build-time file overrides (--overrides)
 
@@ -672,6 +703,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `ota2fastboot/cli.py` | Command line arguments |
 | `ota2fastboot/builder.py` | Build pipeline |
 | `ota2fastboot/avb.py` | Remove force-encryption flags, re-sign the AVB chain, recompute hashtrees |
+| `ota2fastboot/boot.py` | Replace the `boot` partition and validate the image against the partition size |
 | `ota2fastboot/device.py` | ADB probe, automatic bootloader pass, model matching |
 | `ota2fastboot/ota.py` | OTA metadata, transfer lists, op lists |
 | `ota2fastboot/stream.py` | `.new.dat` extraction |
@@ -698,7 +730,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `scripts/windows/resign.ps1` | AVB re-sign template for locally modified images |
 | `scripts/windows/*.cmd` | Launchers that bypass the execution policy |
 | `dev/build-gsi.sh` | Generic build wrapper: forwards `ota2fastboot` options and can run tool steps before the build; carries no device defaults |
-| `dev/build-device.sh` | Example wrapper for this device: prepares the inputs, then runs font-patch → gsi-adapt → recovery-patch → `ota2fastboot` |
+| `dev/build-device.sh` | Example wrapper for this device: prepares the inputs, then runs font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
 | `dev/prepare-inputs.sh` | Prepares the build inputs of the `tools/` helpers: extracts from the OTA/GSI, downloads release assets, sanitises device snapshots |
 | `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | Archived development notes (goals, process, conclusions, verification); index in [`docs/notes/README.md`](docs/notes/README.md) |
@@ -708,7 +740,7 @@ Tools under `tools/` are not part of the conversion pipeline; see [`tools/README
 
 `dev/build-gsi.sh` is a generic wrapper with no device defaults: it forwards its arguments to `ota2fastboot` unchanged, and `--tool 'name args...'` runs `tools/<name>/<name>` before the build in command-line order, with `{package}`, `{gsi}`, `{overrides}` and `{output}` in the argument string resolved to this build's values. See the script header for a full example.
 
-`dev/build-device.sh` is the worked example for this device: it calls `dev/prepare-inputs.sh`, runs font-patch → gsi-adapt → recovery-patch, and hands the result to `ota2fastboot`. Copy it and change the defaults for your own device, OTA, GSI or font; every value can be overridden from the environment.
+`dev/build-device.sh` is the worked example for this device: it calls `dev/prepare-inputs.sh`, runs font-patch → gsi-adapt → recovery-patch → boot-patch, and hands the result to `ota2fastboot`. Copy it and change the defaults for your own device, OTA, GSI or font; every value can be overridden from the environment.
 
 `dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `resources-v1` release, and writes everything to the git-ignored `.agents/resources/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
 

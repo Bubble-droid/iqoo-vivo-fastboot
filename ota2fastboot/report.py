@@ -11,6 +11,7 @@ from .constants import METADATA_SLOTS, SUPER_GROUP
 from .device import DeviceInfo
 from .gsi import GsiInfo
 from .log import Log
+from .boot import BootImage
 from .recovery import RecoveryImage
 
 # The build log is written while the manifest is generated and is therefore
@@ -391,6 +392,7 @@ def render_build_md(
     gsi_skipped: dict[str, int] | None = None,
     overrides: dict | None = None,
     recovery: RecoveryImage | None = None,
+    boot: BootImage | None = None,
 ) -> str:
     del log  # kept for call-site symmetry with the other builders
     lines = [
@@ -524,6 +526,21 @@ def render_build_md(
                 "",
             ]
 
+    if boot is not None:
+        lines += [
+            "",
+            "## Boot",
+            "",
+            f"Source: `{boot.source.name}` / `{boot.image.name}`.",
+            f"Image: {fmt_size(boot.data_size)} data, partition "
+            f"{fmt_size(boot.partition_size)}.",
+            f"AVB footer: {'present' if boot.signed else 'none'} "
+            "(re-signed with the custom key).",
+            "",
+            "The flash scripts write `boot.img` as a physical partition.",
+            "",
+        ]
+
     if recovery is not None:
         lines += [
             "",
@@ -633,15 +650,27 @@ def render_build_md(
 
     lines += ["", "## AVB / verity / force-encryption", ""]
     if avb_stripped:
-        lines += [
-            "dm-verity stays enabled, but the whole AVB chain is re-signed with a",
-            "build-time custom key. `boot.img` and `dtbo.img` keep their content",
-            "and only get a new vbmeta footer; `vendor_boot.img` and `vendor.img`",
-            "lose the force-encryption flags and get a freshly computed hash",
-            "footer / hashtree. `vbmeta_system`, `vbmeta_vgc` and the top-level",
-            "`vbmeta` are re-signed with the same key, with `flags` kept at 0.",
-            "",
-        ]
+        if boot is not None:
+            lines += [
+                "dm-verity stays enabled, but the whole AVB chain is re-signed with a",
+                "build-time custom key. `boot.img` is the replacement image and gets a",
+                "fresh hash footer; `dtbo.img` keeps its content and only gets a new",
+                "vbmeta footer; `vendor_boot.img` and `vendor.img` lose the",
+                "force-encryption flags and get a freshly computed hash footer /",
+                "hashtree. `vbmeta_system`, `vbmeta_vgc` and the top-level `vbmeta`",
+                "are re-signed with the same key, with `flags` kept at 0.",
+                "",
+            ]
+        else:
+            lines += [
+                "dm-verity stays enabled, but the whole AVB chain is re-signed with a",
+                "build-time custom key. `boot.img` and `dtbo.img` keep their content",
+                "and only get a new vbmeta footer; `vendor_boot.img` and `vendor.img`",
+                "lose the force-encryption flags and get a freshly computed hash",
+                "footer / hashtree. `vbmeta_system`, `vbmeta_vgc` and the top-level",
+                "`vbmeta` are re-signed with the same key, with `flags` kept at 0.",
+                "",
+            ]
         patch = avb_patch or {}
         rows = []
         for name in ("boot", "vendor_boot", "vendor"):
