@@ -38,8 +38,9 @@ HAL 的 `readEvent()` 因此永远等不到 sensor DOWN/UP，录入必定 59s `E
 
 - KernelSU（模块以 root 运行 `app_process` 读取 input 设备）
 - 原厂 `FingerprintUI` 的 `classes.dex`（`dex/fpui.dex`）
-  - 固件派生文件，**不入库**；由仓库统一的 `dev/fetch-resources.sh` 从 release 下载。
-  - 锁定底包 `PD2172F_EX_A_15.3.19.0.W30.V000L1`；换固件后需更新 release 资产。
+  - 固件派生文件，**不入库**；由仓库统一的 `dev/fetch-resources.sh` 从 release
+    下载资产 `fpui-dex-pd2172f-a15.dex`。
+  - 来源底包 `PD2172F_EX_A_15.3.19.0.W30.V000L1`（见 release notes）；换固件后需更新资产。
 - 主触摸屏必须是 `/dev/input/event4`。若机型/内核不同，需改 `AutoEnroll.java` 里的设备路径。
 
 ## 构建与安装
@@ -62,8 +63,8 @@ adb shell 'su -c "cp -r /data/local/tmp/pd2172f-mod/* /data/adb/modules/pd2172f_
 adb reboot
 ```
 
-底包升级后需重新提取 `fpui.dex`、发布新 release 资产，并更新
-`dev/fetch-resources.sh` 里的 `FPUI_BASE` / `FPUI_NAME` / `FPUI_SHA256`。
+底包升级后需重新提取 `fpui.dex`、替换 release 资产 `fpui-dex-pd2172f-a15.dex`，
+并更新 `dev/fetch-resources.sh` 里的 `FPUI_BASE`（来源标注）与 `FPUI_SHA256`。
 
 重启后检查 daemon：
 

@@ -31,8 +31,7 @@ command -v "$D8" >/dev/null || die "d8 not found (install Android build-tools an
 
 # --- locate the resource fetched by dev/fetch-resources.sh --------------------
 ROOT_DIR="$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null || echo "$HERE/../..")"
-FPUI_BASE="${FPUI_BASE:-PD2172F_EX_A_15.3.19.0.W30.V000L1}"
-FPUI_NAME="${FPUI_NAME:-fpui-dex-pd2172f-a15_${FPUI_BASE}.dex}"
+FPUI_NAME="${FPUI_NAME:-fpui-dex-pd2172f-a15.dex}"
 FPUI_SRC="${FPUI_SRC:-$ROOT_DIR/.agents/resources/udfps-fix/$FPUI_NAME}"
 [[ -f "$FPUI_SRC" ]] || die "$FPUI_SRC missing; run ./dev/fetch-resources.sh from the repo root"
 

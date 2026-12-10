@@ -40,10 +40,12 @@ RELEASE_TAG="${RELEASE_TAG:-resources-v1}"
 IMS_APK_NAME="${IMS_APK_NAME:-org.codeaurora.ims.apk}"
 DONOR_NAME="${DONOR_NAME:-recovery-taro-20260906.img}"
 FONT_NAME="${FONT_NAME:-porsche-none.ttf}"
-# Stock FingerprintUI dex for the UDFPS fix module. Tied to the firmware base
-# below; a firmware major upgrade needs a freshly extracted dex and a new asset.
+# Stock FingerprintUI dex for the UDFPS fix module. The asset name is stable;
+# FPUI_BASE records the firmware it was extracted from (see release notes).
+# A firmware major upgrade needs a freshly extracted dex, a replaced asset and
+# a new FPUI_SHA256.
 FPUI_BASE="${FPUI_BASE:-PD2172F_EX_A_15.3.19.0.W30.V000L1}"
-FPUI_NAME="${FPUI_NAME:-fpui-dex-pd2172f-a15_${FPUI_BASE}.dex}"
+FPUI_NAME="${FPUI_NAME:-fpui-dex-pd2172f-a15.dex}"
 
 IMS_APK="${IMS_APK:-$ADAPT_DIR/$IMS_APK_NAME}"
 DONOR_IMAGE="${DONOR_IMAGE:-$RECOVERY_RES_DIR/$DONOR_NAME}"
