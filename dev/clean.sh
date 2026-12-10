@@ -23,7 +23,7 @@ Remove build outputs and caches that dev/ and tools/ can regenerate.
   -a, --all        same as --resources
   -h, --help       show this help
 
-The default set is cheap to rebuild: out/, legacy package files, Python
+The default set is cheap to rebuild: build/, legacy package files, Python
 caches, scratch directories and the KernelSU module dex/zip.
 
 --resources additionally removes the inputs that dev/prepare-inputs.sh
@@ -32,7 +32,7 @@ boot-device-backup* files survive under .agents/resources/; re-fetch the rest
 with ./dev/prepare-inputs.sh.
 
 Never touched: .android/, .firmwares/, .agents/references/,
-.agents/releases/, .agents/works/ plans and notes (only tmp/ is cleaned), and
+releases/, .agents/works/ plans and notes (only tmp/ is cleaned), and
 any boot-device-backup* file under .agents/resources/.
 
 --resources deletes files, so run --dry-run and read the list first.
@@ -72,11 +72,11 @@ add_path() {
 }
 
 collect_out() {
-  [[ -d out ]] || return 0
+  [[ -d build ]] || return 0
   say '--- build output ---'
   while IFS= read -r -d '' path; do
     add_path "$path"
-  done < <(find out -mindepth 1 -maxdepth 1 -print0)
+  done < <(find build -mindepth 1 -maxdepth 1 -print0)
 }
 
 collect_legacy() {
@@ -96,15 +96,13 @@ collect_caches() {
     find . \
       \( -path ./.git -o -path ./.android -o -path ./.firmwares \
       -o -path ./.worktrees -o -path ./.agents/references \
-      -o -path ./.agents/releases -o -path ./.agents/worktrees \
+      -o -path ./releases -o -path ./.agents/worktrees \
       -o -path ./.agents/others -o -path ./.agents/works \) -prune -o \
       \( -name __pycache__ -o -name .pytest_cache -o -name .ruff_cache \
       -o -name .mypy_cache \) -type d -print0 -o \
       -name '*.py[co]' -type f -not -path '*/__pycache__/*' -print0
   )
-  for path in build dist; do
-    add_path "$path"
-  done
+  add_path dist
   while IFS= read -r -d '' path; do
     add_path "$path"
   done < <(find . -maxdepth 1 -name '*.egg-info' -type d -print0)

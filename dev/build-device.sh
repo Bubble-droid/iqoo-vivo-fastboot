@@ -48,7 +48,7 @@ BOOT_DIR="$RESOURCES_DIR/boot-patch"
 OVERRIDES_DIR="${OVERRIDES_DIR:-$RESOURCES_DIR/overrides}"
 
 OTA_PACKAGE="${OTA_PACKAGE:-$OTA_DIR/$PACKAGE_NAME-update-full}"
-OUTPUT_DIR="${OUTPUT_DIR:-./out/$PACKAGE_NAME-crdroid-13.1-gsi-gapps-fastboot}"
+OUTPUT_DIR="${OUTPUT_DIR:-./build/$PACKAGE_NAME-crdroid-13.1-gsi-gapps-fastboot}"
 
 # --- inputs written by dev/prepare-inputs.sh --------------------------------
 

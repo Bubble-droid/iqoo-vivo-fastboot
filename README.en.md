@@ -155,7 +155,7 @@ cd <repo>
 ./ota2fastboot.py /path/to/<full-ota>
 ```
 
-The package is written to `out/<OTA name>-fastboot/` by default, where `<OTA name>` comes from the OTA metadata field `post-version`, not the source directory name. For example, `.firmwares/PD2171_A_12.0.20.11.W10.V000L1-update-full` maps to `out/PD2171_A_12.0.20.11.W10.V000L1-fastboot/`.
+The package is written to `build/<OTA name>-fastboot/` by default, where `<OTA name>` comes from the OTA metadata field `post-version`, not the source directory name. For example, `.firmwares/PD2171_A_12.0.20.11.W10.V000L1-update-full` maps to `build/PD2171_A_12.0.20.11.W10.V000L1-fastboot/`.
 
 By default the converter does **not** read a connected phone, so the same OTA and flags always produce the same `super.img`. Pass `--probe-device` to read the `super` size, OEM/VGC identity or devcfg type from the current phone:
 
@@ -176,7 +176,7 @@ After the build, flash with the scripts that match the package target.
 Linux / macOS package (the default, follows the build host):
 
 ```bash
-cd out/<OTA name>-fastboot
+cd build/<OTA name>-fastboot
 chmod +x ./*.sh
 
 ./verify.sh       # verify manifest.sha256
@@ -187,7 +187,7 @@ chmod +x ./*.sh
 Windows package (`--target-platform windows`):
 
 ```powershell
-cd out\<OTA name>-fastboot
+cd build\<OTA name>-fastboot
 
 .\verify.cmd      # verify manifest.sha256
 .\flash.cmd       # default: Android partitions only
@@ -203,7 +203,7 @@ After every partition is written and before the automatic reboot, the scripts as
 Linux / macOS package:
 
 ```text
-out/<OTA name>-fastboot/
+build/<OTA name>-fastboot/
 ├── README.md                 # package usage notes (Chinese)
 ├── package.env               # package title, model pattern, default OEM identity
 ├── flash.sh                  # default safe flash: no bootloader / storage / modem
@@ -232,7 +232,7 @@ out/<OTA name>-fastboot/
 Windows package:
 
 ```text
-out/<OTA name>-fastboot/
+build/<OTA name>-fastboot/
 ├── README.md
 ├── package.env
 ├── flash.ps1 / flash.cmd                  # default safe flash
@@ -400,7 +400,7 @@ When diagnosing, note that vivo retail builds hide the IMEI from plain `adb shel
 | `--resume` | Keep an existing output directory and continue |
 | `--reuse-raw` | With `--resume`: skip extraction when a partition image already has the expected size |
 | `--reuse-super` | With `--resume`: skip `lpmake` when `super.img` matches |
-| `--keep-raw` | Keep intermediate images under `out/<name>/.raw/` |
+| `--keep-raw` | Keep intermediate images under `build/<name>/.raw/` |
 | `--avb-key FILE` | PEM private key used to re-sign the AVB chain and recompute hashtrees for modified partitions; required unless `--keep-avb` is given |
 | `--keep-avb` | Keep the OTA AVB / dm-verity / force-encryption settings |
 | `--skip-fsck` / `--skip-avb` | Skip the corresponding check; not recommended |
@@ -469,7 +469,7 @@ Examples:
 ./ota2fastboot.py /path/to/<full-ota> \
     --gsi /path/to/gsi-directory-or-system.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output out/<full-ota>-gsi-fastboot
+    --output build/<full-ota>-gsi-fastboot
 ```
 
 - **Input**: a directory (reads `system.img` and `build.prop`) or a `system.img` file. The image may be sparse or raw; sparse images are expanded with `simg2img` and copied into the build directory, so the source GSI is never modified.
@@ -489,7 +489,7 @@ References: AOSP [GSI flashing requirements](https://source.android.com/setup/bu
 ./ota2fastboot.py /path/to/<full-ota> \
     --recovery /path/to/recovery-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output out/<full-ota>-recovery-fastboot
+    --output build/<full-ota>-recovery-fastboot
 ```
 
 - **Input**: `IMG` is a recovery image or a directory containing `recovery.img`. Sparse images are expanded with `simg2img`; the inputs are never modified.
@@ -507,7 +507,7 @@ boot images carrying a boot-time patch such as KernelSU:
 ./ota2fastboot.py /path/to/<full-ota> \
     --boot .agents/resources/boot-patch/boot-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output out/<full-ota>-ksu-fastboot
+    --output build/<full-ota>-ksu-fastboot
 ```
 
 - **Input**: `IMG` is a boot image or a directory containing `boot.img` or
@@ -598,7 +598,7 @@ Example:
 python3 -m ota2fastboot /path/to/<full-ota> \
     --overrides ./overrides \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output out/<full-ota>-override-fastboot
+    --output build/<full-ota>-override-fastboot
 ```
 
 Run with `--dry-run` first to inspect the override plan and partition list. Verify target paths and SELinux policy before flashing.
@@ -735,7 +735,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `dev/clean.sh` | Removes regenerable build outputs and caches; `--resources` also cleans `.agents/resources/` but keeps device backups |
 | `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | Archived development notes (goals, process, conclusions, verification); index in [`docs/notes/README.md`](docs/notes/README.md) |
-| `out/` | Generated fastboot packages (git ignored) |
+| `build/` | Generated fastboot packages (git ignored) |
 
 Tools under `tools/` are not part of the conversion pipeline; see [`tools/README.md`](tools/README.md) for the list and usage.
 
@@ -745,7 +745,7 @@ Tools under `tools/` are not part of the conversion pipeline; see [`tools/README
 
 `dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `resources-v1` release, and writes everything to the git-ignored `.agents/resources/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
 
-`dev/clean.sh` removes regenerable artifacts: by default `out/`, legacy package files, Python caches, scratch directories, the KernelSU module dex/zip and the Xposed module APK; `--resources` also removes the inputs that `prepare-inputs.sh` downloads or derives plus the images built from them, keeping only `.nobackup` and `boot-device-backup*`. Run `--dry-run` and read the list before deleting; `./dev/prepare-inputs.sh` fetches the removed inputs again.
+`dev/clean.sh` removes regenerable artifacts: by default `build/`, legacy package files, Python caches, scratch directories, the KernelSU module dex/zip and the Xposed module APK; `--resources` also removes the inputs that `prepare-inputs.sh` downloads or derives plus the images built from them, keeping only `.nobackup` and `boot-device-backup*`. Run `--dry-run` and read the list before deleting; `./dev/prepare-inputs.sh` fetches the removed inputs again.
 
 The converter can also be run as a module:
 

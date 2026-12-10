@@ -1,11 +1,8 @@
-# Generated fastboot packages
-/out
-
 # Python bytecode
 __pycache__
 *.py[cod]
 
-# Python packaging artifacts
+# Build outputs: generated fastboot packages and Python packaging artifacts
 /build
 /dist
 /*.egg-info/

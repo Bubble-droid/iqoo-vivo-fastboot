@@ -4,7 +4,7 @@
 #
 # This script carries no machine-specific defaults.  Pass the OTA directory and
 # every option explicitly, or keep a local wrapper that fills them in and calls
-# this script (for example an untracked .agents/scripts/build-device.sh).
+# this script (dev/build-device.sh is the worked example for one device).
 #
 # Tools under tools/ can run before the build. Pass one --tool per step, in
 # order; each string starts with the tool name and is split like a shell
@@ -16,7 +16,7 @@
 #     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
 #     --tool \
 #       'font-patch --font ~/fonts/my-font.ttf --ota {package} --gsi {gsi} --output {overrides}' \
-#     --output ./out/my-build
+#     --output ./build/my-build
 #
 # Placeholders resolve to the values this build uses: {package}, {gsi},
 # {overrides}, {output}. Tools keep their own options, so add --dry-run there
