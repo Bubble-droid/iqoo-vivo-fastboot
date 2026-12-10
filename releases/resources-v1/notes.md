@@ -1,7 +1,7 @@
 # resources-v1
 
 Build-time inputs for `tools/gsi-adapt`, `tools/recovery-patch`,
-`tools/font-patch`, `tools/boot-patch` and the `pd2172f-fix` KernelSU module
+`tools/font-patch`, `tools/boot-patch` and the `pd2172f-udfps` KernelSU module
 that are device independent but cannot be derived from the stock OTA or the GSI
 image.
 
@@ -15,7 +15,7 @@ Everything else is derived on demand by `dev/prepare-inputs.sh`; see
 | `org.codeaurora.ims.apk` | `09a72f205255a5d86b596373a4c85797decad9067beaaf7cee8df1a03d952fe8` | Qualcomm IMS stack (`org.codeaurora.ims`) that TrebleApp downloads and installs on the GSI |
 | `recovery-taro-20260906.img` | `86b2db6bca32607505a0c60fdb24d00c9ff66fc1337954e4937ade8fc0e24c23` | `taro-by-qiqi` TWRP 3.7.1 ramdisk, donor for `tools/recovery-patch` |
 | `porsche-none.ttf` | `e2a3c093b8de331b4a6dd362a129553ab0843413451198f8c97b93d80dc73749` | Default `font-patch` font: Porsche Sans, from [ayss2188/porsche-font](https://github.com/ayss2188/porsche-font) |
-| `fpui-dex-pd2172f-a15.dex` | `80e961cf62ee59ef76c9511db1079d3747bbd5f22302e529c0a678f6d229437a` | `classes.dex` extracted from the stock `FingerprintUI.apk`, used by the `pd2172f-fix` KernelSU module (UDFPS enroll/unlock on PD2172F GSI) |
+| `fpui-dex-pd2172f-a15.dex` | `80e961cf62ee59ef76c9511db1079d3747bbd5f22302e529c0a678f6d229437a` | `classes.dex` extracted from the stock `FingerprintUI.apk`, used by the `pd2172f-udfps` KernelSU module (UDFPS enroll/unlock on PD2172F GSI) |
 | `ksuinit-aarch64` | `365c66e5435a9ecdb3dbb23ceda2d9253568defeee3682af95220087094eff5d` | KernelSU `v3.3.1` init stub for `aarch64`, loaded as `init` by `tools/boot-patch` |
 | `lkm-aarch64-android12-5.10_kernelsu.ko` | `11373ebe84e2ff1848b0e075f6ad325b96f298f19c45db5c180a48119e476256` | KernelSU `v3.3.1` LKM for KMI `android12-5.10` (arm64), installed as `kernelsu.ko` |
 
@@ -61,7 +61,7 @@ The single `classes.dex` from the stock `FingerprintUI.apk` of the iQOO 9 Pro
 It is firmware-derived, not device-specific: any PD2172F on that firmware base
 yields the same file; no device identity or key is involved.
 
-The `pd2172f-fix` KernelSU module reflects `H1.c` from this dex to send HIDL
+The `pd2172f-udfps` KernelSU module reflects `H1.c` from this dex to send HIDL
 command `32534` to the vivo fingerprint HAL, which the GSI otherwise never
 sends. The asset name intentionally omits the firmware base so a replacement
 keeps the same download URL; `dev/prepare-inputs.sh` records the source base

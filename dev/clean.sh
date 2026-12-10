@@ -126,13 +126,13 @@ collect_module_outputs() {
   local path
   say '--- KernelSU module build output ---'
   for path in \
-    modules/kernelsu/pd2172f-fix-udfps/dex/fpui.dex \
-    modules/kernelsu/pd2172f-fix-udfps/dex/autoenroll.jar \
-    modules/kernelsu/pd2172f-fix-udfps/daemon.pid \
-    modules/kernelsu/pd2172f-fix-udfps/daemon.log \
-    modules/kernelsu/pd2172f-fix-udfps/daemon.log.1 \
-    modules/kernelsu/pd2172f-fix-udfps/crash.log \
-    modules/kernelsu/pd2172f-fix-udfps/daemon.crashes; do
+    modules/kernelsu/pd2172f-udfps/dex/fpui.dex \
+    modules/kernelsu/pd2172f-udfps/dex/autoenroll.jar \
+    modules/kernelsu/pd2172f-udfps/daemon.pid \
+    modules/kernelsu/pd2172f-udfps/daemon.log \
+    modules/kernelsu/pd2172f-udfps/daemon.log.1 \
+    modules/kernelsu/pd2172f-udfps/crash.log \
+    modules/kernelsu/pd2172f-udfps/daemon.crashes; do
     add_path "$path"
   done
   add_path modules/xposed/pd2172f-brightness/build
@@ -140,7 +140,7 @@ collect_module_outputs() {
     add_path "$path"
   done < <(
     find resources/udfps-fix -maxdepth 1 \
-      -name 'pd2172f-fix-*.zip' -type f -print0 2>/dev/null || true
+      -name 'pd2172f-udfps-*.zip' -type f -print0 2>/dev/null || true
     find resources/brightness-fix -maxdepth 1 \
       -name 'pd2172f-brightness-*.apk*' -type f -print0 2>/dev/null || true
   )

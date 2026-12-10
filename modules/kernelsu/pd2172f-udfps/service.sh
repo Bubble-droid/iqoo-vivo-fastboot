@@ -40,7 +40,7 @@ set_description() {
 
 # Missing dex means the module was not fully prepared (see README / build.sh).
 if [ ! -f "$DAEMON_JAR" ] || [ ! -f "$FPUI_DEX" ]; then
-    echo "pd2172f-fix: dex missing, not starting" >&2
+    echo "pd2172f-udfps: dex missing, not starting" >&2
     set_description "not started: dex missing"
     exit 1
 fi

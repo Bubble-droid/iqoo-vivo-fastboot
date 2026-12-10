@@ -13,7 +13,7 @@
 #
 # Usage:
 #   ./dev/prepare-inputs.sh                        # once, to fetch fpui.dex
-#   modules/kernelsu/pd2172f-fix-udfps/build.sh    # build dex + module zip
+#   modules/kernelsu/pd2172f-udfps/build.sh    # build dex + module zip
 #   ./build.sh --no-zip                            # build dex only
 
 set -euo pipefail
@@ -47,7 +47,7 @@ if [ "$NO_ZIP" -eq 0 ]; then
   VERSION="$(sed -n 's/^version=//p' "$HERE/module.prop" | head -1)"
   OUT_DIR="$ROOT_DIR/resources/udfps-fix"
   mkdir -p "$OUT_DIR"
-  ZIP="$OUT_DIR/pd2172f-fix-udfps-${VERSION}.zip"
+  ZIP="$OUT_DIR/pd2172f-udfps-${VERSION}.zip"
   pack_module_zip "$ZIP" "$HERE" \
     module.prop service.sh README.md dex/autoenroll.jar dex/fpui.dex
   printf '  install via KernelSU Manager -> Install from storage\n'
