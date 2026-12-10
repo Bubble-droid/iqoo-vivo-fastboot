@@ -53,13 +53,13 @@ HAL 的 `readEvent()` 因此永远等不到 sensor DOWN/UP，录入必定 59s `E
 ./dev/prepare-inputs.sh
 
 # 构建模块 dex
-D8=/path/to/android-sdk/build-tools/37.0.0/d8 modules/kernelsu/pd2172f-fix/build.sh
+D8=/path/to/android-sdk/build-tools/37.0.0/d8 modules/kernelsu/pd2172f-udfps/build.sh
 
 # 安装方式（二选一）：
 # 1) KernelSU Manager: 从本地安装本目录为模块
 # 2) 手动复制到模块目录后重启（adb push 需先落到 shell 可写目录再 su cp）：
 adb push . /data/local/tmp/pd2172f-mod/
-adb shell 'su -c "cp -r /data/local/tmp/pd2172f-mod/* /data/adb/modules/pd2172f_fix_udfps/ && chmod 755 /data/adb/modules/pd2172f_fix_udfps/service.sh"'
+adb shell 'su -c "cp -r /data/local/tmp/pd2172f-mod/* /data/adb/modules/pd2172f_udfps_fix/ && chmod 755 /data/adb/modules/pd2172f_udfps_fix/service.sh"'
 adb reboot
 ```
 
@@ -69,7 +69,7 @@ adb reboot
 重启后检查 daemon：
 
 ```sh
-adb shell 'cat /data/adb/modules/pd2172f_fix_udfps/daemon.log'
+adb shell 'cat /data/adb/modules/pd2172f_udfps_fix/daemon.log'
 # 应看到 LISTENING forever... 及 proxy=... 
 ```
 
@@ -100,9 +100,9 @@ daemon 输出写到模块目录的 `daemon.log`，每次触摸一行 DOWN/UP。�
   复制为 `daemon.log.1` 并原地清空；模块最多占用约 2 MiB。
 - 异常退出的记录追加到 `crash.log`（时间、退出码、最后 20 行日志），超过 4 KiB
   只保留最新部分。
-- 查看：`adb shell 'tail -n 50 /data/adb/modules/pd2172f_fix_udfps/daemon.log'`
+- 查看：`adb shell 'tail -n 50 /data/adb/modules/pd2172f_udfps_fix/daemon.log'`
 - 手动清空（daemon 运行中也可安全执行，不打断日志写入）：
-  `adb shell 'su -c ": > /data/adb/modules/pd2172f_fix_udfps/daemon.log"'`
+  `adb shell 'su -c ": > /data/adb/modules/pd2172f_udfps_fix/daemon.log"'`
 
 不要用 `rm` 删运行中的日志文件：daemon 持有打开的描述符，删除后不会自动重建，
 日志会丢失到下次重启。
@@ -115,7 +115,7 @@ daemon 输出写到模块目录的 `daemon.log`，每次触摸一行 DOWN/UP。�
 
 ## 回滚
 
-在 KernelSU Manager 禁用/删除模块，或删除 `/data/adb/modules/pd2172f_fix_udfps/` 后重启。
+在 KernelSU Manager 禁用/删除模块，或删除 `/data/adb/modules/pd2172f_udfps_fix/` 后重启。
 模块不写任何分区、不改系统文件，仅运行时读 input + 调 HAL。
 
 ## 已知限制
