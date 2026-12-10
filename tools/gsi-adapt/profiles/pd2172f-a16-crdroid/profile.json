@@ -100,7 +100,7 @@
         8000, 10000
       ],
       "config_autoBrightnessLcdBacklightValues": [
-        30, 40, 50, 60, 70, 80, 102, 102, 102, 102, 102, 180, 200, 210, 230,
+        4, 40, 50, 60, 70, 80, 89, 100, 109, 135, 154, 180, 200, 210, 230,
         255
       ],
       "config_screenBrightnessBacklight": [4, 255],
