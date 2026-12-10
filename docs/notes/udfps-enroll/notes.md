@@ -225,7 +225,10 @@ NearbySharing: Screen is unlocked
 
 模块：`modules/kernelsu/pd2172f-fix/`（KernelSU 模块，非 Xposed）。
 
-- `module.prop` / `service.sh`：开机自启 daemon（含 HAL 未就绪时 60×2s 重试）。
+- `module.prop` / `service.sh`：开机自启 daemon（含 HAL 未就绪时 60×2s 重试）；
+  supervisor 在 daemon 异常退出后记录 `crash.log` 并自动重启，状态写到
+  `module.prop` 的 `description` 开头（`[running, PID N]` / `[stopped, ...]` /
+  `restarted xN`），KernelSU Manager 可直接看到。
 - `daemon/AutoEnroll.java`：已验证源码；DOWN 事件在 `SYN_REPORT` 帧末发送，避免坐标错位。
 - `build.sh`：编译 daemon + 从 `.agents/resources/udfps-fix/` 取 `fpui.dex` + 产出可安装 zip。
 - `dex/fpui.dex`：固件派生，**不入库**；由 `dev/prepare-inputs.sh` 从 release
@@ -265,5 +268,8 @@ GSI 构建流程里的可选 `--tool` 回调（类似 `gsi-adapt`）自动注入
 
 - 依赖原厂 `fpui.dex` 内部混淆类名 `H1.c`，固件大版本更新后需重新提取并核对。
 - daemon 需 root 读 input 设备；机型/内核不同需改 `AutoEnroll.java` 中的设备路径。
-- service.sh 仅开机启动一次，daemon 被杀后需重启。
+- daemon 由 supervisor 监管，异常退出会自动重启并写入 `crash.log`（上限 4 KiB）；
+  描述里的 `restarted xN` 持续增长时应检查该日志。
+- `daemon.pid` 跨重启保留，启动判断必须校验 `/proc/<pid>/cmdline` 而不是只看 PID，
+  否则重启后 PID 被复用会让整次开机跳过 daemon。
 - 不写任何分区、不改系统文件，仅运行时读 input + 调 HAL。
