@@ -14,7 +14,7 @@
 | [iQOO 9 Pro TWRP 移植与修复](twrp-port/notes.md) | 2026-12-03 | 移植完成；触摸、亮度、电量、MTP、Wi-Fi、振动、恢复默认设置与 Wi-Fi 易失化实机验证通过 |
 | [recovery-patch 工具规格与实现](recovery-patch/notes.md) | 2026-12-03 | 实现完成；离线校验、实机刷入与 TWRP 功能验证通过 |
 | [gsi-adapt 机型适配层（power_profile + display + ims）](gsi-adapt/notes.md) | 2026-12-08 | power_profile 与 display 最低亮度/斜坡验证通过；自动亮度拖低后不升亮已由 Xposed 模块解决；ims 已刷入并确认服务注册；含 A17 GSI 只读复核（运行时优先级语义、条件 overlay 未生效的坑）与设备侧 CMCC 电话/短信/4G 排查 |
-| [PD2172F GSI 自动亮度修复（Xposed）](pd2172f-brightness/notes.md) | 2026-12-10 | libxposed API 102 模块；曲线归一化 + 去平台、滑块偏移按环境光距离衰减、`setLightSensorEnabled` 变化复位；RRO + hook 完整构建并刷机验证通过（曲线首点 0、平台消失、拖滑块精确命中、三处复位、UDFPS 未受影响）；强光实景未验证 |
+| [PD2172F GSI 自动亮度修复（Xposed）](pd2172f-brightness/notes.md) | 2026-12-10 | libxposed API 102 模块；曲线归一化 + 去平台、滑块偏移按环境光距离衰减、`setLightSensorEnabled` 变化复位；RRO + hook 完整构建并刷机验证通过（曲线首点 0、平台消失、拖滑块精确命中、三处复位、UDFPS 未受影响），用户实景实测强光满亮/无光最低符合预期 |
 | [gsi-adapt / recovery-patch 的构建资源](res-pipeline/notes.md) | 2026-12-08 | 提取、合成与下载脚本完成；属性快照可离线合成，release `resources-v1` 已发布，端到端真实构建通过 |
 | [PD2172F GSI 屏下指纹录入与解锁修复](udfps-enroll/notes.md) | 2026-12-10 | 合并 fod-fix + udfps-enroll 两份工作记录；两个独立缺陷（空几何致 SystemUI 不识别、无人发 cmd 32534）分别修复；root daemon 反射原厂 dex 转发触摸，录入/解锁实机通过；原厂图标偏低，实测传感器有效区 y≈2461~2616，gsi-adapt 将 config_udfps_sensor_props y 改为 2500 并刷机验证按图标中心可触发；daemon 增加 PID 复用防护、崩溃记录、自动重启与模块描述状态 |
 | [boot-patch 与 ota2fastboot --boot](boot-patch/notes.md) | 2026-12-10 | KernelSU LKM 注入、AVB 自签与可选同 KMI 内核替换完成；ramdisk 与设备原有修补逐文件一致，离线构建、实机刷入、KernelSU 与 Hybrid Mount 验证通过；首个产物漏掉 AVB footer 属性导致解锁失败，修复后实机解锁通过；`--kernel` 同版本替换实机通过，A12 跨版本内核 bootloop 已回滚 |
