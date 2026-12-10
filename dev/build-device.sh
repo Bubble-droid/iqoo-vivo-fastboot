@@ -2,11 +2,11 @@
 
 # Example local build wrapper for this device.
 #
-# dev/build.sh is generic and carries no defaults. This script fills them in for
+# dev/build-gsi.sh is generic and carries no defaults. This script fills them in for
 # one device and firmware combination, prepares the tool inputs, and runs the
 # full chain:
 #
-#   fetch-resources -> font-patch -> gsi-adapt -> recovery-patch -> ota2fastboot
+#   prepare-inputs -> font-patch -> gsi-adapt -> recovery-patch -> ota2fastboot
 #
 # The UDFPS fix KernelSU module is built as a separate step once resources are
 # ready (it is installed after flashing, not baked into the OTA).
@@ -15,12 +15,12 @@
 # OTA, GSI or font differ. Every value can be overridden from the environment;
 # a matching ota2fastboot option on the command line still wins.
 #
-#   ./dev/build-local.sh                 # full build
-#   ./dev/build-local.sh --dry-run       # preview, write nothing
-#   ./dev/build-local.sh --help          # ota2fastboot help
+#   ./dev/build-device.sh                 # full build
+#   ./dev/build-device.sh --dry-run       # preview, write nothing
+#   ./dev/build-device.sh --help          # ota2fastboot help
 #
 # Requirements: the OTA and the GSI below must exist, and an AVB private key is
-# needed for signing. `dev/fetch-resources.sh` downloads the three assets that
+# needed for signing. `dev/prepare-inputs.sh` downloads the three assets that
 # cannot be derived from them.
 
 set -euo pipefail
@@ -47,7 +47,7 @@ OVERRIDES_DIR="${OVERRIDES_DIR:-$RESOURCES_DIR/overrides}"
 OTA_PACKAGE="${OTA_PACKAGE:-$OTA_DIR/$PACKAGE_NAME-update-full}"
 OUTPUT_DIR="${OUTPUT_DIR:-./out/$PACKAGE_NAME-crdroid-13.1-gsi-gapps-fastboot}"
 
-# --- inputs written by dev/fetch-resources.sh --------------------------------
+# --- inputs written by dev/prepare-inputs.sh --------------------------------
 
 FONT_PATH="${FONT_PATH:-$RESOURCES_DIR/font-patch/porsche-none.ttf}"
 
@@ -73,7 +73,7 @@ UDFPS_MODULE_D8="${UDFPS_MODULE_D8:-${D8:-}}"
 
 say() { printf '%s\n' "$*" >&2; }
 die() {
-  printf 'build-local: %s\n' "$*" >&2
+  printf 'build-device: %s\n' "$*" >&2
   exit 2
 }
 
@@ -82,7 +82,7 @@ TOOL_EXTRA=()
 for arg in "$@"; do
   case "$arg" in
   -h | --help)
-    exec ./dev/build.sh "$@"
+    exec ./dev/build-gsi.sh "$@"
     ;;
   --dry-run)
     TOOL_EXTRA+=(--dry-run)
@@ -90,13 +90,13 @@ for arg in "$@"; do
   esac
 done
 
-# dev/build.sh splits every --tool string with shlex; quote the tokens here so
+# dev/build-gsi.sh splits every --tool string with shlex; quote the tokens here so
 # paths with spaces or shell metacharacters survive that round trip.
 tool_string() {
   python3 -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' "$@"
 }
 
-# Print the caller's positional OTA directory, if any. --tool is a dev/build.sh
+# Print the caller's positional OTA directory, if any. --tool is a dev/build-gsi.sh
 # option, so its value must not be mistaken for the OTA directory.
 find_positional() {
   python3 - "$@" <<'PY'
@@ -134,7 +134,7 @@ PY
 
 if [[ ! -f "$AVB_KEY" ]]; then
   cat >&2 <<EOF
-build-local: AVB key not found: $AVB_KEY
+build-device: AVB key not found: $AVB_KEY
 
 ota2fastboot signs the images it rebuilds, so it needs a private key.
 Create one and keep it outside the repository:
@@ -152,36 +152,36 @@ fi
 # Prepare anything missing. --check keeps a preview from downloading, and a
 # missing input then fails here with the exact path instead of mid-build.
 if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
-  ./dev/fetch-resources.sh
+  ./dev/prepare-inputs.sh
 else
-  ./dev/fetch-resources.sh --check ||
-    say "build-local: some inputs are missing; run ./dev/fetch-resources.sh"
+  ./dev/prepare-inputs.sh --check ||
+    say "build-device: some inputs are missing; run ./dev/prepare-inputs.sh"
 fi
 
 # Build the KernelSU module once resources are ready. It needs javac + d8; if
 # the toolchain is absent, warn and continue rather than blocking the OTA build.
 build_udfps_module() {
   if [[ ! -f "$UDFPS_MODULE_BUILD" ]]; then
-    say "build-local: UDFPS module script not found: $UDFPS_MODULE_BUILD (skipping)"
+    say "build-device: UDFPS module script not found: $UDFPS_MODULE_BUILD (skipping)"
     return
   fi
   if ! command -v javac >/dev/null; then
-    say "build-local: javac not found; skipping UDFPS module build"
+    say "build-device: javac not found; skipping UDFPS module build"
     return
   fi
   local d8="${UDFPS_MODULE_D8:-d8}"
   if ! command -v "$d8" >/dev/null; then
-    say "build-local: d8 not found (set UDFPS_MODULE_D8 or D8); skipping UDFPS module build"
+    say "build-device: d8 not found (set UDFPS_MODULE_D8 or D8); skipping UDFPS module build"
     return
   fi
-  say "build-local: building UDFPS fix KernelSU module"
+  say "build-device: building UDFPS fix KernelSU module"
   D8="$d8" "$UDFPS_MODULE_BUILD"
 }
 
 if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
   build_udfps_module
 else
-  say "build-local: --dry-run, skipping UDFPS module build"
+  say "build-device: --dry-run, skipping UDFPS module build"
 fi
 
 # --- arguments ---------------------------------------------------------------
@@ -208,7 +208,7 @@ ARGS+=(
 if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]] || [[ -f "$RECOVERY_IMAGE" ]]; then
   ARGS+=(--recovery "$RECOVERY_IMAGE")
 else
-  say "build-local: $RECOVERY_IMAGE not built yet; preview without --recovery"
+  say "build-device: $RECOVERY_IMAGE not built yet; preview without --recovery"
 fi
 
 ARGS+=(
@@ -245,4 +245,4 @@ ARGS+=(
     "${TOOL_EXTRA[@]}")"
 )
 
-exec ./dev/build.sh "${ARGS[@]}" "$@"
+exec ./dev/build-gsi.sh "${ARGS[@]}" "$@"

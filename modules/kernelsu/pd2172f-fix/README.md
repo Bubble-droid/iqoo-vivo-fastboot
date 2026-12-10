@@ -38,19 +38,19 @@ HAL 的 `readEvent()` 因此永远等不到 sensor DOWN/UP，录入必定 59s `E
 
 - KernelSU（模块以 root 运行 `app_process` 读取 input 设备）
 - 原厂 `FingerprintUI` 的 `classes.dex`（`dex/fpui.dex`）
-  - 固件派生文件，**不入库**；由仓库统一的 `dev/fetch-resources.sh` 从 release
+  - 固件派生文件，**不入库**；由仓库统一的 `dev/prepare-inputs.sh` 从 release
     下载资产 `fpui-dex-pd2172f-a15.dex`。
   - 来源底包 `PD2172F_EX_A_15.3.19.0.W30.V000L1`（见 release notes）；换固件后需更新资产。
 - 主触摸屏必须是 `/dev/input/event4`。若机型/内核不同，需改 `AutoEnroll.java` 里的设备路径。
 
 ## 构建与安装
 
-`fpui.dex` 由 `dev/fetch-resources.sh` 下载到 `.agents/resources/udfps-fix/`，
+`fpui.dex` 由 `dev/prepare-inputs.sh` 下载到 `.agents/resources/udfps-fix/`，
 构建全程离线、不接设备。模块刷机后手动安装：
 
 ```sh
 # 仓库根目录：拉起资源（首次或换机器后）
-./dev/fetch-resources.sh
+./dev/prepare-inputs.sh
 
 # 构建模块 dex
 D8=/path/to/android-sdk/build-tools/37.0.0/d8 modules/kernelsu/pd2172f-fix/build.sh
@@ -64,7 +64,7 @@ adb reboot
 ```
 
 底包升级后需重新提取 `fpui.dex`、替换 release 资产 `fpui-dex-pd2172f-a15.dex`，
-并更新 `dev/fetch-resources.sh` 里的 `FPUI_BASE`（来源标注）与 `FPUI_SHA256`。
+并更新 `dev/prepare-inputs.sh` 里的 `FPUI_BASE`（来源标注）与 `FPUI_SHA256`。
 
 重启后检查 daemon：
 

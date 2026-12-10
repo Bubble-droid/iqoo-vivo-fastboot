@@ -49,9 +49,9 @@ APK（`dev.gsiadapt.pd2172f`），不再按 domain 拆成多个包：只装一�
 一条命令备齐：
 
 ```bash
-./dev/fetch-resources.sh                # 缺什么补什么
-./dev/fetch-resources.sh --from-device  # 属性快照改从 adb 抓取
-./dev/fetch-resources.sh --check        # 只检查，不写文件
+./dev/prepare-inputs.sh                # 缺什么补什么
+./dev/prepare-inputs.sh --from-device  # 属性快照改从 adb 抓取
+./dev/prepare-inputs.sh --check        # 只检查，不写文件
 ```
 
 默认落在 `.agents/resources/gsi-adapt/`（git 忽略）：
@@ -79,7 +79,7 @@ APK（`dev.gsiadapt.pd2172f`），不再按 domain 拆成多个包：只装一�
 
 ```bash
 # 0. 备齐输入
-./dev/fetch-resources.sh
+./dev/prepare-inputs.sh
 
 # 1. 只读对比：确认 profile 与设备匹配、看清会改哪些值
 ./tools/gsi-adapt/gsi-adapt probe \
@@ -300,7 +300,7 @@ GSI 不自带高通 IMS 栈。TrebleApp 的做法是运行时从 `treble.phh.me`
 构建期，产物落在 `product/app/<包名>/<包名>.apk`，首开即已安装。
 
 `org.codeaurora.ims.apk` 无法从 OTA 或 GSI 提取，也不适合提交进 git，所以发在
-release `resources-v1` 里，由 `dev/fetch-resources.sh` 下载并校验。它由 TrebleApp
+release `resources-v1` 里，由 `dev/prepare-inputs.sh` 下载并校验。它由 TrebleApp
 分发，不属于本仓库。
 
 能装进 `product/app` 而不是 `priv-app` 还能拿到特权权限，是因为 PHH 版 GSI 的

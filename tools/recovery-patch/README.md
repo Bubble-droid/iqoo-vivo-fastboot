@@ -46,7 +46,7 @@ recovery 镜像。工具默认只生成镜像、哈希和报告，**不刷机**�
 | `--list-profiles` | 列出内置 profile |
 
 输入统一放在 `.agents/resources/recovery-patch/`（git 忽略），由
-`./dev/fetch-resources.sh` 准备：
+`./dev/prepare-inputs.sh` 准备：
 
 | 文件 | 来源 |
 | --- | --- |
@@ -59,7 +59,7 @@ recovery 镜像。工具默认只生成镜像、哈希和报告，**不刷机**�
 （含 recovery 运行期属性）时，先启动到 recovery，再执行：
 
 ```bash
-./dev/fetch-resources.sh --from-device
+./dev/prepare-inputs.sh --from-device
 ```
 
 脚本会清空序列号、`ro.build.uuid`、`vbmeta` 与 SIM 身份。
@@ -73,7 +73,7 @@ profile 固定的 sha256 校验。原始项目是
 
 ```bash
 # 备齐输入：stock recovery 与 donor 用软链接，props 与振动固件落成文件
-./dev/fetch-resources.sh
+./dev/prepare-inputs.sh
 
 ./tools/recovery-patch/recovery-patch \
   --donor .agents/resources/recovery-patch/recovery-taro-20260906.img \

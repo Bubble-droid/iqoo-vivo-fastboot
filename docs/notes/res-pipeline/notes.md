@@ -10,7 +10,7 @@ checkout 上一键备齐输入，并能一键打包。
 
 ## 1. 结论
 
-`dev/fetch-resources.sh` 一键备齐，`dev/build-local.sh` 一键打包。
+`dev/prepare-inputs.sh` 一键备齐，`dev/build-device.sh` 一键打包。
 
 输入只分两类：
 
@@ -68,23 +68,23 @@ checkout 上一键备齐输入，并能一键打包。
   传不回父 shell，临时目录残留。改为先 `make_work_dir`，`scratch` 只打印路径。
 - 临时目录用 `mktemp -d` 随机名，`cleanup` 只删自己创建的那个目录，避免
   `rm -rf` 误伤。
-- `build-local.sh` 的 `--recovery` 指向 recovery-patch 的产物，首次 `--dry-run`
+- `build-device.sh` 的 `--recovery` 指向 recovery-patch 的产物，首次 `--dry-run`
   时该文件还不存在，`ota2fastboot` 会直接 abort；已在 dry-run 且文件缺失时省略。
 - 镜像文件系统不能只看扩展名：GSI 是 ext4，OTA `vendor` 是 EROFS，同一个脚本
   要按 magic 分派。
 
 ## 6. 验证
 
-- `./dev/fetch-resources.sh`：8 项输入全部 `ok`，无临时目录残留。
-- `./dev/fetch-resources.sh --check`：缺文件时以明确路径失败。
-- `./dev/fetch-resources.sh --from-device`：952 行快照，序列号与 UUID 已清空。
-- `./dev/build-local.sh --dry-run`：规划通过。
-- `./dev/build-local.sh`：真实构建产出 6.1 GiB 刷机包。
+- `./dev/prepare-inputs.sh`：8 项输入全部 `ok`，无临时目录残留。
+- `./dev/prepare-inputs.sh --check`：缺文件时以明确路径失败。
+- `./dev/prepare-inputs.sh --from-device`：952 行快照，序列号与 UUID 已清空。
+- `./dev/build-device.sh --dry-run`：规划通过。
+- `./dev/build-device.sh`：真实构建产出 6.1 GiB 刷机包。
 - 单测：gsi-adapt 44、recovery-patch 17、font-patch 46、根 17，全过。
 
 ## 7. 未验证
 
-- 在另一台机器上从零跑 `fetch-resources.sh`（本机已有缓存，只验证了下载分支）。
+- 在另一台机器上从零跑 `prepare-inputs.sh`（本机已有缓存，只验证了下载分支）。
 - `--from-device` 在 recovery 环境下的 `getprop`（只在正常系统里试过）。
 - 合成 props 的电池字段缺失，`gsi-adapt probe --battery-uevent` 仍需真机
   （读 `/sys/class/power_supply/battery/uevent` 要 root）。

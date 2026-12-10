@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 
-# Fetch the build-time inputs of tools/gsi-adapt and tools/recovery-patch.
+# Prepare the build-time inputs of tools/gsi-adapt and tools/recovery-patch.
 #
-# Everything that can be derived from the two baselines is derived here; only
-# the three assets that cannot be derived are downloaded from the `resources`
-# release. Derived files are written to .agents/resources/, which is
-# git-ignored.
+# Everything that can be derived from the two baselines is derived or
+# synthesised here; only the assets that cannot be derived are downloaded from
+# the `resources-v1` release. All files are written to .agents/resources/,
+# which is git-ignored, and verified against pinned sha256 values.
 #
 # The device property snapshots are synthesised from the OTA vendor partition
 # and the GSI, so a build works without a connected phone. Pass --from-device
@@ -14,10 +14,10 @@
 # Override any path from the environment. Nothing is written outside
 # .agents/resources/.
 #
-#   ./dev/fetch-resources.sh                # derive what is missing
-#   ./dev/fetch-resources.sh --from-device  # capture props from adb
-#   ./dev/fetch-resources.sh --force        # re-derive everything
-#   ./dev/fetch-resources.sh --check        # verify only, never write
+#   ./dev/prepare-inputs.sh                # derive what is missing
+#   ./dev/prepare-inputs.sh --from-device  # capture props from adb
+#   ./dev/prepare-inputs.sh --force        # re-derive everything
+#   ./dev/prepare-inputs.sh --check        # verify only, never write
 
 set -euo pipefail
 
@@ -78,7 +78,7 @@ for arg in "$@"; do
     exit 0
     ;;
   *)
-    printf 'fetch-resources: unknown argument %s\n' "$arg" >&2
+    printf 'prepare-inputs: unknown argument %s\n' "$arg" >&2
     exit 2
     ;;
   esac
@@ -86,7 +86,7 @@ done
 
 say() { printf '%s\n' "$*"; }
 die() {
-  printf 'fetch-resources: %s\n' "$*" >&2
+  printf 'prepare-inputs: %s\n' "$*" >&2
   exit 1
 }
 

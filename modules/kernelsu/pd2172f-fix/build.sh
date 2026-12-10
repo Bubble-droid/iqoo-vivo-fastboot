@@ -4,15 +4,15 @@
 # The module needs two dex files under dex/:
 #   autoenroll.jar — built here from daemon/AutoEnroll.java (javac + d8).
 #   fpui.dex       — firmware-derived stock FingerprintUI dex, downloaded by
-#                    dev/fetch-resources.sh into .agents/resources/udfps-fix/.
-#                    It is NOT committed. Run ./dev/fetch-resources.sh first.
+#                    dev/prepare-inputs.sh into .agents/resources/udfps-fix/.
+#                    It is NOT committed. Run ./dev/prepare-inputs.sh first.
 #
 # Both inputs come from the local repo, so this script is fully offline.
 # It also produces an installable KernelSU module zip under
 # .agents/resources/udfps-fix/ for manual installation.
 #
 # Usage:
-#   ./dev/fetch-resources.sh                  # once, to fetch fpui.dex
+#   ./dev/prepare-inputs.sh                  # once, to fetch fpui.dex
 #   modules/kernelsu/pd2172f-fix/build.sh     # build dex + module zip
 #   ./build.sh --no-zip                       # build dex only
 
@@ -29,11 +29,11 @@ die() { printf 'build.sh: %s\n' "$*" >&2; exit 2; }
 command -v "$JAVAC" >/dev/null || die "javac not found (install a JDK)"
 command -v "$D8" >/dev/null || die "d8 not found (install Android build-tools and set D8)"
 
-# --- locate the resource fetched by dev/fetch-resources.sh --------------------
+# --- locate the resource fetched by dev/prepare-inputs.sh --------------------
 ROOT_DIR="$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null || echo "$HERE/../..")"
 FPUI_NAME="${FPUI_NAME:-fpui-dex-pd2172f-a15.dex}"
 FPUI_SRC="${FPUI_SRC:-$ROOT_DIR/.agents/resources/udfps-fix/$FPUI_NAME}"
-[[ -f "$FPUI_SRC" ]] || die "$FPUI_SRC missing; run ./dev/fetch-resources.sh from the repo root"
+[[ -f "$FPUI_SRC" ]] || die "$FPUI_SRC missing; run ./dev/prepare-inputs.sh from the repo root"
 
 # --- build daemon dex --------------------------------------------------------
 BUILD_TMP="$(mktemp -d)"

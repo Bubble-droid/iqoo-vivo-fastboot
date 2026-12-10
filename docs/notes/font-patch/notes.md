@@ -690,10 +690,10 @@ Ran 36 tests ... OK
 
 ### 19.4 完整构建与实机刷入
 
-通过 `dev/build.sh` 先运行 font-patch 生成 overrides，再执行转换器：
+通过 `dev/build-gsi.sh` 先运行 font-patch 生成 overrides，再执行转换器：
 
 ```bash
-exec "./dev/build.sh" \
+exec "./dev/build-gsi.sh" \
   --tool 'font-patch --font .android/fonts/porsche-none.ttf \
     --ota {package} --gsi {gsi} --output {overrides} --force'
 ```
@@ -754,7 +754,7 @@ exec "./dev/build.sh" \
 ### 20.4 构建与实机验证
 
 - [x] 重新生成 `./overrides`（26 个文件）。
-- [x] 用 `.agents/scripts/build-local.sh` 重建完整线刷包，`verify.sh` 通过。
+- [x] 用 `.agents/scripts/build-device.sh` 重建完整线刷包，`verify.sh` 通过。
 - [x] 从最终 `super.img` 提取 `system` 复核：包内 `Roboto-Regular.ttf`、
   `NotoSansCJK-Regular.ttc` 与 overrides 逐字节一致；RI、emoji、符号码点
   已移除，ASCII 与 CJK 保留。
