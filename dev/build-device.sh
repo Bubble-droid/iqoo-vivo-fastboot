@@ -70,7 +70,7 @@ GSI_ADAPT_KEYSTORE="${GSI_ADAPT_KEYSTORE:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo
 # UDFPS fix KernelSU module: built offline from the fetched fpui.dex. The zip
 # lands in .agents/resources/udfps-fix/ and is installed after flashing, so it
 # is not part of the OTA/--overrides chain.
-UDFPS_MODULE_BUILD="${UDFPS_MODULE_BUILD:-modules/kernelsu/pd2172f-fix/build.sh}"
+UDFPS_MODULE_BUILD="${UDFPS_MODULE_BUILD:-modules/kernelsu/pd2172f-fix-udfps/build.sh}"
 UDFPS_MODULE_D8="${UDFPS_MODULE_D8:-${D8:-}}"
 
 # --- helpers -----------------------------------------------------------------

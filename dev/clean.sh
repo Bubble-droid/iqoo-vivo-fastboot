@@ -128,15 +128,16 @@ collect_module_outputs() {
   local path
   say '--- KernelSU module build output ---'
   for path in \
-    modules/kernelsu/pd2172f-fix/dex/fpui.dex \
-    modules/kernelsu/pd2172f-fix/dex/autoenroll.jar \
-    modules/kernelsu/pd2172f-fix/daemon.pid \
-    modules/kernelsu/pd2172f-fix/daemon.log \
-    modules/kernelsu/pd2172f-fix/daemon.log.1 \
-    modules/kernelsu/pd2172f-fix/crash.log \
-    modules/kernelsu/pd2172f-fix/daemon.crashes; do
+    modules/kernelsu/pd2172f-fix-udfps/dex/fpui.dex \
+    modules/kernelsu/pd2172f-fix-udfps/dex/autoenroll.jar \
+    modules/kernelsu/pd2172f-fix-udfps/daemon.pid \
+    modules/kernelsu/pd2172f-fix-udfps/daemon.log \
+    modules/kernelsu/pd2172f-fix-udfps/daemon.log.1 \
+    modules/kernelsu/pd2172f-fix-udfps/crash.log \
+    modules/kernelsu/pd2172f-fix-udfps/daemon.crashes; do
     add_path "$path"
   done
+  add_path modules/xposed/pd2172f-brightness/build
   while IFS= read -r -d '' path; do
     add_path "$path"
   done < <(
