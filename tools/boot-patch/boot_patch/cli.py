@@ -144,7 +144,7 @@ def _repo_root() -> Path:
 
 
 def _default_resources() -> Path:
-    return _repo_root() / ".agents" / "resources" / "boot-patch"
+    return _repo_root() / "resources" / "boot-patch"
 
 
 def _default_avb_key() -> Path:
@@ -153,7 +153,7 @@ def _default_avb_key() -> Path:
 
 
 def _default_work_dir() -> Path:
-    base = _repo_root() / ".agents" / "resources" / "boot-patch" / "tmp"
+    base = _repo_root() / "resources" / "boot-patch" / "tmp"
     base.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=f"{int(time.time())}-{os.getpid()}-", dir=base))
 

@@ -230,7 +230,7 @@ NearbySharing: Screen is unlocked
   `module.prop` 的 `description` 开头（`[running, PID N]` / `[stopped, ...]` /
   `restarted xN`），KernelSU Manager 可直接看到。
 - `daemon/AutoEnroll.java`：已验证源码；DOWN 事件在 `SYN_REPORT` 帧末发送，避免坐标错位。
-- `build.sh`：编译 daemon + 从 `.agents/resources/udfps-fix/` 取 `fpui.dex` + 产出可安装 zip。
+- `build.sh`：编译 daemon + 从 `resources/udfps-fix/` 取 `fpui.dex` + 产出可安装 zip。
 - `dex/fpui.dex`：固件派生，**不入库**；由 `dev/prepare-inputs.sh` 从 release
   `resources-v1` 下载（锁定底包 `PD2172F_EX_A_15.3.19.0.W30.V000L1`），构建全程离线。
 - `README.md`：安装 / 验证 / 回滚 / 传感器位置说明。

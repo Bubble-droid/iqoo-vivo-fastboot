@@ -178,7 +178,7 @@ def _default_work_dir() -> Path:
     # Scratch directory under resources/, created with mkdtemp so the
     # name is unique and cleanup can only remove what this run created.
     root = _repo_root()
-    base = root / ".agents" / "resources" / "font-patch" / "tmp"
+    base = root / "resources" / "font-patch" / "tmp"
     base.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix="work-", dir=base))
 
