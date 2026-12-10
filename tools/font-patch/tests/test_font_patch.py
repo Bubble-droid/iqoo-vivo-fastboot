@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -866,14 +867,15 @@ class CliTest(unittest.TestCase):
             code = cli.main(list(args))
         return code, output.getvalue()
 
-    def test_default_work_dir_lives_in_the_task_works_tree(self) -> None:
+    def test_default_work_dir_lives_in_the_resources_tree(self) -> None:
         from font_patch.cli import _default_work_dir
 
         path = _default_work_dir()
         self.assertEqual(
             path.parent.parts[-4:],
-            (".agents", "works", "font-patch", "tmp"),
+            (".agents", "resources", "font-patch", "tmp"),
         )
+        shutil.rmtree(path, ignore_errors=True)
 
     def test_dry_run_writes_nothing(self) -> None:
         code, text = self.run_cli(
