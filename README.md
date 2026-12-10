@@ -732,6 +732,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `dev/build-gsi.sh` | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 tools 步骤；不带机型默认值 |
 | `dev/build-device.sh` | 本机示例封装：备齐输入后串起 font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
 | `dev/prepare-inputs.sh` | 备齐 `tools/` 各工具的构建输入：从 OTA/GSI 提取、下载 release 资源、脱敏设备快照 |
+| `dev/clean.sh` | 清理可再生成的构建产物与缓存；`--resources` 额外清理 `.agents/resources/`（保留设备备份） |
 | `tools/` | 独立辅助工具，清单与用法见 [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | 已归档的开发记录：目标、过程、结论与验证，索引见 [`docs/notes/README.md`](docs/notes/README.md) |
 | `out/` | 生成的线刷包（git 忽略） |
@@ -743,6 +744,8 @@ $env:SKIP_MODEL_CHECK = "1"
 `dev/build-device.sh` 是针对本机机型的示例封装：先调 `dev/prepare-inputs.sh` 备齐输入，再按 font-patch → gsi-adapt → recovery-patch → boot-patch 的顺序运行工具，最后交给 `ota2fastboot` 打包。换成自己的机型、OTA、GSI 或字体时复制它改默认值即可，所有值都能用环境变量覆盖。
 
 `dev/prepare-inputs.sh` 备齐 `tools/` 各工具的输入：能从 OTA/GSI 提取或合成的现场生成，无法提取的从 release `resources-v1` 下载，结果落到 git 忽略的 `.agents/resources/`。属性快照默认由 OTA `vendor` 与 GSI 合成，无需连接手机；`--from-device` 改为抓取真机。
+
+`dev/clean.sh` 清理可再生成的东西：默认删除 `out/`、旧布局产物、Python 缓存、临时目录和 KernelSU 模块的 dex/zip；`--resources` 额外清理 `.agents/resources/` 下由 `prepare-inputs.sh` 生成或下载的输入及构建产物，只保留 `.nobackup` 与 `boot-device-backup*`。必须先 `--dry-run` 看清单再执行，清除的输入用 `./dev/prepare-inputs.sh` 重新下载。
 
 也可用模块方式运行：
 

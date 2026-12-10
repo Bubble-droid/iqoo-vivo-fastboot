@@ -732,6 +732,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `dev/build-gsi.sh` | Generic build wrapper: forwards `ota2fastboot` options and can run tool steps before the build; carries no device defaults |
 | `dev/build-device.sh` | Example wrapper for this device: prepares the inputs, then runs font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
 | `dev/prepare-inputs.sh` | Prepares the build inputs of the `tools/` helpers: extracts from the OTA/GSI, downloads release assets, sanitises device snapshots |
+| `dev/clean.sh` | Removes regenerable build outputs and caches; `--resources` also cleans `.agents/resources/` but keeps device backups |
 | `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | Archived development notes (goals, process, conclusions, verification); index in [`docs/notes/README.md`](docs/notes/README.md) |
 | `out/` | Generated fastboot packages (git ignored) |
@@ -743,6 +744,8 @@ Tools under `tools/` are not part of the conversion pipeline; see [`tools/README
 `dev/build-device.sh` is the worked example for this device: it calls `dev/prepare-inputs.sh`, runs font-patch → gsi-adapt → recovery-patch → boot-patch, and hands the result to `ota2fastboot`. Copy it and change the defaults for your own device, OTA, GSI or font; every value can be overridden from the environment.
 
 `dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `resources-v1` release, and writes everything to the git-ignored `.agents/resources/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
+
+`dev/clean.sh` removes regenerable artifacts: by default `out/`, legacy package files, Python caches, scratch directories and the KernelSU module dex/zip; `--resources` also removes the inputs that `prepare-inputs.sh` downloads or derives plus the images built from them, keeping only `.nobackup` and `boot-device-backup*`. Run `--dry-run` and read the list before deleting; `./dev/prepare-inputs.sh` fetches the removed inputs again.
 
 The converter can also be run as a module:
 
