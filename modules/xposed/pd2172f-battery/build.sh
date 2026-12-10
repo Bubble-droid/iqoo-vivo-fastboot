@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Build the PD2172F dual-cell battery info fix Xposed module (libxposed API 102).
+#
+# Output is a standard, directly installable Xposed module APK using the modern
+# (API 101+) entry mechanism, built exactly like pd2172f-brightness:
+#   - META-INF/xposed/java_init.list -> entry class extending XposedModule
+#   - META-INF/xposed/module.prop    -> minApiVersion / targetApiVersion / staticScope
+#   - META-INF/xposed/scope.list     -> recommended scope ("system" = system_server)
+#   - binary AndroidManifest.xml with a real description string resource
+#   - classes.dex contains only the hook; libxposed API comes from the framework
+#
+# The hook is compiled against the compile-time stubs in
+# modules/common/libxposed-api-stubs/, so the build is fully offline and needs
+# no Android SDK. aapt2 links the manifest against framework-res.apk extracted
+# from the GSI by prepare-inputs.sh.
+#
+# Install with `adb install -r <apk>`, then enable the module in Vector; the
+# recommended scope (system) is filled in automatically by the manager.
+#
+# Usage:
+#   modules/xposed/pd2172f-battery/build.sh
+
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+BUILD_DIR="$HERE/build"
+mkdir -p "$BUILD_DIR"
+
+source "$HERE/../../common/build-lib.sh"
+
+XPOSED_STUBS="$MODULES_ROOT/common/libxposed-api-stubs"
+[[ -d "$XPOSED_STUBS" ]] ||
+  module_die "libxposed API stubs missing: $XPOSED_STUBS"
+FRAMEWORK_RES="$ROOT_DIR/resources/gsi-adapt/framework-res.apk"
+[[ -f "$FRAMEWORK_RES" ]] ||
+  module_die "framework-res.apk missing: $FRAMEWORK_RES (run dev/prepare-inputs.sh)"
+
+VERSION="$(sed -n 's/^version=//p' "$HERE/module.prop" | head -1)"
+VERSION_CODE="$(sed -n 's/^versionCode=//p' "$HERE/module.prop" | head -1)"
+APK="$BUILD_DIR/pd2172f-battery-${VERSION}.apk"
+OUT_APK="$ROOT_DIR/resources/battery-fix/pd2172f-battery-${VERSION}.apk"
+UNSIGNED_APK="$BUILD_DIR/unsigned.apk"
+
+# Reuse the gsi-adapt self-signed keystore (outside the repo, never committed).
+KEYSTORE="${XPOSED_KEYSTORE:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo-vivo-fastboot/gsi-adapt.p12}"
+KEYPASS="${KEYSTORE}.pass"
+[[ -f "$KEYSTORE" && -f "$KEYPASS" ]] ||
+  module_die "signing keystore missing: $KEYSTORE (generate via tools/gsi-adapt first)"
+
+# Hook entry class (package + simple name). Keep in sync with BatteryFix.java.
+ENTRY_CLASS="dev.pd2172f.batteryfix.BatteryFix"
+HOOK_CLASS="BatteryFix"
+
+rm -rf "$BUILD_DIR/classes" "$BUILD_DIR/apk" "$BUILD_DIR/res"
+mkdir -p "$BUILD_DIR/classes" "$BUILD_DIR/apk/assets" \
+  "$BUILD_DIR/apk/META-INF/xposed" "$BUILD_DIR/res/values"
+
+# --- compile hook only (stubs are javac classpath, never dexed) ---------------
+(
+  cd "$BUILD_DIR"
+  mapfile -t STUB_SOURCES < <(find "$XPOSED_STUBS" -name '*.java' | sort)
+  "$JAVAC" -source 8 -target 8 -nowarn \
+    "$HERE/hook/BatteryFix.java" \
+    "${STUB_SOURCES[@]}" \
+    -d classes
+  # Only the hook classes go into the dex. Never bundle io.github.libxposed.
+  mapfile -t HOOK_CLASSES < <(find classes -name "${HOOK_CLASS}*.class" | sort)
+  [[ ${#HOOK_CLASSES[@]} -gt 0 ]] || module_die "javac failed: no ${HOOK_CLASS} classes"
+  "$D8" --min-api 26 --output "$BUILD_DIR/apk" "${HOOK_CLASSES[@]}"
+)
+
+# --- modern Xposed module metadata -------------------------------------------
+printf '%s\n' "$ENTRY_CLASS" \
+  >"$BUILD_DIR/apk/META-INF/xposed/java_init.list"
+cat >"$BUILD_DIR/apk/META-INF/xposed/module.prop" <<PROP
+id=pd2172f_battery_fix
+name=PD2172F Dual-Cell Battery Info Fix
+version=$VERSION
+author=Bubble-droid
+description=Shows both the official 4700 mAh factory design capacity and the actual (wear-adjusted) maximum capacity on PD2172F GSI, fixing the false 47% battery-health reading.
+minApiVersion=101
+targetApiVersion=102
+staticScope=true
+PROP
+# "system" is Vector's vocabulary for system_server (confirmed in ConfigCache).
+printf 'system\n' >"$BUILD_DIR/apk/META-INF/xposed/scope.list"
+
+# --- manifest: binary XML with a real description string resource ------------
+cat >"$BUILD_DIR/res/values/strings.xml" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="module_desc">Shows both the official 4700 mAh factory design capacity and the actual (wear-adjusted) maximum capacity on PD2172F GSI, fixing the false 47% battery-health reading.</string>
+</resources>
+XML
+"$AAPT2" compile --dir "$BUILD_DIR/res" -o "$BUILD_DIR/res.zip"
+cat >"$BUILD_DIR/apk/AndroidManifest.xml.src" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.pd2172f.batteryfix">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <application android:label="PD2172F Battery Fix"
+        android:description="@string/module_desc" />
+</manifest>
+XML
+BASE_APK="$BUILD_DIR/base.apk"
+"$AAPT2" link \
+  --manifest "$BUILD_DIR/apk/AndroidManifest.xml.src" \
+  -I "$FRAMEWORK_RES" \
+  --min-sdk-version 26 --target-sdk-version 35 \
+  --version-code "$VERSION_CODE" --version-name "$VERSION" \
+  -o "$BASE_APK" \
+  "$BUILD_DIR/res.zip" \
+  >/dev/null
+
+# Start from the aapt2 base APK and append dex + Xposed metadata.
+python3 - "$UNSIGNED_APK" "$BASE_APK" "$BUILD_DIR/apk" <<'PY'
+import sys, zipfile, os
+out, base, apk = sys.argv[1], sys.argv[2], sys.argv[3]
+extra = [
+    'classes.dex',
+    'META-INF/xposed/java_init.list',
+    'META-INF/xposed/module.prop',
+    'META-INF/xposed/scope.list',
+]
+with zipfile.ZipFile(base) as src, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+    for info in src.infolist():
+        z.writestr(info, src.read(info.filename))
+    for name in extra:
+        p = os.path.join(apk, name)
+        z.write(p, name)
+PY
+
+# Sign so PackageManager accepts the APK.
+"$APKSIGNER" sign \
+  --ks "$KEYSTORE" \
+  --ks-pass "file:$KEYPASS" \
+  --out "$APK" \
+  "$UNSIGNED_APK" >/dev/null
+
+mkdir -p "$(dirname "$OUT_APK")"
+cp "$APK" "$OUT_APK"
+printf 'built %s\n' "$OUT_APK"

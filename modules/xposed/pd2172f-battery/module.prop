@@ -1,0 +1,6 @@
+id=pd2172f_battery_fix
+name=PD2172F Dual-Cell Battery Info Fix
+version=0.1.0
+versionCode=1
+author=Bubble-droid
+description=Shows both the official 4700 mAh factory design capacity and the actual (wear-adjusted) maximum capacity on PD2172F GSI, fixing the false 47% battery-health reading.
