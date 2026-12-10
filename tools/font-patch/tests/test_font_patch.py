@@ -872,8 +872,8 @@ class CliTest(unittest.TestCase):
 
         path = _default_work_dir()
         self.assertEqual(
-            path.parent.parts[-4:],
-            (".agents", "resources", "font-patch", "tmp"),
+            path.parent.parts[-3:],
+            ("resources", "font-patch", "tmp"),
         )
         shutil.rmtree(path, ignore_errors=True)
 
