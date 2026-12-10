@@ -136,6 +136,7 @@ collect_module_outputs() {
     add_path "$path"
   done
   add_path modules/xposed/pd2172f-brightness/build
+  add_path modules/xposed/pd2172f-battery/build
   while IFS= read -r -d '' path; do
     add_path "$path"
   done < <(
@@ -143,6 +144,8 @@ collect_module_outputs() {
       -name 'pd2172f-udfps-*.zip' -type f -print0 2>/dev/null || true
     find resources/brightness-fix -maxdepth 1 \
       -name 'pd2172f-brightness-*.apk*' -type f -print0 2>/dev/null || true
+    find resources/battery-fix -maxdepth 1 \
+      -name 'pd2172f-battery-*.apk*' -type f -print0 2>/dev/null || true
   )
 }
 

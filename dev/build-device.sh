@@ -9,9 +9,9 @@
 #   prepare-inputs -> font-patch -> gsi-adapt -> recovery-patch -> boot-patch
 #   -> ota2fastboot
 #
-# The UDFPS fix KernelSU module and the auto-brightness Xposed module are built
-# as separate steps once resources are ready (both are installed after flashing,
-# not baked into the OTA).
+# The UDFPS fix KernelSU module and the Xposed modules (auto-brightness and
+# dual-cell battery info) are built as separate steps once resources are ready
+# (all are installed after flashing, not baked into the OTA).
 #
 # Copy it, or keep your own variant outside the repository, when your device,
 # OTA, GSI or font differ. Every value can be overridden from the environment;
@@ -74,11 +74,13 @@ GSI_ADAPT_KEYSTORE="${GSI_ADAPT_KEYSTORE:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo
 UDFPS_MODULE_BUILD="${UDFPS_MODULE_BUILD:-modules/kernelsu/pd2172f-udfps/build.sh}"
 UDFPS_MODULE_D8="${UDFPS_MODULE_D8:-${D8:-}}"
 
-# Auto-brightness fix Xposed module: a plain installable APK built offline
-# against the libxposed stubs. It lands in resources/brightness-fix/ and
-# is installed after flashing (plus enabled in Vector), so like the UDFPS module
-# it is not part of the OTA/--overrides chain.
-XPOSED_MODULE_BUILD="${XPOSED_MODULE_BUILD:-modules/xposed/pd2172f-brightness/build.sh}"
+# Xposed modules: plain installable APKs built offline against the libxposed
+# stubs. Each lands in its own resources/<name>/ dir and is installed after
+# flashing (plus enabled in Vector), so like the UDFPS module none is part of
+# the OTA/--overrides chain. Override a single build script with its env var.
+# Legacy XPOSED_MODULE_BUILD overrode the brightness module; keep it working.
+BRIGHTNESS_MODULE_BUILD="${BRIGHTNESS_MODULE_BUILD:-${XPOSED_MODULE_BUILD:-modules/xposed/pd2172f-brightness/build.sh}}"
+BATTERY_MODULE_BUILD="${BATTERY_MODULE_BUILD:-modules/xposed/pd2172f-battery/build.sh}"
 XPOSED_MODULE_AAPT2="${XPOSED_MODULE_AAPT2:-${AAPT2:-}}"
 XPOSED_MODULE_APKSIGNER="${XPOSED_MODULE_APKSIGNER:-${APKSIGNER:-}}"
 XPOSED_MODULE_D8="${XPOSED_MODULE_D8:-${D8:-}}"
@@ -198,40 +200,44 @@ else
   say "build-device: --dry-run, skipping UDFPS module build"
 fi
 
-# Build the auto-brightness Xposed module. Unlike the UDFPS module it also needs
-# aapt2 and apksigner, since it is a signed APK rather than a KernelSU zip.
+# Build an Xposed module. Unlike the UDFPS module it also needs aapt2 and
+# apksigner, since it is a signed APK rather than a KernelSU zip.
+# Usage: build_xposed_module <label> <build-script>
 build_xposed_module() {
-  if [[ ! -f "$XPOSED_MODULE_BUILD" ]]; then
-    say "build-device: Xposed module script not found: $XPOSED_MODULE_BUILD (skipping)"
+  local label="$1"
+  local script="$2"
+  if [[ ! -f "$script" ]]; then
+    say "build-device: $label module script not found: $script (skipping)"
     return
   fi
   if ! command -v javac >/dev/null; then
-    say "build-device: javac not found; skipping Xposed module build"
+    say "build-device: javac not found; skipping $label module build"
     return
   fi
   local d8="${XPOSED_MODULE_D8:-d8}"
   if ! command -v "$d8" >/dev/null; then
-    say "build-device: d8 not found (set XPOSED_MODULE_D8 or D8); skipping Xposed module build"
+    say "build-device: d8 not found (set XPOSED_MODULE_D8 or D8); skipping $label module build"
     return
   fi
   local aapt2="${XPOSED_MODULE_AAPT2:-aapt2}"
   if ! command -v "$aapt2" >/dev/null; then
-    say "build-device: aapt2 not found (set XPOSED_MODULE_AAPT2 or AAPT2); skipping Xposed module build"
+    say "build-device: aapt2 not found (set XPOSED_MODULE_AAPT2 or AAPT2); skipping $label module build"
     return
   fi
   local apksigner="${XPOSED_MODULE_APKSIGNER:-apksigner}"
   if ! command -v "$apksigner" >/dev/null; then
-    say "build-device: apksigner not found (set XPOSED_MODULE_APKSIGNER or APKSIGNER); skipping Xposed module build"
+    say "build-device: apksigner not found (set XPOSED_MODULE_APKSIGNER or APKSIGNER); skipping $label module build"
     return
   fi
-  say "build-device: building auto-brightness Xposed module"
-  D8="$d8" AAPT2="$aapt2" APKSIGNER="$apksigner" "$XPOSED_MODULE_BUILD"
+  say "build-device: building $label Xposed module"
+  D8="$d8" AAPT2="$aapt2" APKSIGNER="$apksigner" "$script"
 }
 
 if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
-  build_xposed_module
+  build_xposed_module auto-brightness "$BRIGHTNESS_MODULE_BUILD"
+  build_xposed_module battery-info "$BATTERY_MODULE_BUILD"
 else
-  say "build-device: --dry-run, skipping Xposed module build"
+  say "build-device: --dry-run, skipping Xposed module builds"
 fi
 
 # --- arguments ---------------------------------------------------------------
