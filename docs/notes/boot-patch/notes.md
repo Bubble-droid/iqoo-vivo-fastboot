@@ -41,9 +41,12 @@
   `signature_size`。AOSP `mkbootimg` 注释明确该签名只用于 VTS；
   bootloader 校验 AVB footer。设备上原有 KernelSU boot 也保留了旧签名并
   能正常启动。
-- AVB footer 按新内容重算，沿用输入 footer 的分区名、算法、salt 和分区大小，
-  可用 `--partition-name` / `--avb-algorithm` / `--salt` /
-  `--partition-size` 覆盖。
+- AVB footer 按新内容重算，沿用输入 footer 的分区名、算法、salt、分区大小、
+  rollback 索引和 flags，可用 `--partition-name` / `--avb-algorithm` /
+  `--salt` / `--partition-size` 覆盖。
+- footer 里的 `Prop:` 属性原样复制。`com.android.build.boot.*`
+  （fingerprint、os_version、security_patch）是 boot 的元数据；第一次实现漏掉
+  这些属性后，设备能开机但解锁失败，见下文。
 - 签名后立即 `avbtool verify_image`，失败返回非零且不留下成功产物。
 
 ## 可选 `--kernel`
@@ -118,6 +121,21 @@ LZ4 往返、boot v4 签名追加/替换、OTA 目录探测、boot 镜像校验�
    - metamodule 与 `hybrid-mount status` 正常；
    - `degraded=false`，`operation_errors=[]`、`partition_errors=[]`；
    - 当前无模块请求 overlay，`storage_mode=none`、挂载数为 0 属正常。
+
+### 漏掉 AVB footer 属性的回归
+
+第一次实机刷入的产物只重算了 hash footer，没有复制 footer 里的
+`com.android.build.boot.*` 属性；开机、KernelSU 和 AVB 校验都正常，但解锁时
+`SyntheticPasswordCrypto.decryptBlob` 失败，`keystore2` 报
+`upgrade_keyblob_if_required_with`、KeyMint `-38`，界面黑屏后退回锁屏。
+
+- 原厂 boot 与 `scripts/bash/resign.sh` 重签后的 boot 都保留了这些属性；
+  `resign.sh` 的 `info_props` 就是做这件事。
+- 修复：`boot-patch` 与 `ota2fastboot` 重签 hash footer 时复制全部 `Prop:`
+  属性，并保留 rollback 索引与 flags；新增属性解析单测。
+- 用设备备份重新产出后刷入，解锁成功；KernelSU、AVB、Hybrid Mount 均正常。
+- `ro.boot.boot_patchlevel` 在修复前后都为空，因此 KeyMint 具体走哪条属性
+  路径尚未完全证实；但“属性必须保留”与原厂行为一致，且实测修复有效。
 
 ## 未验证与风险
 
