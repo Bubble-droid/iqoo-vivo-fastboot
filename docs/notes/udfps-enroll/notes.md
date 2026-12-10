@@ -223,7 +223,7 @@ NearbySharing: Screen is unlocked
 
 ## 8. 交付形态
 
-模块：`modules/kernelsu/pd2172f-fix/`（KernelSU 模块，非 Xposed）。
+模块：`modules/kernelsu/pd2172f-fix-udfps/`（KernelSU 模块，非 Xposed）。
 
 - `module.prop` / `service.sh`：开机自启 daemon（含 HAL 未就绪时 60×2s 重试）；
   supervisor 在 daemon 异常退出后记录 `crash.log` 并自动重启，状态写到
