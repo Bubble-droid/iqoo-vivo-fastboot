@@ -27,18 +27,20 @@ import io.github.libxposed.api.XposedModuleInterface;
  * <ul>
  *   <li>double {@code batteryFullChargeUah} to the pack scale (~3938 mAh), the
  *       <b>current maximum</b> capacity after wear;</li>
+ *   <li>double {@code batteryChargeCounterUah} to the same pack scale, so the
+ *       battery-home screen's "remaining mAh" stays consistent with the maximum
+ *       (the level percentage is a separate HAL field and is unaffected);</li>
  *   <li>set {@code batteryFullChargeDesignCapacityUah} from the official
  *       power-profile value (4700 mAh, read dynamically), the <b>factory design</b>
  *       capacity.</li>
  * </ul>
- * Settings then shows both figures together: design 4700 mAh / maximum 3938
- * mAh (84%) — the percentage reflects real wear rather than a misleading 47%.
+ * Settings then shows design 4700 mAh / maximum 3938 mAh (84%) on the info page,
+ * and a matching remaining mAh next to the percentage on the home page — without
+ * the misleading 47% health reading.
  *
  * <p>Deliberately left untouched:
  * <ul>
  *   <li>{@code batteryLevel} (95%) — comes from the HAL, independent of capacity.</li>
- *   <li>{@code batteryChargeCounterUah} — keeps "1665 mAh remaining" consistent
- *       with the percentage.</li>
  *   <li>{@code batteryVoltageMillivolts} — the HAL already reports the
  *       single-cell voltage (4291 mV); doubling would show 8.58 V, which is
  *       wrong for the UI.</li>
@@ -62,6 +64,7 @@ public class BatteryFix extends XposedModule {
     private static final String POWER_PROFILE_CLASS = "com.android.internal.os.PowerProfile";
     private static final String FULL_CHARGE_FIELD = "batteryFullChargeUah";
     private static final String DESIGN_CAPACITY_FIELD = "batteryFullChargeDesignCapacityUah";
+    private static final String CHARGE_COUNTER_FIELD = "batteryChargeCounterUah";
     private static final String CONTEXT_FIELD = "mContext";
 
     /** Scaling factor from the single-cell full charge to the pack full charge. */
@@ -79,6 +82,7 @@ public class BatteryFix extends XposedModule {
     /** Cached reflected fields, resolved lazily on first callback. */
     private volatile Field fullChargeField;
     private volatile Field designField;
+    private volatile Field counterField;
 
     /** Cached official design capacity in µAh, read from PowerProfile once. */
     private volatile int designCapacityUah = -1;
@@ -90,6 +94,7 @@ public class BatteryFix extends XposedModule {
      */
     private static final Map<Object, Integer> LAST_FULL = new WeakHashMap<>();
     private static final Map<Object, Integer> LAST_DESIGN = new WeakHashMap<>();
+    private static final Map<Object, Integer> LAST_COUNTER = new WeakHashMap<>();
 
     @Override
     public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
@@ -116,24 +121,26 @@ public class BatteryFix extends XposedModule {
     }
 
     /**
-     * Rewrites the two capacity fields on the HealthInfo before the original
+     * Rewrites the capacity fields on the HealthInfo before the original
      * update() stores it as mHealthInfo:
      * <ul>
      *   <li>full charge ×2 → the pack's current maximum capacity;</li>
+     *   <li>charge counter ×2 → the pack's remaining mAh on the home page;</li>
      *   <li>design capacity → the official 4700 mAh from PowerProfile.</li>
      * </ul>
-     * level, charge counter and voltage are left untouched.
+     * level and voltage are left untouched: level is a separate HAL SOC field,
+     * so the percentage stays correct; the HAL voltage is already single-cell.
      */
     private void fixHealthInfo(Object batteryService, Object healthInfo) {
         Field full = resolveField(FULL_CHARGE_FIELD, fullChargeField);
-        if (full == null) {
+        Field counter = resolveField(CHARGE_COUNTER_FIELD, counterField);
+        Field design = resolveField(DESIGN_CAPACITY_FIELD, designField);
+        if (full == null && counter == null && design == null) {
             return;
         }
         fullChargeField = full;
-        Field design = resolveField(DESIGN_CAPACITY_FIELD, designField);
-        if (design != null) {
-            designField = design;
-        }
+        counterField = counter;
+        designField = design;
 
         int designUah = designCapacity(batteryService);
         synchronized (LAST_FULL) {
@@ -149,20 +156,32 @@ public class BatteryFix extends XposedModule {
                     }
                 }
 
-                // Full charge: double the single-cell value to the pack scale.
-                int value = full.getInt(healthInfo);
-                if (value <= 0) {
-                    return;
+                // Full charge and charge counter share the same single-cell scale;
+                // scale both so "remaining / maximum" keeps its original ratio.
+                int fullRaw = full == null ? 0 : full.getInt(healthInfo);
+                int counterRaw = counter == null ? 0 : counter.getInt(healthInfo);
+                Integer lastFull = LAST_FULL.get(healthInfo);
+                Integer lastCounter = LAST_COUNTER.get(healthInfo);
+                boolean fullStale = full != null && fullRaw > 0
+                        && (lastFull == null || lastFull != fullRaw);
+                boolean counterStale = counter != null && counterRaw > 0
+                        && (lastCounter == null || lastCounter != counterRaw);
+
+                if (full != null && fullStale) {
+                    int scaled = fullRaw * CELLS;
+                    full.setInt(healthInfo, scaled);
+                    LAST_FULL.put(healthInfo, scaled);
+                    log(LOG_INFO, TAG, "full " + fullRaw + " -> " + scaled + " uAh");
                 }
-                Integer last = LAST_FULL.get(healthInfo);
-                if (last != null && last == value) {
-                    return; // HAL did not refresh; already scaled this value
+                if (counter != null && counterStale) {
+                    int scaled = counterRaw * CELLS;
+                    counter.setInt(healthInfo, scaled);
+                    LAST_COUNTER.put(healthInfo, scaled);
+                    log(LOG_INFO, TAG, "counter " + counterRaw + " -> " + scaled + " uAh");
                 }
-                int scaled = value * CELLS;
-                full.setInt(healthInfo, scaled);
-                LAST_FULL.put(healthInfo, scaled);
-                log(LOG_INFO, TAG, "full " + value + " -> " + scaled
-                        + " uAh, design " + designUah + " uAh");
+                if (designUah > 0 && (fullStale || counterStale)) {
+                    log(LOG_INFO, TAG, "design " + designUah + " uAh");
+                }
             } catch (Throwable t) {
                 log(LOG_WARN, TAG, "scale failed: " + t);
             }
