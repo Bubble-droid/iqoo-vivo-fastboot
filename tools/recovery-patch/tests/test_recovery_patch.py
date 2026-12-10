@@ -237,7 +237,7 @@ class CliTests(unittest.TestCase):
     def test_default_work_dir_is_under_the_repo(self) -> None:
         path = cli._default_work_dir()
         try:
-            self.assertEqual(path.parent, REPO_ROOT / ".agents/works/recovery-patch/tmp")
+            self.assertEqual(path.parent, REPO_ROOT / ".agents/resources/recovery-patch/tmp")
         finally:
             shutil.rmtree(path, ignore_errors=True)
 

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
-import time
+import tempfile
 from pathlib import Path
 
 from common.util import fmt_size
@@ -130,7 +129,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "temporary extraction directory (default: a timestamped directory "
-            "under .agents/works/font-patch/tmp)"
+            "under .agents/resources/font-patch/tmp)"
         ),
     )
     parser.add_argument(
@@ -176,9 +175,12 @@ def _repo_root() -> Path:
 
 
 def _default_work_dir() -> Path:
+    # Scratch directory under .agents/resources/, created with mkdtemp so the
+    # name is unique and cleanup can only remove what this run created.
     root = _repo_root()
-    base = root / ".agents" / "works" / "font-patch" / "tmp"
-    return base / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    base = root / ".agents" / "resources" / "font-patch" / "tmp"
+    base.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="work-", dir=base))
 
 
 def _parse_partitions(value: str) -> set[str]:
