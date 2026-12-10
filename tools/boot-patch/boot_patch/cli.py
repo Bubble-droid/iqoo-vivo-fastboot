@@ -104,7 +104,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--resources",
         type=Path,
-        help="resource directory (default: .agents/resources/boot-patch)",
+        help="resource directory (default: resources/boot-patch)",
     )
     parser.add_argument(
         "--arch",

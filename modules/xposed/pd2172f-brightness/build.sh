@@ -30,14 +30,14 @@ source "$HERE/../../common/build-lib.sh"
 XPOSED_STUBS="$MODULES_ROOT/common/libxposed-api-stubs"
 [[ -d "$XPOSED_STUBS" ]] ||
   module_die "libxposed API stubs missing: $XPOSED_STUBS"
-FRAMEWORK_RES="$ROOT_DIR/.agents/resources/gsi-adapt/framework-res.apk"
+FRAMEWORK_RES="$ROOT_DIR/resources/gsi-adapt/framework-res.apk"
 [[ -f "$FRAMEWORK_RES" ]] ||
   module_die "framework-res.apk missing: $FRAMEWORK_RES (run dev/prepare-inputs.sh)"
 
 VERSION="$(sed -n 's/^version=//p' "$HERE/module.prop" | head -1)"
 VERSION_CODE="$(sed -n 's/^versionCode=//p' "$HERE/module.prop" | head -1)"
 APK="$BUILD_DIR/pd2172f-brightness-${VERSION}.apk"
-OUT_APK="$ROOT_DIR/.agents/resources/brightness-fix/pd2172f-brightness-${VERSION}.apk"
+OUT_APK="$ROOT_DIR/resources/brightness-fix/pd2172f-brightness-${VERSION}.apk"
 UNSIGNED_APK="$BUILD_DIR/unsigned.apk"
 
 # Reuse the gsi-adapt self-signed keystore (outside the repo, never committed).

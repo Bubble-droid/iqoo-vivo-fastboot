@@ -45,7 +45,7 @@ HAL 的 `readEvent()` 因此永远等不到 sensor DOWN/UP，录入必定 59s `E
 
 ## 构建与安装
 
-`fpui.dex` 由 `dev/prepare-inputs.sh` 下载到 `.agents/resources/udfps-fix/`，
+`fpui.dex` 由 `dev/prepare-inputs.sh` 下载到 `resources/udfps-fix/`，
 构建全程离线、不接设备。模块刷机后手动安装：
 
 ```sh

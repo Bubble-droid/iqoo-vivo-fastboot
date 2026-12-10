@@ -20,7 +20,7 @@ overrides，不直接修改镜像、GSI 或 OTA。
 
 仓库自带的构建示例使用保时捷字体（`porsche-none.ttf`，即时钟不带冒号的 `none`
 变体）。字体文件不进 git，发布在 release `resources-v1`，由
-`./dev/prepare-inputs.sh` 下载到 `.agents/resources/font-patch/` 并校验 sha256。
+`./dev/prepare-inputs.sh` 下载到 `resources/font-patch/` 并校验 sha256。
 
 来源：
 
@@ -39,7 +39,7 @@ overrides，不直接修改镜像、GSI 或 OTA。
 ./tools/font-patch/font-patch \
   --font ~/fonts/my-font.ttf \
   --source path/to/extracted-gsi \
-  --output .agents/resources/font-patch/overrides \
+  --output resources/font-patch/overrides \
   --dry-run
 
 # 2. 与转换器一致：GSI 的 system + 官方 OTA 的 product/system_ext
@@ -47,12 +47,12 @@ overrides，不直接修改镜像、GSI 或 OTA。
   --font ~/fonts/my-font.ttf \
   --ota path/to/PD2172F-...-update-full \
   --gsi path/to/gsi.img \
-  --output .agents/resources/font-patch/overrides
+  --output resources/font-patch/overrides
 
 # 3. 交给转换器
 python3 -m ota2fastboot path/to/PD2172F-...-update-full \
   --gsi path/to/gsi.img \
-  --overrides .agents/resources/font-patch/overrides \
+  --overrides resources/font-patch/overrides \
   --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
   --output ./out/PD2172F-...-with-font
 ```
@@ -81,7 +81,7 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
   实际可见的就是它们。
 
 OTA 分区只解到 `--work-dir`。默认目录由 `tempfile.mkdtemp` 在
-`.agents/resources/font-patch/tmp/` 下创建（`work-<随机串>`），结束后自动清理；
+`resources/font-patch/tmp/` 下创建（`work-<随机串>`），结束后自动清理；
 显式指定的 `--work-dir` 不会被自动删除，需要时自行清理。`--keep-work` 可保留默认目录。
 源目录、GSI 和 OTA 始终只读。
 
@@ -224,7 +224,7 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 ./tools/font-patch/font-patch \
   --font path/to/font.ttf \
   --source path/to/extracted-gsi \
-  --output .agents/resources/font-patch/overrides-gsi \
+  --output resources/font-patch/overrides-gsi \
   --dry-run --json
 ```
 

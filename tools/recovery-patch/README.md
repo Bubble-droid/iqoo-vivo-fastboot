@@ -45,7 +45,7 @@ recovery 镜像。工具默认只生成镜像、哈希和报告，**不刷机**�
 | `--verbose` | 打印逐文件细节 |
 | `--list-profiles` | 列出内置 profile |
 
-输入统一放在 `.agents/resources/recovery-patch/`（git 忽略），由
+输入统一放在 `resources/recovery-patch/`（git 忽略），由
 `./dev/prepare-inputs.sh` 准备：
 
 | 文件 | 来源 |
@@ -76,12 +76,12 @@ profile 固定的 sha256 校验。原始项目是
 ./dev/prepare-inputs.sh
 
 ./tools/recovery-patch/recovery-patch \
-  --donor .agents/resources/recovery-patch/recovery-taro-20260906.img \
-  --stock .agents/resources/recovery-patch/recovery-stock.img \
-  --device-props .agents/resources/recovery-patch/props-pd2172-a15.txt \
-  --haptic-firmware .agents/resources/recovery-patch/aw8697_haptic.bin \
+  --donor resources/recovery-patch/recovery-taro-20260906.img \
+  --stock resources/recovery-patch/recovery-stock.img \
+  --device-props resources/recovery-patch/props-pd2172-a15.txt \
+  --haptic-firmware resources/recovery-patch/aw8697_haptic.bin \
   --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-  --output .agents/resources/recovery-patch/recovery-pd2172-twrp-3.7.1.img \
+  --output resources/recovery-patch/recovery-pd2172-twrp-3.7.1.img \
   --dry-run
 ```
 

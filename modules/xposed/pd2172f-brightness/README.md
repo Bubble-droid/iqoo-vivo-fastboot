@@ -65,8 +65,8 @@ AOSP 文档说 `clearUserDataPoints()` 在熄屏、关开自动亮度时被调�
 
 ```sh
 modules/xposed/pd2172f-brightness/build.sh
-# 产物：.agents/resources/brightness-fix/pd2172f-brightness-<版本>.apk
-adb install -r .agents/resources/brightness-fix/pd2172f-brightness-<版本>.apk
+# 产物：resources/brightness-fix/pd2172f-brightness-<版本>.apk
+adb install -r resources/brightness-fix/pd2172f-brightness-<版本>.apk
 ```
 
 产物是**标准 Xposed 模块 APK**（libxposed API 102），用 `adb install` 安装为
@@ -88,7 +88,7 @@ adb install -r .agents/resources/brightness-fix/pd2172f-brightness-<版本>.apk
 
 离线构建：hook 用 `modules/common/libxposed-api-stubs/` 里的编译期 stub（仅
 javac classpath，不进 dex），`aapt2 link -I` 用
-`.agents/resources/gsi-adapt/framework-res.apk` 作 framework，无需 Android SDK。
+`resources/gsi-adapt/framework-res.apk` 作 framework，无需 Android SDK。
 签名复用 gsi-adapt 的 `~/.config/iqoo-vivo-fastboot/gsi-adapt.p12`（可用
 `XPOSED_KEYSTORE` 覆盖）。
 

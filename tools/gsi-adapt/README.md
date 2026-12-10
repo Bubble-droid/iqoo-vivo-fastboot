@@ -54,10 +54,10 @@ APK（`dev.gsiadapt.pd2172f`），不再按 domain 拆成多个包：只装一�
 ./dev/prepare-inputs.sh --check        # 只检查，不写文件
 ```
 
-默认落在 `.agents/resources/gsi-adapt/`（git 忽略）：
+默认落在 `resources/gsi-adapt/`（git 忽略）：
 
 ```
-.agents/resources/gsi-adapt/
+resources/gsi-adapt/
 ├── framework-res.apk            # 从 GSI 的 /system/framework/ 提取
 ├── props-pd2172f-a17.txt        # 合成的属性快照，无需连手机
 └── org.codeaurora.ims.apk       # release resources-v1
@@ -84,23 +84,23 @@ APK（`dev.gsiadapt.pd2172f`），不再按 domain 拆成多个包：只装一�
 # 1. 只读对比：确认 profile 与设备匹配、看清会改哪些值
 ./tools/gsi-adapt/gsi-adapt probe \
   --profile pd2172f-a16-crdroid \
-  --device-props .agents/resources/gsi-adapt/props-pd2172f-a17.txt \
-  --framework-res .agents/resources/gsi-adapt/framework-res.apk
+  --device-props resources/gsi-adapt/props-pd2172f-a17.txt \
+  --framework-res resources/gsi-adapt/framework-res.apk
 
 # 2. 预演构建
 ./tools/gsi-adapt/gsi-adapt build \
   --profile pd2172f-a16-crdroid \
-  --device-props .agents/resources/gsi-adapt/props-pd2172f-a17.txt \
-  --framework-res .agents/resources/gsi-adapt/framework-res.apk \
+  --device-props resources/gsi-adapt/props-pd2172f-a17.txt \
+  --framework-res resources/gsi-adapt/framework-res.apk \
   --output ./overrides \
   --dry-run
 
 # 3. 真正构建
 ./tools/gsi-adapt/gsi-adapt build \
   --profile pd2172f-a16-crdroid \
-  --device-props .agents/resources/gsi-adapt/props-pd2172f-a17.txt \
-  --framework-res .agents/resources/gsi-adapt/framework-res.apk \
-  --ims-apk .agents/resources/gsi-adapt/org.codeaurora.ims.apk \
+  --device-props resources/gsi-adapt/props-pd2172f-a17.txt \
+  --framework-res resources/gsi-adapt/framework-res.apk \
+  --ims-apk resources/gsi-adapt/org.codeaurora.ims.apk \
   --output ./overrides \
   --report ./overrides-report.md
 
