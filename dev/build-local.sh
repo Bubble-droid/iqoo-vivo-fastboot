@@ -8,6 +8,9 @@
 #
 #   fetch-resources -> font-patch -> gsi-adapt -> recovery-patch -> ota2fastboot
 #
+# The UDFPS fix KernelSU module is built as a separate step once resources are
+# ready (it is installed after flashing, not baked into the OTA).
+#
 # Copy it, or keep your own variant outside the repository, when your device,
 # OTA, GSI or font differ. Every value can be overridden from the environment;
 # a matching ota2fastboot option on the command line still wins.
@@ -59,6 +62,12 @@ GSI_ADAPT_PROPS="${GSI_ADAPT_PROPS:-$ADAPT_DIR/props-pd2172f-a17.txt}"
 GSI_ADAPT_FRAMEWORK_RES="${GSI_ADAPT_FRAMEWORK_RES:-$ADAPT_DIR/framework-res.apk}"
 GSI_ADAPT_IMS_APK="${GSI_ADAPT_IMS_APK:-$ADAPT_DIR/org.codeaurora.ims.apk}"
 GSI_ADAPT_KEYSTORE="${GSI_ADAPT_KEYSTORE:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo-vivo-fastboot/gsi-adapt.p12}"
+
+# UDFPS fix KernelSU module: built offline from the fetched fpui.dex. The zip
+# lands in .agents/resources/udfps-fix/ and is installed after flashing, so it
+# is not part of the OTA/--overrides chain.
+UDFPS_MODULE_BUILD="${UDFPS_MODULE_BUILD:-modules/kernelsu/pd2172f-fix/build.sh}"
+UDFPS_MODULE_D8="${UDFPS_MODULE_D8:-${D8:-}}"
 
 # --- helpers -----------------------------------------------------------------
 
@@ -147,6 +156,32 @@ if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
 else
   ./dev/fetch-resources.sh --check ||
     say "build-local: some inputs are missing; run ./dev/fetch-resources.sh"
+fi
+
+# Build the KernelSU module once resources are ready. It needs javac + d8; if
+# the toolchain is absent, warn and continue rather than blocking the OTA build.
+build_udfps_module() {
+  if [[ ! -f "$UDFPS_MODULE_BUILD" ]]; then
+    say "build-local: UDFPS module script not found: $UDFPS_MODULE_BUILD (skipping)"
+    return
+  fi
+  if ! command -v javac >/dev/null; then
+    say "build-local: javac not found; skipping UDFPS module build"
+    return
+  fi
+  local d8="${UDFPS_MODULE_D8:-d8}"
+  if ! command -v "$d8" >/dev/null; then
+    say "build-local: d8 not found (set UDFPS_MODULE_D8 or D8); skipping UDFPS module build"
+    return
+  fi
+  say "build-local: building UDFPS fix KernelSU module"
+  D8="$d8" "$UDFPS_MODULE_BUILD"
+}
+
+if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
+  build_udfps_module
+else
+  say "build-local: --dry-run, skipping UDFPS module build"
 fi
 
 # --- arguments ---------------------------------------------------------------
