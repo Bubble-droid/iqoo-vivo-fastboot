@@ -143,6 +143,8 @@ collect_module_outputs() {
   done < <(
     find .agents/resources/udfps-fix -maxdepth 1 \
       -name 'pd2172f-fix-*.zip' -type f -print0 2>/dev/null || true
+    find .agents/resources/brightness-fix -maxdepth 1 \
+      -name 'pd2172f-brightness-*.apk*' -type f -print0 2>/dev/null || true
   )
 }
 
