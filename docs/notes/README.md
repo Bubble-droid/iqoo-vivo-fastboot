@@ -19,3 +19,4 @@
 | [gsi-adapt / recovery-patch 的构建资源](res-pipeline/notes.md) | 2026-12-08 | 提取、合成与下载脚本完成；属性快照可离线合成，release `resources-v1` 已发布，端到端真实构建通过 |
 | [PD2172F GSI 屏下指纹录入与解锁修复](udfps-enroll/notes.md) | 2026-12-10 | 合并 fod-fix + udfps-enroll 两份工作记录；两个独立缺陷（空几何致 SystemUI 不识别、无人发 cmd 32534）分别修复；root daemon 反射原厂 dex 转发触摸，录入/解锁实机通过；原厂图标偏低，实测传感器有效区 y≈2461~2616，gsi-adapt 将 config_udfps_sensor_props y 改为 2500 并刷机验证按图标中心可触发；daemon 增加 PID 复用防护、崩溃记录、自动重启与模块描述状态 |
 | [boot-patch 与 ota2fastboot --boot](boot-patch/notes.md) | 2026-12-10 | KernelSU LKM 注入、AVB 自签与可选同 KMI 内核替换完成；ramdisk 与设备原有修补逐文件一致，离线构建、实机刷入、KernelSU 与 Hybrid Mount 验证通过；首个产物漏掉 AVB footer 属性导致解锁失败，修复后实机解锁通过；`--kernel` 同版本替换实机通过，A12 跨版本内核 bootloop 已回滚 |
+| [PD2172F GSI 显示颜色模式修复（KernelSU）](display-color/notes.md) | 2026-12-17 | 排除 IDisplayColor/QDCM/SF 矩阵后走 Pixelworks Iris 直通；实测 4=sRGB、13=P3、28=BT.2020 对应自然/增强/饱和，16 偏黄、1000 无效；KernelSU daemon 监听 `display_color_mode` 调 `irisConfig`，三档切换实机验证，重启自启未测 |
