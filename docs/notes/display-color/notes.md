@@ -1,7 +1,7 @@
 # PD2172F GSI 显示颜色模式修复（KernelSU 模块）
 
 日期：2026-12-11 ~ 2026-12-17
-状态：已完成；模块已安装并在设备运行，三档切换实机验证通过（重启自启未测）。
+状态：已完成；模块已安装并在设备运行，三档切换与重启自启实机验证通过。
 
 ## 结论
 
@@ -34,6 +34,43 @@ crDroid 13.1 GSI（Android 17）在 iQOO 9 Pro（PD2172F）上默认画面绿/�
 实机已验证 `settings put system display_color_mode 0/1/2` 分别切到
 `irisConfig -get 516 1 0` → `get 4 4` / `get 13 13` / `get 28 28`，
 物理屏观感随之变化；设置界面切换也会写入 setting 并被 daemon 捕获。
+
+## 开机时序与竞态修复（2026-12-17 补）
+
+两个开机问题，独立于色域直通本身：
+
+### 1. 开机短暂 1440×3200（“4K”闪烁）
+
+- DMS 持久化的用户首选模式是 `1440 3200 120`（`cmd display
+  get-user-preferred-display-mode 0`、`display-manager-state.xml` 里的
+  `resolution-width/height/refresh-rate`），开机先按它出图。
+- phh TrebleApp 在 `BOOT_COMPLETED` 启动 `EntryService`；`Misc.startup()`
+  （`Misc.kt:471`）注册监听后主动对每个 key 调用
+  `onSharedPreferenceChanged`，其中 `key_misc_display_fps=0` 走到
+  `spListener$lambda$0` → `Misc.forceFps(0, true)`，直接让 SurfaceFlinger
+  用 mode index 0 = 1080×2400@120；不走 DMS 持久化，所以每次开机重复出现，
+  且与颜色模块无关（颜色模块只写 Iris）。
+- 修复：`su -c 'cmd display set-user-preferred-display-mode 1080 2400 120 0 true'`
+  （直接用 `adb shell` 会因 SettingsProvider 包归属校验报
+  `SecurityException: Package android does not belong to 2000`，必须经 `su`）。
+  持久化后 `display-manager-state.xml` 变为 1080×2400；重启日志里
+  `IRIS_LOG` 首次 timing 就是 `1080x2400@120`，WindowManager 也是
+  1080×2400。回退可用 `cmd display clear-user-preferred-display-mode 0`。
+
+### 2. daemon 启动竞态
+
+- 开机时 daemon 早于 settings 服务启动，`cmd settings get` 输出
+  `cmd: Can't find service: settings`；旧实现把它当成 0（自然色）应用，且之后
+  只在 settings 文件 mtime 变化时重读，于是重启前若是增强/饱和色会一直停在自然色。
+- 修复（`DisplayColor.java`）：`readSetting()` 返回 `Integer`，读取失败返回
+  `null`；启动阶段每 2 秒重试直到拿到真实值（`null` 输出仍表示未设置 → 0）；
+  15 秒校验时同时重读 setting 兜底，读取失败保留上次已知值。
+- 验证：先把 `display_color_mode` 设为 2 再重启，日志为
+  `starting` → `settings service not ready, retrying` → `initial
+  display_color_mode=2 -> iris mode=28`，开机后 `irisConfig -get 516 1 0`
+  直接是 `get 28 28`。
+- 已知限制：settings 服务就绪前（实测约 6 秒）面板保持 vendor 默认 Iris mode 1，
+  就绪后立即切到用户档位。
 
 ## 调研与排除的路线
 
