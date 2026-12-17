@@ -19,8 +19,9 @@ Pixelworks Iris 的 `irisConfig -configure 516 1 <mode>` 才能切面板色域�
 
 模块的 root daemon 轮询 `/data/system/users/0/settings_system.xml` 的修改时间，
 发现 `display_color_mode` 变化时调用
-`/vendor/bin/irisConfig -configure 516 1 <mode>`；开机时按当前设置应用，
-并每 15 秒校验一次 Iris 当前 mode，被 vendor 重置时自动补回。
+`/vendor/bin/irisConfig -configure 516 1 <mode>`；开机时等待 settings 服务就绪后
+按当前设置应用（读取失败不会冒充 0），并每 15 秒重读设置、校验一次 Iris 当前 mode，
+被 vendor 重置时自动补回。
 
 ## 构建与安装
 
@@ -55,3 +56,5 @@ D8=/path/to/android-sdk/build-tools/37.0.0/d8 \
 - 「自动调节」没有对应原厂逻辑，按自然色（mode 4）兜底。
 - daemon 每 15 秒校验一次，若 vendor 服务在两次校验之间改了 Iris mode，
   最多约 15 秒恢复。
+- 开机时 settings 服务晚于 daemon 启动，就绪前面板保持 vendor 默认 Iris mode
+  （实测约 6 秒），就绪后立即切到用户档位。

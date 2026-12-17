@@ -35,6 +35,7 @@ public class DisplayColor {
     private static final long POLL_MS = 250;
     private static final long VERIFY_MS = 15000;
     private static final long RETRY_MS = 2000;
+    private static final long WAIT_LOG_MS = 15000;
 
     private static final SimpleDateFormat TS = new SimpleDateFormat("MM-dd HH:mm:ss");
 
@@ -110,7 +111,14 @@ public class DisplayColor {
         return -1;
     }
 
-    private static int readSettingViaCmd() {
+    /**
+     * Read display_color_mode from the settings provider.
+     *
+     * Returns null when the settings service is not reachable yet (for example
+     * early at boot, when "cmd settings get" prints
+     * "cmd: Can't find service: settings"), and 0 when the setting is unset.
+     */
+    private static Integer readSetting() {
         Process p = null;
         try {
             ProcessBuilder pb = new ProcessBuilder(
@@ -120,13 +128,15 @@ public class DisplayColor {
             BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
             String line = br.readLine();
             p.waitFor();
-            if (line == null) return 0;
+            if (line == null) return null;
             line = line.trim();
             if (line.isEmpty() || line.equals("null")) return 0;
             return Integer.parseInt(line);
         } catch (Throwable t) {
-            log("cmd settings error: " + t);
-            return 0;
+            if (!(t instanceof NumberFormatException)) {
+                log("cmd settings error: " + t);
+            }
+            return null;
         } finally {
             if (p != null) {
                 try { p.destroy(); } catch (Throwable ignored) {}
@@ -146,12 +156,33 @@ public class DisplayColor {
 
         File settingsFile = new File(SETTINGS_FILE);
         long lastMtime = settingsFile.lastModified();
-        int setting = readSettingViaCmd();
+
+        // At boot the settings service may not be registered yet. Keep retrying
+        // instead of assuming mode 0, otherwise a Boosted/Saturated user gets
+        // stuck in Natural until the next setting change.
+        int setting = -1;
+        long lastWaitLog = 0;
+        while (System.currentTimeMillis() < endAt) {
+            Integer v = readSetting();
+            if (v != null) {
+                setting = v;
+                break;
+            }
+            long now = System.currentTimeMillis();
+            if (now - lastWaitLog >= WAIT_LOG_MS) {
+                log("settings service not ready, retrying");
+                lastWaitLog = now;
+            }
+            sleep(RETRY_MS);
+        }
+        if (setting < 0) {
+            log("settings service unavailable, giving up");
+            return;
+        }
         int desired = mapColorMode(setting);
         log("initial " + SETTING + "=" + setting + " -> iris mode=" + desired);
 
         boolean irisReady = false;
-        int lastSetting = setting;
         long lastVerify = 0;
 
         while (System.currentTimeMillis() < endAt) {
@@ -166,33 +197,34 @@ public class DisplayColor {
                 if (cur != desired) {
                     applyMode(desired);
                 }
-                lastSetting = setting;
                 lastVerify = System.currentTimeMillis();
             }
 
             boolean changed = false;
             long mtime = settingsFile.lastModified();
-            if (mtime != lastMtime) {
+            boolean fileChanged = mtime != lastMtime;
+            if (fileChanged) {
                 lastMtime = mtime;
-                int newSetting = readSettingViaCmd();
-                if (newSetting != lastSetting) {
-                    setting = newSetting;
-                    lastSetting = newSetting;
+            }
+
+            long now = System.currentTimeMillis();
+            boolean verifyDue = now - lastVerify >= VERIFY_MS;
+            if (fileChanged || verifyDue) {
+                Integer newSetting = readSetting();
+                if (newSetting != null && newSetting.intValue() != setting) {
+                    setting = newSetting.intValue();
                     desired = mapColorMode(setting);
                     log("setting " + SETTING + "=" + setting + " -> iris mode=" + desired);
                     changed = true;
                 }
             }
 
-            long now = System.currentTimeMillis();
-            if (changed || now - lastVerify >= VERIFY_MS) {
+            if (changed || verifyDue) {
                 int cur = readIrisMode();
-                if (changed || cur != desired) {
-                    if (cur == desired) {
-                        log("iris already at mode=" + desired);
-                    } else {
-                        applyMode(desired);
-                    }
+                if (cur != desired) {
+                    applyMode(desired);
+                } else if (changed) {
+                    log("iris already at mode=" + desired);
                 }
                 lastVerify = now;
             }
