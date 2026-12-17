@@ -9,9 +9,10 @@
 #   prepare-inputs -> font-patch -> gsi-adapt -> recovery-patch -> boot-patch
 #   -> ota2fastboot
 #
-# The UDFPS fix KernelSU module and the Xposed modules (auto-brightness and
-# dual-cell battery info) are built as separate steps once resources are ready
-# (all are installed after flashing, not baked into the OTA).
+# The KernelSU modules (UDFPS fix and display color mode fix) and the Xposed
+# modules (auto-brightness and dual-cell battery info) are built as separate
+# steps once resources are ready (all are installed after flashing, not baked
+# into the OTA).
 #
 # Copy it, or keep your own variant outside the repository, when your device,
 # OTA, GSI or font differ. Every value can be overridden from the environment;
@@ -73,6 +74,11 @@ GSI_ADAPT_KEYSTORE="${GSI_ADAPT_KEYSTORE:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo
 # is not part of the OTA/--overrides chain.
 UDFPS_MODULE_BUILD="${UDFPS_MODULE_BUILD:-modules/kernelsu/pd2172f-udfps/build.sh}"
 UDFPS_MODULE_D8="${UDFPS_MODULE_D8:-${D8:-}}"
+
+# Display color mode fix KernelSU module: pure Java daemon, no firmware inputs.
+# Its zip lands in resources/display-color-fix/ and is installed after flashing.
+DISPLAY_COLOR_MODULE_BUILD="${DISPLAY_COLOR_MODULE_BUILD:-modules/kernelsu/pd2172f-display-color/build.sh}"
+DISPLAY_COLOR_MODULE_D8="${DISPLAY_COLOR_MODULE_D8:-${D8:-}}"
 
 # Xposed modules: plain installable APKs built offline against the libxposed
 # stubs. Each lands in its own resources/<name>/ dir and is installed after
@@ -174,30 +180,34 @@ else
     say "build-device: some inputs are missing; run ./dev/prepare-inputs.sh"
 fi
 
-# Build the KernelSU module once resources are ready. It needs javac + d8; if
+# Build a KernelSU module once resources are ready. It needs javac + d8; if
 # the toolchain is absent, warn and continue rather than blocking the OTA build.
-build_udfps_module() {
-  if [[ ! -f "$UDFPS_MODULE_BUILD" ]]; then
-    say "build-device: UDFPS module script not found: $UDFPS_MODULE_BUILD (skipping)"
+# Usage: build_kernelsu_module <label> <build-script> <d8>
+build_kernelsu_module() {
+  local label="$1"
+  local script="$2"
+  local d8="${3:-d8}"
+  if [[ ! -f "$script" ]]; then
+    say "build-device: $label module script not found: $script (skipping)"
     return
   fi
   if ! command -v javac >/dev/null; then
-    say "build-device: javac not found; skipping UDFPS module build"
+    say "build-device: javac not found; skipping $label module build"
     return
   fi
-  local d8="${UDFPS_MODULE_D8:-d8}"
   if ! command -v "$d8" >/dev/null; then
-    say "build-device: d8 not found (set UDFPS_MODULE_D8 or D8); skipping UDFPS module build"
+    say "build-device: d8 not found (set D8 or the module's D8 override); skipping $label module build"
     return
   fi
-  say "build-device: building UDFPS fix KernelSU module"
-  D8="$d8" "$UDFPS_MODULE_BUILD"
+  say "build-device: building $label KernelSU module"
+  D8="$d8" "$script"
 }
 
 if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
-  build_udfps_module
+  build_kernelsu_module "UDFPS fix" "$UDFPS_MODULE_BUILD" "$UDFPS_MODULE_D8"
+  build_kernelsu_module "display color mode fix" "$DISPLAY_COLOR_MODULE_BUILD" "$DISPLAY_COLOR_MODULE_D8"
 else
-  say "build-device: --dry-run, skipping UDFPS module build"
+  say "build-device: --dry-run, skipping KernelSU module builds"
 fi
 
 # Build an Xposed module. Unlike the UDFPS module it also needs aapt2 and

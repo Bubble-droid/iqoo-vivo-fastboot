@@ -132,7 +132,13 @@ collect_module_outputs() {
     modules/kernelsu/pd2172f-udfps/daemon.log \
     modules/kernelsu/pd2172f-udfps/daemon.log.1 \
     modules/kernelsu/pd2172f-udfps/crash.log \
-    modules/kernelsu/pd2172f-udfps/daemon.crashes; do
+    modules/kernelsu/pd2172f-udfps/daemon.crashes \
+    modules/kernelsu/pd2172f-display-color/dex/displaycolor.jar \
+    modules/kernelsu/pd2172f-display-color/daemon.pid \
+    modules/kernelsu/pd2172f-display-color/daemon.log \
+    modules/kernelsu/pd2172f-display-color/daemon.log.1 \
+    modules/kernelsu/pd2172f-display-color/crash.log \
+    modules/kernelsu/pd2172f-display-color/daemon.crashes; do
     add_path "$path"
   done
   add_path modules/xposed/pd2172f-brightness/build
@@ -146,6 +152,8 @@ collect_module_outputs() {
       -name 'pd2172f-brightness-*.apk*' -type f -print0 2>/dev/null || true
     find resources/battery-fix -maxdepth 1 \
       -name 'pd2172f-battery-*.apk*' -type f -print0 2>/dev/null || true
+    find resources/display-color-fix -maxdepth 1 \
+      -name 'pd2172f-display-color-*.zip' -type f -print0 2>/dev/null || true
   )
 }
 
