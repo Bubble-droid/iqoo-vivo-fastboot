@@ -20,8 +20,7 @@ daemon 只转发同时满足以下条件的触摸，其余触摸静默忽略：�
 - 落点在运行时 `config_udfps_sensor_props` 定义的传感器圆内（物理像素）。
   启动时用 `cmd overlay lookup android android:array/config_udfps_sensor_props` 读取；
   可用环境变量 `UDFPS_SENSOR_PROPS=x,y,r` 覆盖。
-- 亮屏：`dumpsys power` 的 `mWakefulness=Awake`。
-- 且处于以下任一界面：
+- 亮屏且处于以下任一界面：
   - 锁屏显示中（`dumpsys window` 的 `isKeyguardShowing=true`）；
   - Settings 指纹录入界面在前台（`mFocusedApp` 为 `com.android.settings`，类名包含
     `FingerprintEnroll`）；
@@ -29,10 +28,12 @@ daemon 只转发同时满足以下条件的触摸，其余触摸静默忽略：�
     且 `Eligible` 含 `modality 2` 的指纹传感器 ID；或 `dumpsys fingerprint` 的
     `Current operation` 是运行中（`State: 2`）的 `FingerprintAuthenticationClient`
     （Settings 指纹验证界面走这条路径，此时 `CurrentSession` 可能为 null）。
+- 或熄屏且未处于口袋检测状态：`dumpsys pocket` 的 `isDeviceInPocket` 为 `false`。
+  读不到口袋检测状态时不放行。
 
-录入在 Settings 中本来就不在锁屏状态，因此判断条件是“亮屏 &&（锁屏 || 录入界面 ||
-指纹验证会话）”。每个触摸在首帧有效坐标时只判定一次；圆外按压不产生 DOWN，也不会
-产生孤立的 UP；已转发 DOWN 的触摸即使随后滑出区域，仍会补发 UP 以闭合 HAL 序列。
+亮屏录入/验证与熄屏解锁共用这条门控。每个触摸在首帧有效坐标时只判定一次；圆外按压
+不产生 DOWN，也不会产生孤立的 UP；已转发 DOWN 的触摸即使随后滑出区域，仍会补发 UP
+以闭合 HAL 序列。
 
 ## ⚠️ 原厂指纹图标位置偏低
 
@@ -115,7 +116,9 @@ daemon 输出写到模块目录的 `daemon.log`，只记录已转发的 DOWN/UP�
 1. 设置 → 指纹录入，按**图标中心区域**多次，应能完成录入。
 2. `dumpsys fingerprint | grep count`，录入后应为 1。
 3. 锁屏亮屏后按同一区域，应解锁。
-4. 在普通应用界面或传感器区域外按压，`daemon.log` 不应新增 DOWN/UP。
+4. 熄屏且 `dumpsys pocket` 的 `isDeviceInPocket=false` 时按同一区域，应解锁；
+   口袋检测激活时不转发。
+5. 在普通应用界面或传感器区域外按压，`daemon.log` 不应新增 DOWN/UP。
 
 ## 回滚
 
@@ -125,10 +128,12 @@ daemon 输出写到模块目录的 `daemon.log`，只记录已转发的 DOWN/UP�
 ## 已知限制
 
 - 依赖原厂 `fpui.dex` 的内部类名 `H1.c`（混淆名），固件大版本更新后可能失效，需重新提取并核对。
-- 首帧 `(0,0)` 误触发已过滤；传感器圆外与未处于录入/验证界面的触摸也会被静默忽略。
-  若门控后仍误触，检查 `daemon.log` 的 DOWN/UP 坐标与当时的 `dumpsys` 状态。
-- 门控依赖 `dumpsys power` / `window` / `biometric` / `fingerprint` 的输出格式和运行时
-  overlay；传感器几何读取失败时 daemon 会重试后退出，指纹会话解析失败按不放行处理。
-  按压传感器区域时状态查询会带来约 0.2s 延迟。
+- 首帧 `(0,0)` 误触发已过滤；传感器圆外、亮屏但未处于锁屏/录入/验证界面，或熄屏但
+  口袋检测状态未知/激活时的触摸会被静默忽略。若门控后仍误触，检查 `daemon.log` 的
+  DOWN/UP 坐标与当时的 `dumpsys` 状态。
+- 门控依赖 `dumpsys power` / `window` / `biometric` / `fingerprint` / `pocket`
+  的输出格式和运行时 overlay；传感器几何读取失败时 daemon 会重试后退出，
+  口袋检测状态或指纹会话解析失败按不放行处理。按压传感器区域时状态查询会带来
+  约 0.2s 延迟。
 - daemon 异常退出会自动重启并记录到 `crash.log`；若反复重启，模块描述会显示
   `restarted xN`，请检查该日志。

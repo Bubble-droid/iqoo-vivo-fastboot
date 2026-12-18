@@ -16,10 +16,11 @@ import java.util.regex.*;
  * detects real finger DOWN/UP, and immediately calls the HAL's
  * sendCommandWithBundle(32534, state, 0, "x y") with the real coordinates.
  *
- * Only touches inside the runtime UDFPS sensor circle are forwarded, and only
- * while the screen is on and either the keyguard is showing, a fingerprint
- * verification session is active, or the Settings fingerprint enrollment UI is
- * in the foreground. Everything else is ignored silently.
+ * Only touches inside the runtime UDFPS sensor circle are forwarded: while the
+ * screen is on and either the keyguard is showing, a fingerprint verification
+ * session is active, or the Settings fingerprint enrollment UI is in the
+ * foreground; or while the screen is off and pocket detection is not active.
+ * Everything else is ignored silently.
  *
  * Usage:
  *   CLASSPATH=autoenroll.jar:fpui.dex app_process /system/bin AutoEnroll [seconds]
@@ -53,6 +54,8 @@ public class AutoEnroll {
     static final Pattern FOCUSED_ACTIVITY =
             Pattern.compile("ActivityRecord\\{[^}]*?\\s+u\\d+\\s+(\\S+)");
     static final Pattern OPERATION_STATE = Pattern.compile("State:\\s*(\\d+)");
+    static final Pattern POCKET_IN =
+            Pattern.compile("\"?isDeviceInPocket\"?\\s*[:=]\\s*(true|false)");
 
     public static void main(String[] args) {
         int seconds = args.length > 0 ? Integer.parseInt(args[0]) : 0;
@@ -191,18 +194,23 @@ public class AutoEnroll {
         final boolean keyguardLocked;
         final String focusedComponent;
         final boolean fingerprintAuthActive;
+        final boolean pocketStateKnown;
+        final boolean deviceInPocket;
 
         DeviceState(boolean screenOn, boolean keyguardLocked,
-                    String focusedComponent, boolean fingerprintAuthActive) {
+                    String focusedComponent, boolean fingerprintAuthActive,
+                    boolean pocketStateKnown, boolean deviceInPocket) {
             this.screenOn = screenOn;
             this.keyguardLocked = keyguardLocked;
             this.focusedComponent = focusedComponent;
             this.fingerprintAuthActive = fingerprintAuthActive;
+            this.pocketStateKnown = pocketStateKnown;
+            this.deviceInPocket = deviceInPocket;
         }
 
         boolean allowsForwarding() {
             if (!screenOn) {
-                return false;
+                return pocketStateKnown && !deviceInPocket;
             }
             return keyguardLocked || fingerprintAuthActive
                     || isFingerprintEnrollUi(focusedComponent);
@@ -294,7 +302,9 @@ public class AutoEnroll {
                     "/mFocusedApp=/{print; f=1} k && f {exit}'; " +
                     "/system/bin/dumpsys biometric 2>/dev/null; " +
                     "/system/bin/dumpsys fingerprint 2>/dev/null; " +
-                    "else echo SCREEN=0; fi");
+                    "else echo SCREEN=0; " +
+                    "/system/bin/dumpsys pocket 2>/dev/null; " +
+                    "fi");
             DeviceState state = parseState(lines);
             return state != null && state.allowsForwarding();
         } catch (Throwable t) {
@@ -333,6 +343,8 @@ public class AutoEnroll {
         Set<Integer> fingerprintIds = new HashSet<>();
         String sessionLine = null;
         boolean fingerprintServiceAuthActive = false;
+        boolean pocketStateKnown = false;
+        boolean deviceInPocket = false;
         for (String raw : lines) {
             String line = raw.trim();
             if (line.equals("SCREEN=1")) {
@@ -347,6 +359,12 @@ public class AutoEnroll {
                 sessionLine = line;
             } else if (line.startsWith("Current operation:")) {
                 fingerprintServiceAuthActive = isFingerprintAuthOperation(line);
+            } else if (line.contains("isDeviceInPocket")) {
+                Matcher pocketMatcher = POCKET_IN.matcher(line);
+                if (pocketMatcher.find()) {
+                    pocketStateKnown = true;
+                    deviceInPocket = "true".equals(pocketMatcher.group(1));
+                }
             } else if (line.startsWith("ID(")) {
                 Matcher idMatcher = SENSOR_ID.matcher(line);
                 Matcher modMatcher = MODALITY.matcher(line);
@@ -363,7 +381,7 @@ public class AutoEnroll {
         boolean fingerprintAuthActive = fingerprintServiceAuthActive
                 || isFingerprintSessionActive(sessionLine, fingerprintIds);
         return new DeviceState(screenOn, keyguardLocked, focusedComponent,
-                fingerprintAuthActive);
+                fingerprintAuthActive, pocketStateKnown, deviceInPocket);
     }
 
     static boolean isFingerprintAuthOperation(String line) {

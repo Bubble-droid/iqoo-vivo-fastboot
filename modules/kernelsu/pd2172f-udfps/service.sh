@@ -5,9 +5,10 @@
 # detects real finger DOWN/UP inside the runtime UDFPS sensor area, and forwards
 # them to the vivo fingerprint HAL via sendCommandWithBundle(32534, ...) only
 # while the screen is awake and the keyguard, Settings enrollment UI, or a
-# fingerprint authentication session is active. Other touches are ignored
-# silently. This restores both enrollment and unlock on the GSI, where no
-# vendor FingerprintUI sends cmd 32534.
+# fingerprint authentication session is active, or while the screen is off and
+# pocket detection is not active. Other touches are ignored silently. This
+# restores both enrollment and unlock on the GSI, where no vendor
+# FingerprintUI sends cmd 32534.
 
 MODDIR=${0%/*}
 DAEMON_JAR="$MODDIR/dex/autoenroll.jar"
