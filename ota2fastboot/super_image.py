@@ -16,11 +16,14 @@ from .sparse import read_sparse_head
 from .util import run
 
 
-def lp_metadata(path: Path, log: Log) -> dict:
+def lp_metadata(path: Path, log: Log, temp_dir: Path | None = None) -> dict:
     want = METADATA_SIZE * (METADATA_SLOTS + 1) + BLOCK * 8
     head = read_sparse_head(path, want)
     handle = tempfile.NamedTemporaryFile(
-        prefix="super-head-", suffix=".img", dir=str(path.parent), delete=False
+        prefix="super-head-",
+        suffix=".img",
+        dir=str(temp_dir) if temp_dir else str(path.parent),
+        delete=False,
     )
     head_path = Path(handle.name)
     try:

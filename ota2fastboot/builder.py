@@ -56,6 +56,13 @@ from .verify import fsck_images, verify_avb
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def tmp_root() -> Path:
+    """Return the shared scratch root for ota2fastboot, creating it on demand."""
+    root = REPO_ROOT / "build" / "tmp" / "ota2fastboot"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
 @dataclass
 class SuperPlan:
     sizes: dict[str, int]
@@ -133,7 +140,7 @@ def _output_dir(args: argparse.Namespace, package: Path) -> tuple[Path, str]:
             raise ToolError("OTA metadata lacks post-version")
         if name in {".", ".."} or Path(name).name != name or "\0" in name:
             raise ToolError(f"invalid OTA post-version: {name!r}")
-        out = REPO_ROOT / "build" / f"{name}-fastboot"
+        out = REPO_ROOT / "build" / "out" / "ota" / f"{name}-fastboot"
     out = out.resolve()
     try:
         display_out = out.relative_to(REPO_ROOT).as_posix()
@@ -469,7 +476,7 @@ def assemble_super(
         log("  not reusing super.img: a partition image changed in this build")
     if args.reuse_super and allow_reuse and super_path.is_file():
         try:
-            candidate = lp_metadata(super_path, log)
+            candidate = lp_metadata(super_path, log, tmp_root())
         except ToolError as error:
             log(f"  cannot reuse super.img: {error}")
             candidate = {}
@@ -498,7 +505,7 @@ def assemble_super(
             super_tmp,
             log,
         )
-        super_parts = lp_metadata(super_tmp, log)
+        super_parts = lp_metadata(super_tmp, log, tmp_root())
         expanded = probe_sparse_device_size(super_tmp)
         if expanded is not None and expanded != plan.device_size:
             raise ToolError(
@@ -582,7 +589,7 @@ def verify_chain(
 
     if not getattr(args, "keep_avb", False):
         log("  checking the unmodified OTA images; the chain is re-signed afterwards")
-    results = verify_avb(out, avb_files, avb_targets, log)
+    results = verify_avb(out, avb_files, avb_targets, log, temp_dir=tmp_root())
     failed = [name for name, ok in results.items() if not ok]
     if failed:
         raise ToolError("AVB verification failed: " + ", ".join(failed))
@@ -1034,7 +1041,7 @@ def _run(
             overrides_plan,
             raw_parts,
             plan.sizes,
-            raw_dir,
+            tmp_root(),
             log,
             grow=not getattr(args, "no_grow_overrides", False),
             device_size=plan.device_size,
@@ -1160,6 +1167,7 @@ def _run(
             recovery_size=recovery.partition_size if recovery else None,
             boot=boot is not None,
             boot_size=boot.partition_size if boot else None,
+            temp_dir=tmp_root(),
         )
         if overrides_report:
             avb_patch["overrides"] = overrides_report

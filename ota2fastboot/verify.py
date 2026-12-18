@@ -46,11 +46,14 @@ def verify_avb(
     files: dict[str, Path],
     targets: list[tuple[str, Path]],
     log: Log,
+    temp_dir: Path | None = None,
 ) -> dict[str, bool]:
     if command_missing("avbtool"):
         log("avbtool not found; AVB verification skipped")
         return {}
-    stage = Path(tempfile.mkdtemp(prefix="avb-", dir=str(staging)))
+    stage = Path(
+        tempfile.mkdtemp(prefix="avb-", dir=str(temp_dir) if temp_dir else str(staging))
+    )
     results: dict[str, bool] = {}
     try:
         for name, path in files.items():

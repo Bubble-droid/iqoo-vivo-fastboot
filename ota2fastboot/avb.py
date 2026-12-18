@@ -1537,6 +1537,7 @@ def resign_chain(
     recovery_size: int | None = None,
     boot: bool = False,
     boot_size: int | None = None,
+    temp_dir: Path | None = None,
 ) -> dict:
     """Re-sign the AVB chain with *key*, keeping verity enabled.
 
@@ -1554,6 +1555,7 @@ def resign_chain(
     if not key.is_file():
         raise ToolError(f"AVB key not found: {key}")
     out = out_fw.parent
+    temp_dir = temp_dir or out
     avb_dir = out / "avb"
     avb_dir.mkdir(exist_ok=True)
     public_key = avb_dir / "custom.avbpubkey"
@@ -1678,7 +1680,9 @@ def resign_chain(
     ]
     if not chains:
         raise ToolError("vbmeta.img has no chain descriptors")
-    with tempfile.TemporaryDirectory(prefix="avb-keys-", dir=str(out)) as tmp:
+    with tempfile.TemporaryDirectory(
+        prefix="avb-keys-", dir=str(temp_dir) if temp_dir else str(out)
+    ) as tmp:
         args = [
             "make_vbmeta_image",
             "--output",
@@ -1714,7 +1718,9 @@ def resign_chain(
     # Verify what we produced.  avbtool resolves chained images by name in the
     # directory of the top-level vbmeta, so stage symlinks for the firmware
     # images and for the logical partitions extracted from super.
-    with tempfile.TemporaryDirectory(prefix="avb-verify-", dir=str(out)) as stage:
+    with tempfile.TemporaryDirectory(
+        prefix="avb-verify-", dir=str(temp_dir) if temp_dir else str(out)
+    ) as stage:
         stage_path = Path(stage)
         for path in out_fw.glob("*.img"):
             link = stage_path / path.name
