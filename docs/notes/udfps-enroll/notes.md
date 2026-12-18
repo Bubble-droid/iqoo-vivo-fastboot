@@ -158,8 +158,41 @@ kprobe 补充：按压时 `qbt_touch_report_event`=697、`qbt_gpio_isr`=0、
    - `TRACKING_ID != -1` = DOWN，`== -1` = UP。
 4. DOWN/UP 时同进程反射调用
    `H1.c.b(32534, state, 0, "px py")`，坐标 = 原始值 / 7.68（物理 1440×3200）。
-5. 过滤首帧 `(0,0)` 误触发（`x>0 && y>0`）。
+5. 过滤首帧 `(0,0)` 误触发（`x>0 && y>0`）；2026-12-18 起另加传感器区域与界面状态门控。
 6. `seconds<=0` 时常驻，供 KernelSU `service.sh` 开机自启。
+
+### 触摸区域与状态门控（2026-12-18）
+
+旧版 daemon 会转发主触摸屏上的所有单指按压，导致任意界面、任意位置的触摸都向 HAL 发
+32534。新版改为只转发同时满足以下条件的触摸，其余静默忽略（不调 HAL、不写逐次日志）：
+
+- 落点在运行时 `config_udfps_sensor_props` 的传感器圆内：启动时执行
+  `cmd overlay lookup android android:array/config_udfps_sensor_props`，当前设备为
+  `720 2500 127`（物理像素）；可用环境变量 `UDFPS_SENSOR_PROPS=x,y,r` 覆盖。
+  几何读取失败时每 2s 重试，30 次后退出。
+- 亮屏：`dumpsys power` 首行 `mWakefulness=Awake`。
+- 且满足任一：
+  - 锁屏：`dumpsys window` 的 `isKeyguardShowing=true`；
+  - Settings 指纹录入前台：`mFocusedApp` 包名为 `com.android.settings`，类名含
+    `FingerprintEnroll`（实测设备上同时有旧版 `FingerprintEnroll` 与
+    `FingerprintEnrollmentV2Activity`）；
+  - 指纹验证会话：`dumpsys biometric` 的 `CurrentSession` 非 null、未取消、
+    `BiometricRequested: true`，且 `Eligible` 含 `modality 2` 的传感器 ID
+    （当前设备指纹传感器为 `ID(0)`，人脸为 `ID(1008)` modality 8）；或
+    `dumpsys fingerprint` 的 `Current operation` 为 `State: 2` 的
+    `FingerprintAuthenticationClient`（Settings 已录入指纹的验证界面走此路径，
+    `CurrentSession` 为 null，1.1.0 因此漏放行，1.1.1 补上）。
+- 录入发生在 Settings 中、不在锁屏，所以条件是“亮屏 &&（锁屏 || 录入界面 || 验证会话）”，
+  不能要求录入时也必须锁屏。
+- 每个触摸在首帧有效坐标时判定一次；圆外按压不产生 DOWN，未发送 DOWN 的触摸不发送 UP；
+  已发送 DOWN 的触摸滑出区域后仍补发 UP。
+- 只在按压瞬间同步查询状态，不常驻轮询；单次按压增加约 0.2s 状态查询延迟。
+
+主机侧临时测试类覆盖几何解析、圆边界、状态解析、取消/仅人脸/仅凭证会话拒绝、录入界面
+匹配、指纹服务 `FingerprintAuthenticationClient` 运行态判定等 30 项，全部通过；模块
+离线构建通过。2026-12-18 已安装 1.1.0 到设备并完成实机门控验证，随后补上 Settings
+验证界面路径并以 1.1.1 实机验证通过，另用 Authenticator 的 BiometricPrompt 实机验证
+`CurrentSession` 指纹会话路径（详见第 7 节）。
 
 ### 原厂命令语义（实测）
 
@@ -219,6 +252,47 @@ Bubbles: handleKeyguardOrDreamChange keyguardShowing=false
 NearbySharing: Screen is unlocked
 ```
 
+### 触摸门控实机验证（2026-12-18，1.1.0）
+
+- 安装：`ksud module install` 后重启，active 模块为 `1.1.0 / versionCode 2`；
+  `autoenroll.jar`、`fpui.dex`、`service.sh` 摘要与构建 zip 一致；daemon PID 正常，
+  日志输出 `sensor center=(720,2500) radius=127 px` 与 `LISTENING forever...`。
+- 锁屏亮屏：传感器内物理触摸被转发（日志 #1~#8）并成功解锁；锁屏下用 `sendevent`
+  注入区域外坐标 `raw=(2000,4000)`，日志无对应 DOWN/UP。
+- 普通应用（Launcher 前台）：`sendevent` 注入传感器内坐标 `raw=(5530,19200)`
+  （物理 `720,2500`），日志不增长，daemon 未调用 HAL。
+- Settings 指纹录入界面（`FingerprintEnrollEnrolling` 前台）：注入区域外坐标
+  `raw=(1000,22000)` 日志不增长；注入传感器内坐标 `raw=(5530,19200)` 新增
+  DOWN/UP #9，发送 `32534 extras=0/1 bundle="720 2500" rc=0`。退出后
+  `dumpsys fingerprint` 仍为 `count=2`、`Fps state: 0`，未完成新指纹录入。
+- 休眠熄屏：`KEYCODE_SLEEP` 后注入传感器内坐标，日志保持 40 行不增长。
+- 主机侧解析/判定测试 30 项与离线构建通过。
+
+### Settings 指纹验证修复与验证（2026-12-18，1.1.1）
+
+- 1.1.0 实机反馈：Settings 已录入指纹的验证界面按压传感器无反应。检查发现该界面
+  `dumpsys biometric` 为 `CurrentSession: null`，而 `dumpsys fingerprint` 为
+  `Current operation: {[20] ...FingerprintAuthenticationClient, ...}, State: 2`、
+  `Fps state: 4`。
+- 修复：`AutoEnroll.java` 增加 `dumpsys fingerprint` 的 `Current operation` 解析，
+  仅认 `FingerprintAuthenticationClient` 且 `State: 2`；版本 `1.1.1 / versionCode 3`。
+- 安装 1.1.1 并重启，active 模块为 `1.1.1 / versionCode 3`，daemon PID 3369 正常；
+  进入 Settings 指纹验证界面确认 `FingerprintAuthenticationClient State: 2`。用户按压传感器
+  后验证成功，`dumpsys fingerprint` 记录
+  `authEndedFor(... requestId=3, wasSuccessful=true)`，daemon 日志 #6~#10 为本次
+  验证期间的转发。
+- 验证结束后 `Fps state: 0`、`Current operation: null`；在 Settings 页面注入传感器内
+  坐标 `raw=(5530,19200)`，日志保持 56 行不增长。指纹数量仍为 `count=2`。
+- 应用内 BiometricPrompt 验证（Authenticator `PrivacyScreenLockActivity`）：前台
+  `mCurrentFocus=Window{... BiometricPrompt}`，`dumpsys biometric` 为
+  `CurrentSession: State: 3, ..., BiometricRequested: true, ..., Eligible:{0 }, ...`；
+  区域外注入 `raw=(1000,22000)` 日志保持 248 行不增长。用户物理按压传感器后验证成功，
+  daemon 日志新增 #62（`raw=(5620,19159) px=(732,2495)`，发送
+  `32534 extras=0/1 rc=0`），`dumpsys fingerprint` 记录
+  `authEndedFor(... requestId=6, wasSuccessful=true)`，弹框关闭、`CurrentSession: null`、
+  `Fps state: 0`。随后在普通页面注入传感器内坐标 `raw=(5530,19200)`，日志保持 252 行
+  不增长；指纹数量仍为 `count=2`。
+
 ---
 
 ## 8. 交付形态
@@ -229,7 +303,8 @@ NearbySharing: Screen is unlocked
   supervisor 在 daemon 异常退出后记录 `crash.log` 并自动重启，状态写到
   `module.prop` 的 `description` 开头（`[running, PID N]` / `[stopped, ...]` /
   `restarted xN`），KernelSU Manager 可直接看到。
-- `daemon/AutoEnroll.java`：已验证源码；DOWN 事件在 `SYN_REPORT` 帧末发送，避免坐标错位。
+- `daemon/AutoEnroll.java`：DOWN 事件在 `SYN_REPORT` 帧末发送，避免坐标错位；
+  只转发传感器圆内且处于亮屏锁屏 / Settings 指纹录入 / 指纹验证会话的触摸。
 - `build.sh`：编译 daemon + 从 `resources/udfps-fix/` 取 `fpui.dex` + 产出可安装 zip。
 - `dex/fpui.dex`：固件派生，**不入库**；由 `dev/prepare-inputs.sh` 从 release
   `build-inputs` 下载（锁定底包 `PD2172F_EX_A_15.3.19.0.W30.V000L1`），构建全程离线。
@@ -272,4 +347,6 @@ GSI 构建流程里的可选 `--tool` 回调（类似 `gsi-adapt`）自动注入
   描述里的 `restarted xN` 持续增长时应检查该日志。
 - `daemon.pid` 跨重启保留，启动判断必须校验 `/proc/<pid>/cmdline` 而不是只看 PID，
   否则重启后 PID 被复用会让整次开机跳过 daemon。
+- 门控依赖 `dumpsys power` / `window` / `biometric` / `fingerprint` 的输出格式；
+  传感器几何读取失败时 daemon 会重试后退出，指纹会话解析失败按不放行处理。
 - 不写任何分区、不改系统文件，仅运行时读 input + 调 HAL。
