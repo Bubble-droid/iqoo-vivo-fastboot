@@ -1,0 +1,174 @@
+# dev — 构建与维护脚本
+
+本目录放构建、输入准备、密钥、清理与 release 同步脚本。详细构建流程与
+`build/` 目录约定见 [构建目录与开发脚本](../docs/guide/zh/build.md)，
+release 镜像布局见 [releases/README.md](../releases/README.md)。
+
+| 脚本 | 用途 |
+| --- | --- |
+| [build-device.sh](#devbuild-devicesh) | 本机 PD2172F 示例封装：备齐输入，构建模块，串起工具链与 `ota2fastboot` |
+| [build-gsi.sh](#devbuild-gsish) | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 `tools/` 步骤 |
+| [prepare-inputs.sh](#devprepare-inputssh) | 备齐 `build/input/` 输入：从 OTA/GSI 提取或合成，下载并校验 `build-inputs` release |
+| [generate-keys.sh](#devgenerate-keyssh) | 生成本地 AVB 密钥、APK 签名 keystore 与 `identity.txt` |
+| [clean.sh](#devcleansh) | 清理可再生成的构建产物、临时目录与缓存 |
+| [release-sync.sh](#devrelease-syncsh) | 将 `releases/<tag>/` 镜像同步到 GitHub release，并签名移动 tag |
+| [release-archive.py](#devrelease-archivepy) | 创建、校验确定性 release 归档 |
+
+## 通用约定
+
+- 脚本从任意目录调用都会切到仓库根目录，也可在仓库根目录直接 `./dev/<脚本>` 运行。
+- 构建输入写入 `build/input/`，临时文件写入 `build/tmp/`，产物写入
+  `build/out/`；前两者 git 忽略，临时目录退出时清理。
+- 旧的 `.android/`、`resources/` 与 `build/<包名>/` 路径在输入目录不存在时
+  仍作兼容回退，新流程只写新布局。
+- 所有路径、机型和参数都可用环境变量覆盖；脚本不写死序列号或本机路径。
+- 密钥放在 `$XDG_CONFIG_HOME/iqoo-vivo-fastboot/`（默认
+  `~/.config/iqoo-vivo-fastboot/`），不进仓库。
+- 涉及写入或删除的脚本默认只预览或要求显式参数：`build-device.sh --dry-run`、
+  `clean.sh --dry-run`、`release-sync.sh` 默认 dry-run。设备侧操作只有
+  `prepare-inputs.sh --from-device` 的只读 `adb shell getprop`；脚本本身不刷机。
+
+## dev/build-device.sh
+
+针对 PD2172F 的示例封装，默认值可直接改或复制成自己的封装。流程：
+
+1. `dev/prepare-inputs.sh` 备齐输入（`--dry-run` 时改为 `--check`）
+2. 构建 KernelSU 模块（UDFPS、显示颜色）和 Xposed 模块（自动亮度、双电芯电池）
+3. 依次运行 `font-patch` → `gsi-adapt` → `recovery-patch` → `boot-patch`
+4. 交给 `dev/build-gsi.sh` 调用 `ota2fastboot`
+
+模块产物在 `build/out/modules/`，需刷机后手动安装，不进 OTA。缺少
+`javac` / `d8` / `aapt2` / `apksigner` 时模块步骤会警告并跳过，不阻断主构建。
+
+```sh
+./dev/build-device.sh
+./dev/build-device.sh --dry-run
+./dev/build-device.sh --skip font-patch,gsi-adapt
+./dev/build-device.sh --skip prepare-inputs --skip battery-module
+```
+
+`--skip` 可重复或逗号分隔，也可用环境变量 `SKIP_STEPS`。可跳过的步骤：
+`prepare-inputs`、`udfps-module`、`display-color-module`、`brightness-module`、
+`battery-module`、`font-patch`、`gsi-adapt`、`recovery-patch`、`boot-patch`。
+跳过某工具时，它本应产出的镜像也不会传给 `ota2fastboot`。
+
+主要环境变量：`PACKAGE_NAME`、`OTA_PACKAGE`、`GSI_IMAGE`、`AVB_KEY`、
+`OUTPUT_DIR`、`FONT_PATH`、`RECOVERY_*`、`BOOT_IMAGE`、`GSI_ADAPT_*`、
+`INPUT_DIR`、`OVERRIDES_DIR`，以及各模块构建脚本覆盖项。命令行参数原样
+转发给 `ota2fastboot`，同名选项以命令行为准；`--help` 转发其帮助。
+完整默认值与说明见脚本头部注释。
+
+## dev/build-gsi.sh
+
+不带机型默认值的通用封装。参数原样传给 `python3 -m ota2fastboot`，并可用
+`--tool '工具名 参数…'` 在构建前按命令行顺序运行 `tools/<工具名>/<工具名>`。
+
+参数串按 shell 规则分词，支持引号与 `~` 展开，不做 glob 或 `$VAR` 展开。
+占位符 `{package}`、`{gsi}`、`{overrides}`、`{output}` 替换为本次构建的值，
+缺失时直接报错。工具失败则停止构建。
+
+```sh
+./dev/build-gsi.sh /path/to/ota \
+  --gsi /path/to/system.img \
+  --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
+  --tool 'font-patch --font ~/fonts/my-font.ttf --ota {package} --gsi {gsi} --output {overrides}' \
+  --output ./build/out/fastboot/my-build
+```
+
+## dev/prepare-inputs.sh
+
+把 `tools/` 和模块需要的输入准备到 `build/input/`：
+
+- 从 GSI 提取 `gsi-adapt/framework-res.apk`
+- 将 OTA 的 `recovery.img` 软链为 `recovery-patch/recovery-stock.img`
+- 从 OTA `vendor` 分区提取 `recovery-patch/aw8697_haptic.bin`
+- 从 release `build-inputs` 下载 `build-inputs.tar.gz`，校验整包与成员
+  sha256 后按需放入 `gsi-adapt/`、`recovery-patch/`、`font-patch/`、
+  `udfps-fix/`、`boot-patch/`
+- 生成设备属性快照：默认由 OTA `vendor` 与 GSI 合成，无需连接手机；
+  `--from-device` 改为读取 `adb shell getprop` 并清除序列号与 SIM 标识
+
+```sh
+./dev/prepare-inputs.sh                # 只补齐缺失输入
+./dev/prepare-inputs.sh --check        # 只检查，不写入
+./dev/prepare-inputs.sh --force        # 重新生成/下载全部输入
+./dev/prepare-inputs.sh --from-device  # 用已连接手机的 getprop
+```
+
+依赖 `gh`、`python3`、`debugfs` / `dump.erofs`、`tar`；需要合成 vendor 时
+还会用到转换器的解包代码。临时文件在 `build/tmp/prepare-inputs/`，退出即删。
+资产摘要与来源见 `releases/build-inputs/notes.md`。
+
+## dev/generate-keys.sh
+
+在 `$XDG_CONFIG_HOME/iqoo-vivo-fastboot/` 生成：
+
+- `avb.pem` / `avb.avbpubkey`：AVB 签名密钥（默认 RSA 2048，匹配
+  `SHA256_RSA2048`）
+- `gsi-adapt.p12` / `gsi-adapt.p12.pass`：APK 签名 keystore
+- `identity.txt`：从 git remote 推导的 owner / project / model 与公钥摘要
+
+已有密钥默认保留；`--force` 重新生成前先备份为 `*.bak.<时间戳>`。
+
+```sh
+./dev/generate-keys.sh                # 只生成尚不存在的密钥
+./dev/generate-keys.sh --dry-run
+./dev/generate-keys.sh --force
+./dev/generate-keys.sh --only avb     # 只生成 AVB 密钥（avb/keystore/all）
+./dev/generate-keys.sh --owner NAME --project NAME --model NAME
+```
+
+`--avb-bits` 仅在所有签名方都改为匹配算法时使用。更换 AVB 密钥后所有已签
+分区必须一起重打包并刷入，旧加密 userdata 需按 [AVB 文档](../docs/guide/zh/avb.md)
+处理。
+
+## dev/clean.sh
+
+默认清理 `build/out/`、`build/tmp/`、旧布局产物与 Python 缓存；`--resources`
+额外清理 `build/input/` 下由 `prepare-inputs.sh` 生成或下载的输入。
+
+```sh
+./dev/clean.sh --dry-run
+./dev/clean.sh
+./dev/clean.sh --resources --dry-run
+```
+
+始终保留：`build/input/android/`、`.android/`、`.firmwares/`、`releases/`、
+`.agents/` 的计划与记录、`boot-device-backup*` 与 `.nobackup` 文件。删除前先
+`--dry-run` 查看清单；被清掉的输入可用 `./dev/prepare-inputs.sh` 重建。
+
+## dev/release-sync.sh
+
+同步 `releases/<tag>/` 到 GitHub release，默认只做 dry-run：
+
+```sh
+./dev/release-sync.sh build-inputs           # 预览
+./dev/release-sync.sh build-inputs --apply   # 写入 GitHub
+```
+
+`--apply` 会：用 `release-archive.py` 打包确定性 `<tag>.tar.gz`，校正
+`notes.md` 中的包摘要，上传归档并删除其余分散资产，更新 release notes，
+把签名 tag 强制移到当前 `HEAD` 并推送，最后更新 release target commitish。
+需要 `gh`、`git`、`sha256sum`、`python3`，以及已配置的签名 key。
+
+## dev/release-archive.py
+
+`release-sync.sh` 使用的归档工具，也可单独校验：
+
+```sh
+python3 dev/release-archive.py create releases/build-inputs/assets build/tmp/release-sync/build-inputs.tar.gz
+python3 dev/release-archive.py sha256 build/tmp/release-sync/build-inputs.tar.gz
+python3 dev/release-archive.py members build/tmp/release-sync/build-inputs.tar.gz
+python3 dev/release-archive.py verify <archive> <sha256> "<member-sha>  <member>"
+```
+
+归档固定 mtime / 权限 / 属主 / 压缩参数，成员按路径排序，因此同一输入树
+得到相同字节。`verify` 同时校验归档摘要、每个成员摘要，并拒绝多余成员。
+
+## 相关文档
+
+- [构建目录与开发脚本](../docs/guide/zh/build.md)
+- [AVB、密钥与基带](../docs/guide/zh/avb.md)
+- [辅助工具](../tools/README.md)
+- [KernelSU / Xposed 模块](../modules/README.md)
+- [Release 输入镜像](../releases/README.md)

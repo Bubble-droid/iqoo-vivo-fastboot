@@ -45,6 +45,8 @@
 | `docs/notes/` | Archived development notes (goals, process, conclusions, verification); index in [`docs/notes/README.md`](../../notes/README.md) |
 | `build/` | Generated inputs, scratch files and outputs (git ignored) |
 
+See [`dev/README.md`](../../../dev/README.md) for each script's options, dependencies and examples.
+
 ### `build/` layout
 
 | Directory | Purpose |

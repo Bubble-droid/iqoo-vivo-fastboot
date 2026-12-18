@@ -45,6 +45,8 @@
 | `docs/notes/` | 已归档的开发记录：目标、过程、结论与验证，索引见 [`docs/notes/README.md`](../../notes/README.md) |
 | `build/` | 生成的输入、临时与输出文件（git 忽略） |
 
+各脚本的选项、依赖与示例见 [`dev/README.md`](../../../dev/README.md)。
+
 ### `build/` 目录约定
 
 | 目录 | 用途 |

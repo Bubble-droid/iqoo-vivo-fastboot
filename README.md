@@ -77,7 +77,7 @@ English: [English README](README.en.md) · [English guide index](docs/guide/en/R
 | `ota2fastboot.py` / `ota2fastboot/` | 转换器入口与源码 |
 | `common/` | 转换器与 tools 共享的纯函数 |
 | `scripts/` | 生成包内的 bash / PowerShell 刷机脚本模板 |
-| `dev/` | 构建、输入准备、密钥生成、清理与 release 同步脚本 |
+| `dev/` | 构建、输入准备、密钥生成、清理与 release 同步脚本，见 [dev/README.md](dev/README.md) |
 | `tools/` | 独立辅助工具，见 [tools/README.md](tools/README.md) |
 | `modules/` | KernelSU / Xposed 模块，见 [modules/README.md](modules/README.md) |
 | `releases/` | release 输入镜像的本地副本，见 [releases/README.md](releases/README.md) |

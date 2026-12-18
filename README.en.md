@@ -86,7 +86,7 @@ Chinese: [中文 README](README.md) · [中文文档索引](docs/README.md)
 | `ota2fastboot.py` / `ota2fastboot/` | Converter entry point and source |
 | `common/` | Pure helpers shared by the converter and tools |
 | `scripts/` | Bash / PowerShell flash script templates |
-| `dev/` | Build, input preparation, key generation, cleanup and release sync scripts |
+| `dev/` | Build, input preparation, key generation, cleanup and release sync scripts; see [dev/README.md](dev/README.md) |
 | `tools/` | Standalone helper tools; see [tools/README.md](tools/README.md) |
 | `modules/` | KernelSU / Xposed modules; see [modules/README.md](modules/README.md) |
 | `releases/` | Local mirror of release inputs; see [releases/README.md](releases/README.md) |
