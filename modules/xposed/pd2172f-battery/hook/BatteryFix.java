@@ -1,4 +1,4 @@
-package dev.pd2172f.batteryfix;
+package io.github.bubbledroid.iqoo_vivo_fastboot.xposed.batteryfix.pd2172f;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;

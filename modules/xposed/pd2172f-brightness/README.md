@@ -74,7 +74,7 @@ adb install -r build/out/modules/xposed/pd2172f-brightness-<版本>.apk
 应用发现模块，塞进 `/data/adb/modules/` 它永远看不到。APK 结构遵循
 [libxposed 官方示例](https://github.com/libxposed/example)：
 
-- `META-INF/xposed/java_init.list`：入口类 `dev.pd2172f.brightnessfix.BrightnessFix`
+- `META-INF/xposed/java_init.list`：入口类 `io.github.<owner>.<project>.xposed.brightnessfix.<model>.BrightnessFix`
   （继承 `io.github.libxposed.api.XposedModule`，无参构造）；
 - `META-INF/xposed/module.prop`：`minApiVersion=101`、`targetApiVersion=102`、
   `staticScope=true`；
@@ -96,8 +96,8 @@ javac classpath，不进 dex），`aapt2 link -I` 用
 
 ```sh
 # CLI（设备上，root）
-/data/adb/modules/zygisk_vector/cli modules enable dev.pd2172f.brightnessfix
-/data/adb/modules/zygisk_vector/cli scope set dev.pd2172f.brightnessfix system/0
+/data/adb/modules/zygisk_vector/cli modules enable io.github.<owner>.<project>.xposed.brightnessfix.<model>
+/data/adb/modules/zygisk_vector/cli scope set io.github.<owner>.<project>.xposed.brightnessfix.<model> system/0
 ```
 
 管理器里作用域会显示模块声明的推荐值 `system`，勾选即可。
@@ -113,7 +113,7 @@ javac classpath，不进 dex），`aapt2 link -I` 用
 
 ## 回滚
 
-在 Vector 里禁用模块，或 `adb uninstall dev.pd2172f.brightnessfix`；无需重刷
+在 Vector 里禁用模块，或 `adb uninstall io.github.<owner>.<project>.xposed.brightnessfix.<model>`；无需重刷
 任何分区。
 
 ## 已知限制

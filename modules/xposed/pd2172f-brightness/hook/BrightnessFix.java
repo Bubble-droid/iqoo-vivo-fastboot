@@ -1,4 +1,4 @@
-package dev.pd2172f.brightnessfix;
+package io.github.bubbledroid.iqoo_vivo_fastboot.xposed.brightnessfix.pd2172f;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;

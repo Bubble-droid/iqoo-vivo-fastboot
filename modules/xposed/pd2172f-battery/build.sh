@@ -24,6 +24,13 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 source "$HERE/../../common/build-lib.sh"
+source "$HERE/../../common/naming.sh"
+
+XPOSED_PACKAGE="$(xposed_package battery)"
+ENTRY_CLASS="$XPOSED_PACKAGE.BatteryFix"
+HOOK_CLASS="BatteryFix"
+grep -q "^package ${XPOSED_PACKAGE};$" "$HERE/hook/BatteryFix.java" ||
+  module_die "Java package does not match $XPOSED_PACKAGE"
 
 BUILD_DIR="$MODULE_TMP_ROOT/pd2172f-battery"
 mkdir -p "$BUILD_DIR"
@@ -47,9 +54,7 @@ KEYPASS="${KEYSTORE}.pass"
 [[ -f "$KEYSTORE" && -f "$KEYPASS" ]] ||
   module_die "signing keystore missing: $KEYSTORE (generate via tools/gsi-adapt first)"
 
-# Hook entry class (package + simple name). Keep in sync with BatteryFix.java.
-ENTRY_CLASS="dev.pd2172f.batteryfix.BatteryFix"
-HOOK_CLASS="BatteryFix"
+# Hook entry class (package + simple name). Derived from xposed_package battery.
 
 rm -rf "$BUILD_DIR/classes" "$BUILD_DIR/apk" "$BUILD_DIR/res"
 mkdir -p "$BUILD_DIR/classes" "$BUILD_DIR/apk/assets" \
@@ -96,7 +101,7 @@ XML
 cat >"$BUILD_DIR/apk/AndroidManifest.xml.src" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.pd2172f.batteryfix">
+    package="$XPOSED_PACKAGE">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <application android:label="PD2172F Battery Fix"
         android:description="@string/module_desc" />

@@ -24,6 +24,14 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 source "$HERE/../../common/build-lib.sh"
+source "$HERE/../../common/naming.sh"
+
+XPOSED_PACKAGE="$(xposed_package brightness)"
+ENTRY_CLASS="$XPOSED_PACKAGE.BrightnessFix"
+# Java requires a literal package declaration; fail early if it drifts from the
+# git-derived namespace instead of shipping an APK with a mismatched entry class.
+grep -q "^package ${XPOSED_PACKAGE};$" "$HERE/hook/BrightnessFix.java" ||
+  module_die "Java package does not match $XPOSED_PACKAGE"
 
 BUILD_DIR="$MODULE_TMP_ROOT/pd2172f-brightness"
 mkdir -p "$BUILD_DIR"
@@ -66,7 +74,7 @@ mkdir -p "$BUILD_DIR/classes" "$BUILD_DIR/apk/assets" \
 )
 
 # --- modern Xposed module metadata -------------------------------------------
-printf 'dev.pd2172f.brightnessfix.BrightnessFix\n' \
+printf '%s\n' "$ENTRY_CLASS" \
   >"$BUILD_DIR/apk/META-INF/xposed/java_init.list"
 cat >"$BUILD_DIR/apk/META-INF/xposed/module.prop" <<PROP
 id=pd2172f_brightness_fix
@@ -94,7 +102,7 @@ XML
 cat >"$BUILD_DIR/apk/AndroidManifest.xml.src" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.pd2172f.brightnessfix">
+    package="$XPOSED_PACKAGE">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <application android:label="PD2172F Brightness Fix"
         android:description="@string/module_desc" />
