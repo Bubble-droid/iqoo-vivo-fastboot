@@ -247,8 +247,11 @@ def _run(args: argparse.Namespace, log: Log) -> int:
         if plan["kind"] != "overlay":
             plan["written"] = _write_files(plan, args)
             continue
+        # Build the overlay in the shared scratch tree, not next to the output.
+        tmp_base = Path(__file__).resolve().parents[3] / "build" / "tmp" / "gsi-adapt"
+        tmp_base.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(
-            prefix=".gsi-adapt-", dir=args.output.parent
+            prefix="overlay-", dir=str(tmp_base)
         ) as work:
             apk = build_rro(
                 plan["package"],

@@ -104,7 +104,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--resources",
         type=Path,
-        help="resource directory (default: resources/boot-patch)",
+        help="resource directory (default: build/input/boot-patch)",
     )
     parser.add_argument(
         "--arch",
@@ -144,7 +144,9 @@ def _repo_root() -> Path:
 
 
 def _default_resources() -> Path:
-    return _repo_root() / "resources" / "boot-patch"
+    new = _repo_root() / "build" / "input" / "boot-patch"
+    legacy = _repo_root() / "resources" / "boot-patch"
+    return new if new.exists() else legacy
 
 
 def _default_avb_key() -> Path:
@@ -153,7 +155,7 @@ def _default_avb_key() -> Path:
 
 
 def _default_work_dir() -> Path:
-    base = _repo_root() / "resources" / "boot-patch" / "tmp"
+    base = _repo_root() / "build" / "tmp" / "boot-patch"
     base.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=f"{int(time.time())}-{os.getpid()}-", dir=base))
 
