@@ -4,15 +4,9 @@ __pycache__
 
 # Generated inputs, scratch files and outputs
 /build
-/dist
-/*.egg-info/
 
 # Local development artifacts (not part of the project)
 /.agents
-/.android
-/.firmwares
-/.references
-/.worktrees
 
 # Local release mirror inputs (uploaded as a single archive, not stored in git)
 /releases/*/assets/
