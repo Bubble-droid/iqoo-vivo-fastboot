@@ -334,23 +334,19 @@ OEM 修复：
 
 若希望保留原厂校验与强制加密，构建时加 `--keep-avb`；包内 `package.env` 的 `AVB_STRIPPED` 仅用于记录最终状态，镜像内容本身才是依据。
 
-### 生成 AVB 密钥
+### 生成本地密钥
 
-AVB 使用 2048 位 RSA 私钥（算法 `SHA256_RSA2048`）。密钥只需生成一次，之后所有构建都用同一把，否则新旧包不能混刷：
+AVB 私钥与 APK 签名 keystore 都由 `dev/generate-keys.sh` 一次生成，放在 `$XDG_CONFIG_HOME/iqoo-vivo-fastboot/`（默认 `~/.config/iqoo-vivo-fastboot/`）：
 
 ```bash
-mkdir -p ~/.config/iqoo-vivo-fastboot
-chmod 700 ~/.config/iqoo-vivo-fastboot
-openssl genrsa -out ~/.config/iqoo-vivo-fastboot/avb.pem 2048
-chmod 600 ~/.config/iqoo-vivo-fastboot/avb.pem
-openssl rsa -in ~/.config/iqoo-vivo-fastboot/avb.pem -check -noout
-avbtool extract_public_key \
-    --key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output ~/.config/iqoo-vivo-fastboot/avb.avbpubkey
-sha1sum ~/.config/iqoo-vivo-fastboot/avb.avbpubkey
+./dev/generate-keys.sh           # 只生成尚不存在的密钥
+./dev/generate-keys.sh --force   # 重新生成，旧密钥备份为 *.bak.<时间戳>
+./dev/generate-keys.sh --dry-run # 预览
 ```
 
-构建时传 `--avb-key ~/.config/iqoo-vivo-fastboot/avb.pem`。私钥不要提交进仓库、不要外传；丢失后无法再给已刷入的自签系统追加签名，泄露则任何人都能给你的设备签系统镜像。换钥匙后必须把 `boot`、`dtbo`、`vendor_boot`、`vbmeta_system`、`vbmeta_vgc`、`vbmeta` 和 `super` 整套一起重刷。
+规范信息（owner、project、model、DN）从 git 的 `user.name` 与 `remote.origin.url` 推导，也写进同目录的 `identity.txt`。AVB 用 RSA 4096 位（算法 `SHA256_RSA4096`）；APK keystore 用规范 DN（`CN=io.github.<owner>.<project>, O=<owner>, OU=<project>`）。可用 `--owner` / `--project` / `--model` / `--avb-bits` 覆盖。需要本机装有 `openssl`、`avbtool`、`keytool`。
+
+密钥只需生成一次，之后所有构建都用同一把，否则新旧包不能混刷。私钥不要提交进仓库、不要外传；丢失后无法再给已刷入的自签系统追加签名，泄露则任何人都能给你的设备签系统镜像。换钥匙后必须把 `boot`、`dtbo`、`vendor_boot`、`vbmeta_system`、`vbmeta_vgc`、`vbmeta` 和 `super` 整套一起重刷。
 
 移除强制加密后，已加密的 `userdata` 可能需要清空才能启动。刷机脚本在全部写入完成、自动重启之前会询问是否清空数据（默认保留）：确认后改用 `fastboot erase userdata`，再补擦 `metadata`、`cache`、`frp`，Android 首次开机会自行建立文件系统。`fastboot -w` 不再默认使用：它会让主机生成与整个 userdata 等大的 f2fs 镜像再以 sparse 写入，部分 A15 bootloader 会在传输中卡死并留下半格式化的 userdata，导致 bootloop；确需时设 `WIPE_WITH_FASTBOOT_W=1`。只清理数据分区，系统、boot、vendor、super、modem 与 OEM 分区保持已刷入状态。
 
@@ -732,6 +728,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `dev/build-gsi.sh` | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 tools 步骤；不带机型默认值 |
 | `dev/build-device.sh` | 本机示例封装：备齐输入后构建 UDFPS / 显示颜色修复 KernelSU 模块与亮度 / 电池 Xposed 模块，再串起 font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
 | `dev/prepare-inputs.sh` | 备齐 `tools/` 各工具的构建输入：从 OTA/GSI 提取、下载 release 资源、脱敏设备快照 |
+| `dev/generate-keys.sh` | 生成本地 AVB 密钥与 APK 签名 keystore（从 git 推导规范信息，旧密钥先备份） |
 | `dev/clean.sh` | 清理可再生成的构建产物与缓存；`--resources` 额外清理 `build/input` 可再生输入（保留设备备份） |
 | `tools/` | 独立辅助工具，清单与用法见 [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | 已归档的开发记录：目标、过程、结论与验证，索引见 [`docs/notes/README.md`](docs/notes/README.md) |
