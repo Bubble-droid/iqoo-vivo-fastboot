@@ -130,7 +130,7 @@ with zipfile.ZipFile(base) as src, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATE
 PY
 
 # Sign so PackageManager accepts the APK.
-"$APKSIGNER" sign \
+apksigner_sign sign \
   --ks "$KEYSTORE" \
   --ks-pass "file:$KEYPASS" \
   --out "$APK" \

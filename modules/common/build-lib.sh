@@ -31,6 +31,17 @@ command -v "$D8" >/dev/null || module_die "d8 not found (install Android build-t
 command -v "$AAPT2" >/dev/null || module_die "aapt2 not found (install Android build-tools and set AAPT2)"
 command -v "$APKSIGNER" >/dev/null || module_die "apksigner not found (install Android build-tools and set APKSIGNER)"
 
+# apksigner loads conscrypt's native library through System.loadLibrary().  JDK
+# 24+ warns about that restricted method unless native access is enabled; pass
+# the flag only when the JVM accepts it so older JDKs keep working.
+apksigner_sign() {
+  if "$APKSIGNER" -J-enable-native-access=ALL-UNNAMED version >/dev/null 2>&1; then
+    "$APKSIGNER" -J-enable-native-access=ALL-UNNAMED "$@"
+  else
+    "$APKSIGNER" "$@"
+  fi
+}
+
 build_dex_jar() {
   local out="$1"
   shift
