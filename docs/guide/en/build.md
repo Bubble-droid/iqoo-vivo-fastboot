@@ -1,0 +1,83 @@
+# Build Layout, Developer Scripts and Repository Structure
+
+## Repository layout
+
+| Path | Description |
+| --- | --- |
+| `ota2fastboot.py` | Executable entry point; keeps `./ota2fastboot.py` working |
+| `ota2fastboot/` | Converter source package |
+| `common/` | Pure helpers shared by the converter and tools (sizes, hashes, command checks, serial masking) |
+| `ota2fastboot/cli.py` | Command line arguments |
+| `ota2fastboot/builder.py` | Build pipeline |
+| `ota2fastboot/avb.py` | Remove force-encryption flags, re-sign the AVB chain, recompute hashtrees |
+| `ota2fastboot/boot.py` | Replace the `boot` partition and validate the image against the partition size |
+| `ota2fastboot/device.py` | ADB probe, automatic bootloader pass, model matching |
+| `ota2fastboot/ota.py` | OTA metadata, transfer lists, op lists |
+| `ota2fastboot/stream.py` | `.new.dat` extraction |
+| `ota2fastboot/sparse.py` | Sparse image reading and writing |
+| `ota2fastboot/super_image.py` | `super.img` build and inspection |
+| `ota2fastboot/verify.py` | ext4 / AVB verification |
+| `ota2fastboot/variants.py` | OEM / VGC variant selection |
+| `ota2fastboot/firmware.py` | Physical image mapping |
+| `ota2fastboot/package.py` | Flash scripts and `package.env` |
+| `ota2fastboot/report.py` | Manifest and build report |
+| `scripts/bash/common.sh` | Shared helpers for Linux / macOS flash scripts |
+| `scripts/bash/flash.sh` | Default safe flash template |
+| `scripts/bash/flash-full.sh` | Full flash template |
+| `scripts/bash/flash-safe.sh` | Old-name compatibility alias |
+| `scripts/bash/fix-oem.sh` | OEM repair template |
+| `scripts/bash/verify.sh` | Package integrity verification template |
+| `scripts/bash/resign.sh` | AVB re-sign template for locally modified images |
+| `scripts/windows/common.ps1` | Shared helpers for Windows flash scripts |
+| `scripts/windows/flash.ps1` | Default safe flash template |
+| `scripts/windows/flash-full.ps1` | Full flash template |
+| `scripts/windows/flash-safe.ps1` | Old-name compatibility alias |
+| `scripts/windows/fix-oem.ps1` | OEM repair template |
+| `scripts/windows/verify.ps1` | Package integrity verification template |
+| `scripts/windows/resign.ps1` | AVB re-sign template for locally modified images |
+| `scripts/windows/*.cmd` | Launchers that bypass the execution policy |
+| `dev/build-gsi.sh` | Generic build wrapper: forwards `ota2fastboot` options and can run tool steps before the build; carries no device defaults |
+| `dev/build-device.sh` | Example wrapper for this device: prepares the inputs, builds the UDFPS and display-color-fix KernelSU modules and the brightness/battery Xposed modules, then runs font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
+| `dev/prepare-inputs.sh` | Prepares the build inputs of the `tools/` helpers: extracts from the OTA/GSI, downloads release assets, sanitises device snapshots |
+| `dev/generate-keys.sh` | Generates the local AVB key and APK signing keystore (canonical metadata from git, old keys backed up) |
+| `dev/clean.sh` | Removes regenerable build outputs and caches; `--resources` also cleans regenerable `build/input` but keeps device backups |
+| `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](../../../tools/README.md) |
+| `docs/notes/` | Archived development notes (goals, process, conclusions, verification); index in [`docs/notes/README.md`](../../notes/README.md) |
+| `build/` | Generated inputs, scratch files and outputs (git ignored) |
+
+### `build/` layout
+
+| Directory | Purpose |
+| --- | --- |
+| `build/input/<category>/` | Build inputs: OTA/GSI (`android/`), font, property snapshots and release assets. Prepared by `dev/prepare-inputs.sh`, git ignored |
+| `build/tmp/<category>/` | Scratch space for tool unpack/pack intermediates (`font-patch`, `recovery-patch`, `boot-patch`, `gsi-adapt`, `modules`, `ota2fastboot`), removed when done |
+| `build/out/fastboot/` | Default `ota2fastboot` fastboot package output |
+| `build/out/patches/` | Images from recovery-patch / boot-patch; font-patch / gsi-adapt overrides go to `build/input/overrides/` as build input |
+| `build/out/modules/` | KernelSU module zips and Xposed APKs for manual installation |
+
+The `build-inputs` release publishes a single `build-inputs.tar.gz`. Its members are rooted at the project directory, so extracting it at the repository root lands in `build/input/...`. `dev/prepare-inputs.sh` downloads it, verifies the archive and member digests, and stages only missing inputs. Legacy `resources/`, `.android/` and `build/<package>/` paths remain as fallbacks but new flows no longer write to them.
+
+Tools under `tools/` are not part of the conversion pipeline; see [`tools/README.md`](../../../tools/README.md) for the list and usage.
+
+`dev/build-gsi.sh` is a generic wrapper with no device defaults: it forwards its arguments to `ota2fastboot` unchanged, and `--tool 'name args...'` runs `tools/<name>/<name>` before the build in command-line order, with `{package}`, `{gsi}`, `{overrides}` and `{output}` in the argument string resolved to this build's values. See the script header for a full example.
+
+`dev/build-device.sh` is the worked example for this device: it calls `dev/prepare-inputs.sh`, builds the UDFPS and display-color-mode KernelSU modules and the auto-brightness and dual-cell battery Xposed modules (all installed by hand after flashing, never baked into the OTA), runs font-patch → gsi-adapt → recovery-patch → boot-patch, and hands the result to `ota2fastboot`. Copy it and change the defaults for your own device, OTA, GSI or font; every value can be overridden from the environment.
+
+Use `--skip` to leave steps out of one run (repeatable or comma-separated; also available as `SKIP_STEPS`). Valid names: `prepare-inputs`, `udfps-module`, `display-color-module`, `brightness-module`, `battery-module`, `font-patch`, `gsi-adapt`, `recovery-patch`, `boot-patch`. Skipping a tool also drops the artifact it would produce from `ota2fastboot` (e.g. no `--recovery` when `recovery-patch` is skipped):
+
+```bash
+./dev/build-device.sh --skip font-patch,gsi-adapt
+./dev/build-device.sh --skip prepare-inputs --skip battery-module
+```
+
+`dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `build-inputs` release, and writes everything to the git-ignored `build/input/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
+
+`dev/clean.sh` removes regenerable artifacts: by default `build/out`, `build/tmp`, legacy package files and Python caches; `--resources` also removes the inputs that `prepare-inputs.sh` downloads or derives under `build/input`, keeping `build/input/android`, `.nobackup` and `boot-device-backup*`. Run `--dry-run` and read the list before deleting; `./dev/prepare-inputs.sh` fetches the removed inputs again.
+
+The converter can also be run as a module:
+
+```bash
+python3 -m ota2fastboot /path/to/<full-ota>
+```
+
+`pyproject.toml` provides an optional `pip install .` install. `package.env` in the generated package is written by the converter and loaded automatically by the flash scripts.
