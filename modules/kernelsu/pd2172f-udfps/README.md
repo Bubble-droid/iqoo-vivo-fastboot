@@ -17,6 +17,27 @@ HAL 的 `readEvent()` 因此永远等不到 sensor DOWN/UP，录入必定 59s `E
 立即反射调用原厂 dex 的 `H1.c.b(32534, state, 0, "x y")`，把真实触摸转成 HAL 能懂的事件。
 录入与解锁共用这条链。
 
+## 触摸门控
+
+daemon 只转发同时满足以下条件的触摸，其余触摸静默忽略：不调用 HAL，也不写逐次日志。
+
+- 落点在运行时 `config_udfps_sensor_props` 定义的传感器圆内（物理像素）。
+  启动时用 `cmd overlay lookup android android:array/config_udfps_sensor_props` 读取；
+  可用环境变量 `UDFPS_SENSOR_PROPS=x,y,r` 覆盖。
+- 亮屏：`dumpsys power` 的 `mWakefulness=Awake`。
+- 且处于以下任一界面：
+  - 锁屏显示中（`dumpsys window` 的 `isKeyguardShowing=true`）；
+  - Settings 指纹录入界面在前台（`mFocusedApp` 为 `com.android.settings`，类名包含
+    `FingerprintEnroll`）；
+  - 指纹验证会话进行中：`dumpsys biometric` 的 `CurrentSession` 非 null、未取消，
+    且 `Eligible` 含 `modality 2` 的指纹传感器 ID；或 `dumpsys fingerprint` 的
+    `Current operation` 是运行中（`State: 2`）的 `FingerprintAuthenticationClient`
+    （Settings 指纹验证界面走这条路径，此时 `CurrentSession` 可能为 null）。
+
+录入在 Settings 中本来就不在锁屏状态，因此判断条件是“亮屏 &&（锁屏 || 录入界面 ||
+指纹验证会话）”。每个触摸在首帧有效坐标时只判定一次；圆外按压不产生 DOWN，也不会
+产生孤立的 UP；已转发 DOWN 的触摸即使随后滑出区域，仍会补发 UP 以闭合 HAL 序列。
+
 ## ⚠️ 原厂指纹图标位置偏低
 
 原厂 `vivo-res.apk` 的图标画在物理 y≈2684，但真实传感器有效区在 y≈2461~2616，
@@ -29,10 +50,37 @@ HAL 的 `readEvent()` 因此永远等不到 sensor DOWN/UP，录入必定 59s `E
 
 ## 状态
 
-**实机验证通过**（2026-12-09）：
+**录入与解锁实机验证通过**（2026-12-09，旧版全屏转发）：
 
 - 录入：`count` 0 → 1，`onEnrollResult(fid=..., gid=0, rem=0)`，`BiometricLogger: Enrolled!`
 - 解锁：`keyguard unlocked`、`keyguardShowing=false`
+
+**触摸门控实机验证通过**（2026-12-18，1.1.0）：
+
+- 模块经 `ksud module install` 安装并重启后，daemon 正常启动，读取传感器几何
+  `(720,2500) r=127`。
+- 亮屏锁屏：传感器内物理触摸被转发并解锁；锁屏下区域外注入坐标不产生日志。
+- 亮屏普通应用：传感器内注入坐标不产生日志。
+- Settings 指纹录入界面（`FingerprintEnrollEnrolling`）：区域外注入不产生日志，
+  传感器内注入产生 DOWN/UP（`720 2500`）；退出后指纹数量保持 2，未完成新录入。
+- 休眠熄屏：传感器内注入不产生日志。
+
+**Settings 指纹验证修复与验证通过**（2026-12-18，1.1.1）：
+
+- 现象：1.1.0 在 Settings 已录入指纹的验证界面按传感器无反应。此时
+  `dumpsys biometric` 的 `CurrentSession: null`，但 `dumpsys fingerprint` 显示
+  `Current operation: ...FingerprintAuthenticationClient..., State: 2`。
+- 修复：门控增加上述 `Current operation` 运行中判定，版本升至 `1.1.1 / versionCode 3`。
+- 安装 1.1.1 并重启后进入 Settings 指纹验证界面，确认验证会话运行中；用户按压传感器
+  完成验证（`authEndedFor ... requestId=3, wasSuccessful=true`），daemon 日志记录
+  转发 #6~#10。验证结束后 `Fps state: 0`，在 Settings 页面注入传感器内坐标不再产生
+  日志。
+- 应用内 BiometricPrompt（Authenticator `PrivacyScreenLockActivity`）：确认
+  `dumpsys biometric` 的 `CurrentSession` 非 null、`Eligible:{0}`；区域外注入日志
+  不增长，用户按压传感器完成验证（`authEndedFor ... requestId=6, wasSuccessful=true`，
+  日志 #62），弹框关闭后 `CurrentSession: null`；普通页面注入传感器内坐标日志保持
+  252 行不增长，指纹数量仍为 `count=2`。
+- 主机侧解析/判定测试 30 项与离线构建通过。
 
 ## 依赖
 
@@ -88,8 +136,8 @@ daemon 由 `service.sh` 里的 supervisor 监管，异常退出后 5 秒自动�
 
 ## 日志
 
-daemon 输出写到模块目录的 `daemon.log`，每次触摸一行 DOWN/UP。日志会自动轮转，
-不会无限增长：
+daemon 输出写到模块目录的 `daemon.log`，只记录已转发的 DOWN/UP；被门控忽略的触摸
+不写日志。日志会自动轮转，不会无限增长：
 
 - 开机时上一份日志转存为 `daemon.log.1`，新日志从空开始。
 - 运行中每 5 分钟检查一次，超过 `LOG_MAX_KB`（默认 1024，即 1 MiB）就把当前日志
@@ -108,6 +156,7 @@ daemon 输出写到模块目录的 `daemon.log`，每次触摸一行 DOWN/UP。�
 1. 设置 → 指纹录入，按**图标中心区域**多次，应能完成录入。
 2. `dumpsys fingerprint | grep count`，录入后应为 1。
 3. 锁屏亮屏后按同一区域，应解锁。
+4. 在普通应用界面或传感器区域外按压，`daemon.log` 不应新增 DOWN/UP。
 
 ## 回滚
 
@@ -117,6 +166,10 @@ daemon 输出写到模块目录的 `daemon.log`，每次触摸一行 DOWN/UP。�
 ## 已知限制
 
 - 依赖原厂 `fpui.dex` 的内部类名 `H1.c`（混淆名），固件大版本更新后可能失效，需重新提取并核对。
-- 首帧 `(0,0)` 误触发已过滤；若出现误触，可检查 daemon.log 的 DOWN/UP 坐标。
+- 首帧 `(0,0)` 误触发已过滤；传感器圆外与未处于录入/验证界面的触摸也会被静默忽略。
+  若门控后仍误触，检查 `daemon.log` 的 DOWN/UP 坐标与当时的 `dumpsys` 状态。
+- 门控依赖 `dumpsys power` / `window` / `biometric` / `fingerprint` 的输出格式和运行时
+  overlay；传感器几何读取失败时 daemon 会重试后退出，指纹会话解析失败按不放行处理。
+  按压传感器区域时状态查询会带来约 0.2s 延迟。
 - daemon 异常退出会自动重启并记录到 `crash.log`；若反复重启，模块描述会显示
   `restarted xN`，请检查该日志。
