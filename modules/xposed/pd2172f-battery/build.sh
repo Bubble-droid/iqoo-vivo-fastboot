@@ -81,7 +81,7 @@ cat >"$BUILD_DIR/apk/META-INF/xposed/module.prop" <<PROP
 id=pd2172f_battery_fix
 name=PD2172F Dual-Cell Battery Info Fix
 version=$VERSION
-author=Bubble-droid
+author=$MODULE_NAMESPACE_OWNER
 description=Shows both the official 4700 mAh factory design capacity and the actual (wear-adjusted) maximum capacity on PD2172F GSI, fixing the false 47% battery-health reading.
 minApiVersion=101
 targetApiVersion=102

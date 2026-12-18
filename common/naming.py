@@ -27,7 +27,7 @@ def _normalize(value: str) -> str:
 
 
 def _normalize_owner(value: str) -> str:
-    """Owner segment: lower-case and drop separators (Bubble-droid -> bubbledroid)."""
+    """Owner segment: lower-case and drop separators (Foo-Bar -> foobar)."""
 
     cleaned = re.sub(r"[^A-Za-z0-9]", "", value).lower()
     return cleaned or "unknown"

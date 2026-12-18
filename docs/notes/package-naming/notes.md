@@ -10,7 +10,7 @@
 
 ## 命名来源（全部动态推导，带统一回退）
 
-- owner：git remote origin URL 的 GitHub owner（如 `Bubble-droid` → `bubbledroid`），回退 `git user.name`，再回退 `bubbledroid`。
+- owner：git remote origin URL 的 GitHub owner（规范化：首字母大写+连字符 → 全小写无分隔符，如 `Foo-Bar` → `foobar`），回退 `git user.name`，再回退通用默认值。
 - project：remote URL basename（`iqoo-vivo-fastboot` → `iqoo_vivo_fastboot`），回退 `iqoo-vivo-fastboot`。
 - model：profile `name` 或模块目录名首段（`pd2172f-a16-crdroid` / `pd2172f-brightness` → `pd2172f`），回退 `pd2172f`。
 - 全部可用命令行覆盖；README 示例用 `<owner>/<project>/<model>` 占位符，不写死具体值。
@@ -40,7 +40,7 @@
 - `prepare-inputs --check`、`build-device --dry-run`、`dev/*.sh` 与模块脚本语法检查通过。
 - 实构建：两个 Xposed 模块 APK 成功生成，`java_init.list` 为动态包名入口类。
 - gsi-adapt `--dry-run`：三个 overlay plan 包名分别为 `...overlay.power.pd2172f` / `.display.` / `.fod.`。
-- 三处 owner/project/model 推导结果一致（`io.github.bubbledroid.iqoo_vivo_fastboot` / `pd2172f`）。
+- 三处 owner/project/model 推导结果一致（`<owner>` / `<project>` 的规范化形式 / `<model>`，本机实现见 `common/naming.py`）。
 
 ## 风险与注意事项
 

@@ -80,7 +80,7 @@ cat >"$BUILD_DIR/apk/META-INF/xposed/module.prop" <<PROP
 id=pd2172f_brightness_fix
 name=PD2172F Auto Brightness Fix
 version=$VERSION
-author=Bubble-droid
+author=$MODULE_NAMESPACE_OWNER
 description=Spreads the auto-brightness curve over the panel full range and keeps slider adjustments local, so the screen reaches its lowest lit level and full brightness in any light.
 minApiVersion=101
 targetApiVersion=102

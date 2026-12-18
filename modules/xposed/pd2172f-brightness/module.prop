@@ -2,5 +2,5 @@ id=pd2172f_brightness_fix
 name=PD2172F Auto Brightness Fix
 version=0.7.1
 versionCode=13
-author=Bubble-droid
+author=<owner>
 description=Spreads the auto-brightness curve over the panel full range and keeps slider adjustments local, so the screen reaches its lowest lit level and full brightness in any light.

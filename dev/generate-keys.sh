@@ -6,10 +6,11 @@
 #   - gsi-adapt.p12 / .pass    : APK signing for gsi-adapt and Xposed modules
 #
 # Canonical metadata is derived from git (remote origin owner / project) and stored
-# in identity.txt. user.name is only a fallback when no origin URL is present. Existing keys are backed up as *.bak.<timestamp> and never
-# deleted. Regenerating the AVB key changes the public-key digest: every signed
-# partition must be rebuilt and flashed together, and on the A15 GSI the old
-# encrypted userdata must be erased (use `fastboot erase userdata`, not -w).
+# in identity.txt. user.name is only a fallback when no origin URL is present.
+# Existing keys are backed up as *.bak.<timestamp> and never deleted. Regenerating
+# the AVB key changes the public-key digest: every signed partition must be rebuilt
+# and flashed together, and on the A15 GSI the old encrypted userdata must be erased
+# (use `fastboot erase userdata`, not -w).
 
 set -euo pipefail
 
