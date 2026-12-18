@@ -517,7 +517,7 @@ archive_ready() {
 
   # Verify every pinned member before extraction; the tool also rejects any
   # unexpected member, so the archive cannot smuggle in extra files.
-  local member_pairs=() entry
+  local member_pairs=() entry member dest sha label
   for entry in "${RELEASE_MEMBERS[@]}"; do
     IFS='|' read -r member dest sha label <<< "$entry"
     member_pairs+=("$sha  $member")
