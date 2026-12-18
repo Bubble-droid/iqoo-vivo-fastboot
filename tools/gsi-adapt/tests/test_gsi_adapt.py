@@ -400,13 +400,16 @@ class ProfileTest(unittest.TestCase):
         profile, _ = load_profile("pd2172f-a16-crdroid")
         props = profile["props"]
         self.assertEqual(
-            props["init_rc"], "product/etc/init/gsi-adapt-camera.rc"
+            props["init_rc"], "product/etc/init/gsi-adapt-props.rc"
         )
         self.assertEqual(
             props["properties"],
             {
                 "ro.vivo.os.version": "6.0",
                 "persist.sys.phh.include_all_cameras": "true",
+                "persist.debug.wfd.enable": "1",
+                "persist.vendor.data.mode": "concurrent",
+                "ro.telephony.default_network": "33,33",
             },
         )
         self.assertEqual(
@@ -777,13 +780,16 @@ class CliTest(unittest.TestCase):
                 ]
             )
             self.assertEqual(code, 0)
-            rc = output / "product/etc/init/gsi-adapt-camera.rc"
+            rc = output / "product/etc/init/gsi-adapt-props.rc"
             self.assertTrue(rc.is_file())
             text = rc.read_text(encoding="utf-8")
             self.assertIn("setprop ro.vivo.os.version 6.0", text)
             self.assertIn(
                 "setprop persist.sys.phh.include_all_cameras true", text
             )
+            self.assertIn("setprop persist.debug.wfd.enable 1", text)
+            self.assertIn("setprop persist.vendor.data.mode concurrent", text)
+            self.assertIn("setprop ro.telephony.default_network 33,33", text)
             self.assertIn(
                 "on property:persist.sys.phh.include_all_cameras=false",
                 text,
@@ -829,6 +835,9 @@ class CliTest(unittest.TestCase):
                 {
                     "ro.vivo.os.version",
                     "persist.sys.phh.include_all_cameras",
+                    "persist.debug.wfd.enable",
+                    "persist.vendor.data.mode",
+                    "ro.telephony.default_network",
                 },
             )
 

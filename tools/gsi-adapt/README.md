@@ -134,7 +134,7 @@ overrides/
 ├── product/app/org.codeaurora.ims/
 │   └── org.codeaurora.ims.apk
 ├── product/etc/init/gsi-adapt-ims.rc
-└── product/etc/init/gsi-adapt-camera.rc
+└── product/etc/init/gsi-adapt-props.rc
 ```
 
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
@@ -195,10 +195,13 @@ overrides/
       "properties": { "persist.dbg.volte_avail_ovr": "1" }        // 开机 setprop
     },
     "props": {
-      "init_rc": "product/etc/init/gsi-adapt-camera.rc",
+      "init_rc": "product/etc/init/gsi-adapt-props.rc",
       "properties": {
         "ro.vivo.os.version": "6.0",
-        "persist.sys.phh.include_all_cameras": "true"
+        "persist.sys.phh.include_all_cameras": "true",
+        "persist.debug.wfd.enable": "1",
+        "persist.vendor.data.mode": "concurrent",
+        "ro.telephony.default_network": "33,33"
       },
       "restore": {               // 属性被写成这些值时，用 on property 触发器改回目标值
         "persist.sys.phh.include_all_cameras": ["false"]
@@ -381,12 +384,15 @@ TrebleApp 的 “Request IMS network” **没有预设**：它是 SharedPreferen
 系统 init 尚未执行 `on boot` 的 `class_start hal`，因此相机 provider 等 HAL 启动时
 已能读到目标值；`init` 直接写属性、不落回 `/data/property`，每次开机重新下发。
 
-当前 profile 预设两项相机辅助摄像头修复所需属性：
+当前 profile 预设相机、无线显示与数据/电话栈所需的原厂静态属性：
 
 | 属性 | 值 | 作用 |
 | --- | --- | --- |
 | `ro.vivo.os.version` | `6.0` | vendor `libvivochihook.so` 的 `VivoGetNumCameras` 在该属性缺失时会强制暴露 2 个相机；写入原厂值后按实际多摄配置枚举 |
 | `persist.sys.phh.include_all_cameras` | `true` | PHH GSI `cameraserver` 跳过 `filterLogicalCameraIdsLocked`，暴露逻辑多摄与后置主摄/超广角/长焦 |
+| `persist.debug.wfd.enable` | `1` | `DisplayManagerService.registerWifiDisplayAdapterLocked()` 用 `getInt(..., -1) == 1` 绕过 GSI `config_enableWifiDisplay=false`，注册 WifiDisplayAdapter |
+| `persist.vendor.data.mode` | `concurrent` | vendor `init.class_main.sh` 据此启动 `vendor.dataqti` 与 `vendor.dataadpl` |
+| `ro.telephony.default_network` | `33,33` | GSI `RILConstants` 读取默认网络模式（8+8 DSDS 的 NR+LTE 等全制式）；缺失时回退 0，已有订阅记录不会被自动改写 |
 
 PHH TrebleApp 启动时会按自己的 SharedPreferences 把
 `persist.sys.phh.include_all_cameras` 写成 `false`，因此 profile 额外用 `restore`
@@ -394,7 +400,8 @@ PHH TrebleApp 启动时会按自己的 SharedPreferences 把
 就立即 `setprop` 回 `true`；目标值本身不会触发，不构成循环。
 
 回滚：从 profile 删除 `props` 段或对应属性，重新构建 overrides。
-详细调研与验证记录见 [camera-aux 开发记录](../../docs/notes/camera-aux/notes.md)。
+详细调研与验证记录见 [camera-aux 开发记录](../../docs/notes/camera-aux/notes.md) 与
+[system-props 开发记录](../../docs/notes/system-props/notes.md)。
 
 ## 不能修的部分
 

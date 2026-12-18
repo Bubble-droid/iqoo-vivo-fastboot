@@ -26,3 +26,4 @@
 | [PD2172F GSI 后置三摄与原厂属性适配（gsi-adapt props）](camera-aux/notes.md) | 2026-12-18 | 后置三摄枚举与原厂属性适配 |
 | [build 目录分层与 release 单包整理](dir-layout/notes.md) | 2026-12-18 | build 目录分层与单包 release 布局 |
 | [包名规范化、按功能拆 overlay 与本地密钥重建](package-naming/notes.md) | 2026-12-18 | 包名规范化、overlay 拆分与本地密钥 |
+| [原厂系统分区属性对比与 gsi-adapt 适配](system-props/notes.md) | 2026-12-19 | 原厂属性差异筛选与 WFD、数据模式、默认网络模式适配 |
