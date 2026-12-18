@@ -93,3 +93,19 @@ def mask_serial(serial: str | None) -> str:
     if len(serial) <= 4:
         return "*" * len(serial)
     return "*" * (len(serial) - 4) + serial[-4:]
+
+
+def prune_empty_dirs(path: Path, stop: Path) -> None:
+    """Remove *path* and its parents while empty, stopping at *stop*.
+
+    *stop* itself is kept.  Non-empty directories and missing paths are
+    ignored, so concurrent builds sharing ``build/tmp`` are never disturbed.
+    """
+    current = Path(path)
+    stop = Path(stop)
+    while current != stop and current.parent != current:
+        try:
+            current.rmdir()
+        except OSError:
+            return
+        current = current.parent

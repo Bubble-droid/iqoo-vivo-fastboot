@@ -38,6 +38,9 @@ _module_cleanup() {
   for dir in ${_MODULE_CLEANUP_DIRS[@]+"${_MODULE_CLEANUP_DIRS[@]}"}; do
     [[ -n "$dir" ]] && rm -rf -- "$dir"
   done
+  # Leave no empty scratch directories behind; rmdir keeps concurrent builds safe.
+  rmdir -- "$MODULE_TMP_ROOT" 2>/dev/null || true
+  rmdir -- "$(dirname "$MODULE_TMP_ROOT")" 2>/dev/null || true
 }
 trap _module_cleanup EXIT
 

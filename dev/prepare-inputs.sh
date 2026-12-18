@@ -160,9 +160,12 @@ scratch() {
 }
 
 cleanup() {
-  [[ -n "$WORK_DIR" ]] || return 0
-  [[ -d "$WORK_DIR" ]] || return 0
-  rm -rf -- "$WORK_DIR"
+  if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
+    rm -rf -- "$WORK_DIR"
+  fi
+  # Leave no empty scratch directories behind; rmdir keeps concurrent runs safe.
+  rmdir -- "$PREPARE_TMP_DIR" 2>/dev/null || true
+  rmdir -- "$TMP_ROOT" 2>/dev/null || true
 }
 trap cleanup EXIT
 

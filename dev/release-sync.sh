@@ -45,6 +45,15 @@ ARCHIVE_NAME="${TAG}.tar.gz"
 ARCHIVE_DIR="$ROOT_DIR/build/tmp/release-sync"
 ARCHIVE="$ARCHIVE_DIR/$ARCHIVE_NAME"
 ARCHIVE_SCRIPT="$ROOT_DIR/dev/release-archive.py"
+
+# The archive is scratch input for upload/verification only; remove it and
+# any empty scratch directories when the script exits, including on error.
+cleanup() {
+  rm -f -- "$ARCHIVE"
+  rmdir -- "$ARCHIVE_DIR" 2>/dev/null || true
+  rmdir -- "$ROOT_DIR/build/tmp" 2>/dev/null || true
+}
+trap cleanup EXIT
 [[ -d "$MIRROR" ]] || die "mirror not found: $MIRROR"
 [[ -f "$MIRROR/notes.md" ]] || die "notes.md not found in $MIRROR"
 [[ -d "$ASSETS_DIR" ]] || die "assets directory not found: $ASSETS_DIR"

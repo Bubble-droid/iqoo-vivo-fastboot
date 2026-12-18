@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from common.util import fmt_size
+from common.util import fmt_size, prune_empty_dirs
 from ota2fastboot.errors import ToolError
 
 from . import __version__
@@ -435,6 +435,7 @@ def main(argv: list[str] | None = None) -> int:
             # user-supplied --work-dir may contain unrelated files.
             if auto_work and not args.keep_work:
                 cleanup_work(work)
+                prune_empty_dirs(work.parent, _repo_root() / "build")
     except (FontPatchError, ToolError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

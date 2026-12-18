@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from common import detect_model, detect_namespace, valid_package
+from common.util import prune_empty_dirs
 
 from . import __version__
 from .changes import Change
@@ -267,40 +268,44 @@ def _run(args: argparse.Namespace, log: Log) -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     sdks = profile.get("gsi", {}).get("sdks") or [36]
     target_sdk = int(sdks[0])
-    for plan in plans:
-        if plan["kind"] != "overlay":
-            plan["written"] = _write_files(plan, args)
-            continue
-        # Build the overlay in the shared scratch tree, not next to the output.
-        tmp_base = Path(__file__).resolve().parents[3] / "build" / "tmp" / "gsi-adapt"
-        tmp_base.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix="overlay-", dir=str(tmp_base)
-        ) as work:
-            apk = build_rro(
-                plan["package"],
-                plan["priority"],
-                args.framework_res,
-                Path(work),
-                args.keystore,
-                files=plan["files"],
-                values_xml=plan["values_xml"],
-                static=not args.runtime,
-                target_sdk=target_sdk,
-            )
-            record = write_overrides(
-                apk, plan["relative"], args.output, args.force
-            )
-        plan["written"] = [
-            {
-                "logical": record.logical,
-                "target": plan["target"],
-                "size": record.size,
-                "sha256": record.sha256,
-            }
-        ]
-        plan["sha256"] = record.sha256
-        plan["size"] = record.size
+    repo = Path(__file__).resolve().parents[3]
+    tmp_base = repo / "build" / "tmp" / "gsi-adapt"
+    try:
+        for plan in plans:
+            if plan["kind"] != "overlay":
+                plan["written"] = _write_files(plan, args)
+                continue
+            # Build the overlay in the shared scratch tree, not next to the output.
+            tmp_base.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(
+                prefix="overlay-", dir=str(tmp_base)
+            ) as work:
+                apk = build_rro(
+                    plan["package"],
+                    plan["priority"],
+                    args.framework_res,
+                    Path(work),
+                    args.keystore,
+                    files=plan["files"],
+                    values_xml=plan["values_xml"],
+                    static=not args.runtime,
+                    target_sdk=target_sdk,
+                )
+                record = write_overrides(
+                    apk, plan["relative"], args.output, args.force
+                )
+            plan["written"] = [
+                {
+                    "logical": record.logical,
+                    "target": plan["target"],
+                    "size": record.size,
+                    "sha256": record.sha256,
+                }
+            ]
+            plan["sha256"] = record.sha256
+            plan["size"] = record.size
+    finally:
+        prune_empty_dirs(tmp_base, repo / "build")
 
     packages = [p["package"] for p in plans if p["kind"] == "overlay"]
     stale = _stale_overlays(args.output, packages)

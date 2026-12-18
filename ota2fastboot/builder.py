@@ -9,7 +9,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from common.util import fmt_size, sha256_file
+from common.util import fmt_size, prune_empty_dirs, sha256_file
 
 from .avb import patch_images, resign_chain
 from .boot import BootImage, inspect_boot, prepare_boot
@@ -54,13 +54,13 @@ from .variants import choose_oem, choose_vgc, model_candidates, oem_variants
 from .verify import fsck_images, verify_avb
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+TMP_ROOT = REPO_ROOT / "build" / "tmp" / "ota2fastboot"
 
 
 def tmp_root() -> Path:
     """Return the shared scratch root for ota2fastboot, creating it on demand."""
-    root = REPO_ROOT / "build" / "tmp" / "ota2fastboot"
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+    TMP_ROOT.mkdir(parents=True, exist_ok=True)
+    return TMP_ROOT
 
 
 @dataclass
@@ -128,6 +128,7 @@ def build(args: argparse.Namespace) -> int:
         return 130
     finally:
         log.close()
+        prune_empty_dirs(TMP_ROOT, REPO_ROOT / "build")
 
 
 def _output_dir(args: argparse.Namespace, package: Path) -> tuple[Path, str]:

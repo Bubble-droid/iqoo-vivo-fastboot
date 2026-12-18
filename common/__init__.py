@@ -8,6 +8,7 @@ from .util import (
     mask_serial,
     md5_file,
     parse_size,
+    prune_empty_dirs,
     sha256_file,
 )
 from .naming import Namespace, detect_model, detect_namespace, valid_package
@@ -21,6 +22,7 @@ __all__ = [
     "mask_serial",
     "md5_file",
     "parse_size",
+    "prune_empty_dirs",
     "sha256_file",
     "valid_package",
 ]

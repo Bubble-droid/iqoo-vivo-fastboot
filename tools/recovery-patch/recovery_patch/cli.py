@@ -11,6 +11,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from common.util import prune_empty_dirs
+
 from . import __version__
 from .bootimg import avb_sign, avb_verify, repack, require_tools, unpack
 from .errors import ProfileMismatch, RecoveryPatchError
@@ -318,5 +320,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(data, indent=2, ensure_ascii=False))
         return 1
     finally:
-        if cleanup and work_dir.exists():
-            shutil.rmtree(work_dir, ignore_errors=True)
+        if cleanup:
+            if work_dir.exists():
+                shutil.rmtree(work_dir, ignore_errors=True)
+            prune_empty_dirs(work_dir.parent, Path(__file__).resolve().parents[3] / "build")

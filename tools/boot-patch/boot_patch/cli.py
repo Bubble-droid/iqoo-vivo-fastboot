@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from common.util import parse_size, sha256_file, fmt_size
+from common.util import parse_size, prune_empty_dirs, sha256_file, fmt_size
 
 from . import __version__
 from .bootimg import (
@@ -473,5 +473,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(data, indent=2, ensure_ascii=False))
         return 1
     finally:
-        if cleanup and work_dir.exists():
-            shutil.rmtree(work_dir, ignore_errors=True)
+        if cleanup:
+            if work_dir.exists():
+                shutil.rmtree(work_dir, ignore_errors=True)
+            prune_empty_dirs(work_dir.parent, _repo_root() / "build")

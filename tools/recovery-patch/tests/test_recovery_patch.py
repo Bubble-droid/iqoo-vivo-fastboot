@@ -235,11 +235,14 @@ class CliTests(unittest.TestCase):
                 cli.main(["--donor", "x"])
 
     def test_default_work_dir_is_under_the_repo(self) -> None:
+        from common.util import prune_empty_dirs
+
         path = cli._default_work_dir()
         try:
             self.assertEqual(path.parent, REPO_ROOT / "build/tmp/recovery-patch")
         finally:
             shutil.rmtree(path, ignore_errors=True)
+            prune_empty_dirs(path.parent, REPO_ROOT / "build")
 
 
 if __name__ == "__main__":

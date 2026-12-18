@@ -868,6 +868,7 @@ class CliTest(unittest.TestCase):
         return code, output.getvalue()
 
     def test_default_work_dir_lives_in_build_tmp(self) -> None:
+        from common.util import prune_empty_dirs
         from font_patch.cli import _default_work_dir
 
         path = _default_work_dir()
@@ -876,6 +877,7 @@ class CliTest(unittest.TestCase):
             ("build", "tmp", "font-patch"),
         )
         shutil.rmtree(path, ignore_errors=True)
+        prune_empty_dirs(path.parent, REPO_ROOT / "build")
 
     def test_dry_run_writes_nothing(self) -> None:
         code, text = self.run_cli(
