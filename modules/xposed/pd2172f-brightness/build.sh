@@ -44,8 +44,9 @@ FRAMEWORK_RES="${FRAMEWORK_RES:-$(module_input_dir gsi-adapt)/framework-res.apk}
 [[ -f "$FRAMEWORK_RES" ]] ||
   module_die "framework-res.apk missing: $FRAMEWORK_RES (run dev/prepare-inputs.sh)"
 
-VERSION="$(sed -n 's/^version=//p' "$HERE/module.prop" | head -1)"
-VERSION_CODE="$(sed -n 's/^versionCode=//p' "$HERE/module.prop" | head -1)"
+render_module_prop "$HERE/module.prop" "$BUILD_DIR/module.prop" "$MODULE_AUTHOR"
+VERSION="$(sed -n 's/^version=//p' "$BUILD_DIR/module.prop" | head -1)"
+VERSION_CODE="$(sed -n 's/^versionCode=//p' "$BUILD_DIR/module.prop" | head -1)"
 APK="$BUILD_DIR/pd2172f-brightness-${VERSION}.apk"
 OUT_APK="$OUT_MODULES_ROOT/xposed/pd2172f-brightness-${VERSION}.apk"
 UNSIGNED_APK="$BUILD_DIR/unsigned.apk"
@@ -77,12 +78,9 @@ mkdir -p "$BUILD_DIR/classes" "$BUILD_DIR/apk/assets" \
 # --- modern Xposed module metadata -------------------------------------------
 printf '%s\n' "$ENTRY_CLASS" \
   >"$BUILD_DIR/apk/META-INF/xposed/java_init.list"
-cat >"$BUILD_DIR/apk/META-INF/xposed/module.prop" <<PROP
-id=pd2172f_brightness_fix
-name=PD2172F Auto Brightness Fix
-version=$VERSION
-author=$MODULE_NAMESPACE_OWNER
-description=Spreads the auto-brightness curve over the panel full range and keeps slider adjustments local, so the screen reaches its lowest lit level and full brightness in any light.
+grep -v '^versionCode=' "$BUILD_DIR/module.prop" \
+  >"$BUILD_DIR/apk/META-INF/xposed/module.prop"
+cat >>"$BUILD_DIR/apk/META-INF/xposed/module.prop" <<PROP
 minApiVersion=101
 targetApiVersion=102
 staticScope=true

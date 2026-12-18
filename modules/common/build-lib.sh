@@ -19,6 +19,10 @@
 #
 # pack_module_zip <output.zip> <module-dir> <file...>
 #   Each file is "rel" (source <module-dir>/rel) or "rel=>/abs/source".
+#
+# render_module_prop <source> <dest> <author>
+#   Copies a module.prop, replacing the author=<owner> placeholder with author
+#   (normally MODULE_AUTHOR). Fails if the placeholder is missing.
 
 MODULES_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODULES_ROOT="$(dirname "$MODULES_LIB_DIR")"
@@ -101,6 +105,33 @@ with zipfile.ZipFile(out, 'w') as z:
 PY
   )
   printf 'built %s\n' "$out"
+}
+
+# render_module_prop <source> <dest> <author>
+# Copy a module.prop, replacing the author=<owner> placeholder with author.
+render_module_prop() {
+  local source="$1" dest="$2" author="$3"
+  [[ -f "$source" ]] || module_die "module.prop missing: $source"
+  [[ -n "$author" ]] || module_die "module author is empty"
+  mkdir -p "$(dirname "$dest")"
+  python3 - "$source" "$dest" "$author" <<'PY'
+import sys
+
+source, dest, author = sys.argv[1:4]
+with open(source, encoding="utf-8") as src:
+    lines = src.readlines()
+out = []
+replaced = 0
+for line in lines:
+    if line.startswith("author=") and line[len("author="):].rstrip("\r\n") == "<owner>":
+        line = f"author={author}\n"
+        replaced += 1
+    out.append(line)
+if replaced != 1:
+    raise SystemExit(f"{source}: expected one author=<owner> line, found {replaced}")
+with open(dest, "w", encoding="utf-8") as dst:
+    dst.writelines(out)
+PY
 }
 
 # pack_module_zip <output.zip> <module-dir> <file...>

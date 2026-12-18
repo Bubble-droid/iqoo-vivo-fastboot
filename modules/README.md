@@ -11,3 +11,7 @@
 | [pd2172f-battery](xposed/pd2172f-battery/README.md) | Xposed | 修复 PD2172F GSI 双电芯电池容量显示 | [README](xposed/pd2172f-battery/README.md) |
 
 共享构建辅助位于 [`common/`](common/)；各模块的构建脚本见对应目录的 `build.sh`。
+各模块源码里的 `module.prop` 保留 `author=<owner>` 占位符，构建时由
+`modules/common/build-lib.sh` 的 `render_module_prop` 替换为 `MODULE_AUTHOR`
+（git remote owner 原名，可用 `NAMESPACE_OWNER` 覆盖）；只有包名里的
+`MODULE_NAMESPACE_OWNER` 才做小写去符号规范化。

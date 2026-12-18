@@ -2,6 +2,8 @@
 # Derive the Java package namespace for modules from git metadata.
 #
 # Sourced by module build.sh scripts. Exposes:
+#   MODULE_AUTHOR            raw owner name for module.prop (not normalized)
+#   MODULE_NAMESPACE_OWNER   normalized owner for package names
 #   MODULE_NAMESPACE_PREFIX  io.github.<owner>.<project>
 #   xposed_package <feature>  -> <prefix>.xposed.<feature>fix.<model>
 #   MODEL_SEGMENT             stable device prefix (default pd2172f)
@@ -29,6 +31,7 @@ if [[ -z "$_NS_OWNER_RAW" ]]; then
   _NS_OWNER_RAW="$(_module_git user.name)"
 fi
 _NS_OWNER_RAW="${NAMESPACE_OWNER:-${_NS_OWNER_RAW:-bubbledroid}}"
+MODULE_AUTHOR="$_NS_OWNER_RAW"
 MODULE_NAMESPACE_OWNER="$(_module_normalize_owner "$_NS_OWNER_RAW")"
 
 # Project: basename of remote origin URL (iqoo-vivo-fastboot -> iqoo_vivo_fastboot).
