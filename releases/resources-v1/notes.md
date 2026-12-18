@@ -28,7 +28,7 @@ do not need to extract it manually for a normal build.
 
 | File | sha256 | Source |
 | --- | --- | --- |
-| `resources-v1.tar.gz` | `d350c149f4efa7553596fd0dca890db3e0edb73a53ff31177cbddf77a4a7069b` | Single deterministic archive of all inputs below; members are rooted at the project directory |
+| `resources-v1.tar.gz` | `274fc6dd8ea02b8c5ad48d194f907874dc0be62031fd154d37d39142e6a818d3` | Single deterministic archive of all inputs below; members are rooted at the project directory |
 
 ### Members inside `resources-v1.tar.gz`
 
@@ -119,7 +119,7 @@ KMI needs a different asset. GPL-2.0, redistributed unmodified.
 
 ```sh
 python3 dev/release-archive.py verify resources-v1.tar.gz \
-  d350c149f4efa7553596fd0dca890db3e0edb73a53ff31177cbddf77a4a7069b \
+  274fc6dd8ea02b8c5ad48d194f907874dc0be62031fd154d37d39142e6a818d3 \
   '09a72f205255a5d86b596373a4c85797decad9067beaaf7cee8df1a03d952fe8  build/input/gsi-adapt/org.codeaurora.ims.apk' \
   '86b2db6bca32607505a0c60fdb24d00c9ff66fc1337954e4937ade8fc0e24c23  build/input/recovery-patch/recovery-taro-20260906.img' \
   'e2a3c093b8de331b4a6dd362a129553ab0843413451198f8c97b93d80dc73749  build/input/font-patch/porsche-none.ttf' \

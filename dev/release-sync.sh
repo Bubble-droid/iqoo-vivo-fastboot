@@ -77,14 +77,23 @@ MEMBERS="$(python3 "$ARCHIVE_SCRIPT" members "$ARCHIVE")"
 say "  members:"
 while IFS= read -r line; do say "    $line"; done <<< "$MEMBERS"
 
-# Verify the archive against the sha256 values already written in the notes;
+# Verify the archive against the per-member sha256 table already in notes.md;
 # this catches an out-of-sync notes tree before any write happens.
 MEMBER_ARGS=()
-while IFS= read -r line; do
-  [[ -n "$line" ]] || continue
-  MEMBER_ARGS+=("$line")
-done <<< "$MEMBERS"
-
+while IFS= read -r pair; do
+  [[ -n "$pair" ]] || continue
+  MEMBER_ARGS+=("$pair")
+done < <(python3 - "$MIRROR/notes.md" <<'PY'
+import re, sys
+line_re = re.compile(r'^\|\s*`([^`]+)`\s*\|\s*`([0-9a-f]{64})`\s*\|')
+for line in open(sys.argv[1], encoding='utf-8'):
+    m = line_re.match(line.rstrip('\n'))
+    if m and m.group(1).startswith('build/input/'):
+        print(f'{m.group(2)}  {m.group(1)}')
+PY
+)
+python3 "$ARCHIVE_SCRIPT" verify "$ARCHIVE" "$ARCHIVE_SHA" "${MEMBER_ARGS[@]}" ||
+  die "archive verification failed"
 # --- current state -----------------------------------------------------------
 HEAD_SHA="$(git rev-parse HEAD)"
 REMOTE_TAG="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}' || true)"

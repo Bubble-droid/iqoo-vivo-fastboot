@@ -78,7 +78,7 @@ KSU_LKM="${KSU_LKM:-$BOOT_PATCH_DIR/$KSU_LKM_NAME}"
 
 # sha256 of the release archive, pinned so a corrupted or swapped download
 # fails loudly before any member is extracted.
-ARCHIVE_SHA256="${ARCHIVE_SHA256:-d350c149f4efa7553596fd0dca890db3e0edb73a53ff31177cbddf77a4a7069b}"
+ARCHIVE_SHA256="${ARCHIVE_SHA256:-274fc6dd8ea02b8c5ad48d194f907874dc0be62031fd154d37d39142e6a818d3}"
 
 # sha256 of the release assets, checked again on each extracted member so a
 # tampered archive cannot smuggle in a different payload.
@@ -527,7 +527,8 @@ archive_ready() {
 
   RELEASE_EXTRACT="$WORK_DIR/extract"
   mkdir -p "$RELEASE_EXTRACT"
-  tar -xzf "$archive" -C "$RELEASE_EXTRACT"
+  # GNU tar auto-detects compression from the archive content, not the name.
+  tar -xf "$archive" -C "$RELEASE_EXTRACT"
   say "  verified and extracted ${#RELEASE_MEMBERS[@]} members"
 }
 

@@ -19,6 +19,7 @@ Member digests are given as "<sha256>  <member>" pairs as extra arguments to
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import sys
 import tarfile
@@ -46,23 +47,26 @@ def create(assets_dir: Path, archive_path: Path) -> None:
         raise SystemExit(f"no files under {assets_dir}")
 
     archive_path.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive_path, "w", format=tarfile.GNU_FORMAT) as tar:
-        for path in members:
-            rel = path.relative_to(assets_dir).as_posix()
-            info = tarfile.TarInfo(rel)
-            info.size = path.stat().st_size
-            info.mtime = 0
-            info.mode = 0o644
-            info.uid = 0
-            info.gid = 0
-            info.uname = ""
-            info.gname = ""
-            with path.open("rb") as handle:
-                tar.addfile(info, handle)
+    # Deterministic gzip: mtime=0, fixed filename field, fixed compression level.
+    with archive_path.open("wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
+                for path in members:
+                    rel = path.relative_to(assets_dir).as_posix()
+                    info = tarfile.TarInfo(rel)
+                    info.size = path.stat().st_size
+                    info.mtime = 0
+                    info.mode = 0o644
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = ""
+                    info.gname = ""
+                    with path.open("rb") as handle:
+                        tar.addfile(info, handle)
 
 
 def members(archive_path: Path) -> None:
-    with tarfile.open(archive_path, "r:") as tar:
+    with tarfile.open(archive_path, "r:*") as tar:
         for info in sorted(tar.getmembers(), key=lambda m: m.name):
             if not info.isfile():
                 continue
@@ -92,7 +96,7 @@ def verify(archive_path: Path, archive_sha: str, pairs: list[str]) -> None:
         expected[name] = sha.lower()
 
     found: dict[str, str] = {}
-    with tarfile.open(archive_path, "r:") as tar:
+    with tarfile.open(archive_path, "r:*") as tar:
         for info in tar.getmembers():
             if not info.isfile():
                 continue
