@@ -155,7 +155,7 @@ cd <repo>
 ./ota2fastboot.py /path/to/<full-ota>
 ```
 
-The package is written to `build/<OTA name>-fastboot/` by default, where `<OTA name>` comes from the OTA metadata field `post-version`, not the source directory name. For example, `.firmwares/PD2171_A_12.0.20.11.W10.V000L1-update-full` maps to `build/PD2171_A_12.0.20.11.W10.V000L1-fastboot/`.
+The package is written to `build/out/ota/<OTA name>-fastboot/` by default, where `<OTA name>` comes from the OTA metadata field `post-version`, not the source directory name. For example, `.firmwares/PD2171_A_12.0.20.11.W10.V000L1-update-full` maps to `build/PD2171_A_12.0.20.11.W10.V000L1-fastboot/`.
 
 By default the converter does **not** read a connected phone, so the same OTA and flags always produce the same `super.img`. Pass `--probe-device` to read the `super` size, OEM/VGC identity or devcfg type from the current phone:
 
@@ -203,7 +203,7 @@ After every partition is written and before the automatic reboot, the scripts as
 Linux / macOS package:
 
 ```text
-build/<OTA name>-fastboot/
+build/out/ota/<OTA name>-fastboot/
 ├── README.md                 # package usage notes (Chinese)
 ├── package.env               # package title, model pattern, default OEM identity
 ├── flash.sh                  # default safe flash: no bootloader / storage / modem
@@ -232,7 +232,7 @@ build/<OTA name>-fastboot/
 Windows package:
 
 ```text
-build/<OTA name>-fastboot/
+build/out/ota/<OTA name>-fastboot/
 ├── README.md
 ├── package.env
 ├── flash.ps1 / flash.cmd                  # default safe flash
@@ -469,7 +469,7 @@ Examples:
 ./ota2fastboot.py /path/to/<full-ota> \
     --gsi /path/to/gsi-directory-or-system.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/<full-ota>-gsi-fastboot
+    --output build/out/ota/<full-ota>-gsi-fastboot
 ```
 
 - **Input**: a directory (reads `system.img` and `build.prop`) or a `system.img` file. The image may be sparse or raw; sparse images are expanded with `simg2img` and copied into the build directory, so the source GSI is never modified.
@@ -489,7 +489,7 @@ References: AOSP [GSI flashing requirements](https://source.android.com/setup/bu
 ./ota2fastboot.py /path/to/<full-ota> \
     --recovery /path/to/recovery-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/<full-ota>-recovery-fastboot
+    --output build/out/ota/<full-ota>-recovery-fastboot
 ```
 
 - **Input**: `IMG` is a recovery image or a directory containing `recovery.img`. Sparse images are expanded with `simg2img`; the inputs are never modified.
@@ -505,9 +505,9 @@ boot images carrying a boot-time patch such as KernelSU:
 
 ```bash
 ./ota2fastboot.py /path/to/<full-ota> \
-    --boot resources/boot-patch/boot-patched.img \
+    --boot build/out/patches/boot-patch/boot-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/<full-ota>-ksu-fastboot
+    --output build/out/ota/<full-ota>-ksu-fastboot
 ```
 
 - **Input**: `IMG` is a boot image or a directory containing `boot.img` or
@@ -598,7 +598,7 @@ Example:
 python3 -m ota2fastboot /path/to/<full-ota> \
     --overrides ./overrides \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/<full-ota>-override-fastboot
+    --output build/out/ota/<full-ota>-override-fastboot
 ```
 
 Run with `--dry-run` first to inspect the override plan and partition list. Verify target paths and SELinux policy before flashing.
@@ -732,10 +732,22 @@ $env:SKIP_MODEL_CHECK = "1"
 | `dev/build-gsi.sh` | Generic build wrapper: forwards `ota2fastboot` options and can run tool steps before the build; carries no device defaults |
 | `dev/build-device.sh` | Example wrapper for this device: prepares the inputs, builds the UDFPS and display-color-fix KernelSU modules and the brightness/battery Xposed modules, then runs font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
 | `dev/prepare-inputs.sh` | Prepares the build inputs of the `tools/` helpers: extracts from the OTA/GSI, downloads release assets, sanitises device snapshots |
-| `dev/clean.sh` | Removes regenerable build outputs and caches; `--resources` also cleans `resources/` but keeps device backups |
+| `dev/clean.sh` | Removes regenerable build outputs and caches; `--resources` also cleans regenerable `build/input` but keeps device backups |
 | `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | Archived development notes (goals, process, conclusions, verification); index in [`docs/notes/README.md`](docs/notes/README.md) |
-| `build/` | Generated fastboot packages (git ignored) |
+| `build/` | Generated inputs, scratch files and outputs (git ignored) |
+
+### `build/` layout
+
+| Directory | Purpose |
+| --- | --- |
+| `build/input/<category>/` | Build inputs: OTA/GSI (`android/`), font, property snapshots and release assets. Prepared by `dev/prepare-inputs.sh`, git ignored |
+| `build/tmp/<category>/` | Scratch space for tool unpack/pack intermediates (`font-patch`, `recovery-patch`, `boot-patch`, `gsi-adapt`, `modules`, `ota2fastboot`), removed when done |
+| `build/out/ota/` | Default `ota2fastboot` fastboot package output |
+| `build/out/patches/` | Outputs of font-patch / gsi-adapt / recovery-patch / boot-patch |
+| `build/out/modules/` | KernelSU module zips and Xposed APKs for manual installation |
+
+The `resources-v1` release publishes a single `resources-v1.tar.gz`. Its members are rooted at the project directory, so extracting it at the repository root lands in `build/input/...`. `dev/prepare-inputs.sh` downloads it, verifies the archive and member digests, and stages only missing inputs. Legacy `resources/`, `.android/` and `build/<package>/` paths remain as fallbacks but new flows no longer write to them.
 
 Tools under `tools/` are not part of the conversion pipeline; see [`tools/README.md`](tools/README.md) for the list and usage.
 
@@ -743,9 +755,9 @@ Tools under `tools/` are not part of the conversion pipeline; see [`tools/README
 
 `dev/build-device.sh` is the worked example for this device: it calls `dev/prepare-inputs.sh`, builds the UDFPS and display-color-mode KernelSU modules and the auto-brightness and dual-cell battery Xposed modules (all installed by hand after flashing, never baked into the OTA), runs font-patch → gsi-adapt → recovery-patch → boot-patch, and hands the result to `ota2fastboot`. Copy it and change the defaults for your own device, OTA, GSI or font; every value can be overridden from the environment.
 
-`dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `resources-v1` release, and writes everything to the git-ignored `resources/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
+`dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `resources-v1` release, and writes everything to the git-ignored `build/input/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
 
-`dev/clean.sh` removes regenerable artifacts: by default `build/`, legacy package files, Python caches, scratch directories, the KernelSU module dex/zip and the Xposed module APK; `--resources` also removes the inputs that `prepare-inputs.sh` downloads or derives plus the images built from them, keeping only `.nobackup` and `boot-device-backup*`. Run `--dry-run` and read the list before deleting; `./dev/prepare-inputs.sh` fetches the removed inputs again.
+`dev/clean.sh` removes regenerable artifacts: by default `build/out`, `build/tmp`, legacy package files and Python caches; `--resources` also removes the inputs that `prepare-inputs.sh` downloads or derives under `build/input`, keeping `build/input/android`, `.nobackup` and `boot-device-backup*`. Run `--dry-run` and read the list before deleting; `./dev/prepare-inputs.sh` fetches the removed inputs again.
 
 The converter can also be run as a module:
 

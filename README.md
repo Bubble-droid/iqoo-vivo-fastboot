@@ -155,7 +155,7 @@ cd <repo>
 ./ota2fastboot.py /path/to/<full-ota>
 ```
 
-默认输出到 `build/<OTA 名称>-fastboot/`，其中 `<OTA 名称>` 取自 OTA 元数据的 `post-version`，而非来源目录名。例如 `.firmwares/PD2171_A_12.0.20.11.W10.V000L1-update-full` 对应 `build/PD2171_A_12.0.20.11.W10.V000L1-fastboot/`。
+默认输出到 `build/out/ota/<OTA 名称>-fastboot/`，其中 `<OTA 名称>` 取自 OTA 元数据的 `post-version`，而非来源目录名。例如 `.firmwares/PD2171_A_12.0.20.11.W10.V000L1-update-full` 对应 `build/PD2171_A_12.0.20.11.W10.V000L1-fastboot/`。
 
 默认**不读取**已连接设备，产物只由 OTA 与命令行参数决定，因此同一个 OTA 重复构建得到相同的 `super.img`。需要按当前手机读取 `super` 大小、OEM/VGC 身份或 `devcfg` 类型时，显式加 `--probe-device`：
 
@@ -203,7 +203,7 @@ cd build\<OTA 名称>-fastboot
 Linux / macOS 包：
 
 ```text
-build/<OTA 名称>-fastboot/
+build/out/ota/<OTA 名称>-fastboot/
 ├── README.md                 # 包内使用说明（中文）
 ├── package.env               # 包标题、机型匹配、默认 OEM 身份
 ├── flash.sh                  # 默认安全线刷：不写 bootloader / storage / modem
@@ -232,7 +232,7 @@ build/<OTA 名称>-fastboot/
 Windows 包：
 
 ```text
-build/<OTA 名称>-fastboot/
+build/out/ota/<OTA 名称>-fastboot/
 ├── README.md
 ├── package.env
 ├── flash.ps1 / flash.cmd                  # 默认安全线刷
@@ -469,7 +469,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 ./ota2fastboot.py /path/to/<full-ota> \
     --gsi /path/to/gsi-directory-or-system.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/<full-ota>-gsi-fastboot
+    --output build/out/ota/<full-ota>-gsi-fastboot
 ```
 
 - **输入形式**：目录（读取其中的 `system.img` 和 `build.prop`）或直接的 `system.img`。`system.img` 可以是 sparse 或 raw；sparse 会自动用 `simg2img` 展开，再复制进构建目录，不会改动原始 GSI。
@@ -489,7 +489,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 ./ota2fastboot.py /path/to/<full-ota> \
     --recovery /path/to/recovery-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/<full-ota>-recovery-fastboot
+    --output build/out/ota/<full-ota>-recovery-fastboot
 ```
 
 - **输入形式**：`IMG` 可以是 recovery 镜像，也可以是包含 `recovery.img` 的目录。镜像可以是 sparse 或 raw；sparse 会自动用 `simg2img` 展开，不会改动原始文件。
@@ -505,9 +505,9 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 
 ```bash
 ./ota2fastboot.py /path/to/<full-ota> \
-    --boot resources/boot-patch/boot-patched.img \
+    --boot build/out/patches/boot-patch/boot-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/<full-ota>-ksu-fastboot
+    --output build/out/ota/<full-ota>-ksu-fastboot
 ```
 
 - **输入形式**：`IMG` 可以是 boot 镜像，也可以是包含 `boot.img` 或
@@ -598,7 +598,7 @@ overrides/
 python3 -m ota2fastboot /path/to/<full-ota> \
     --overrides ./overrides \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/<full-ota>-override-fastboot
+    --output build/out/ota/<full-ota>-override-fastboot
 ```
 
 先加 `--dry-run` 检查覆盖计划和分区列表；写入、刷机前请自行确认目标路径和 SELinux 策略。
@@ -732,10 +732,22 @@ $env:SKIP_MODEL_CHECK = "1"
 | `dev/build-gsi.sh` | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 tools 步骤；不带机型默认值 |
 | `dev/build-device.sh` | 本机示例封装：备齐输入后构建 UDFPS / 显示颜色修复 KernelSU 模块与亮度 / 电池 Xposed 模块，再串起 font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
 | `dev/prepare-inputs.sh` | 备齐 `tools/` 各工具的构建输入：从 OTA/GSI 提取、下载 release 资源、脱敏设备快照 |
-| `dev/clean.sh` | 清理可再生成的构建产物与缓存；`--resources` 额外清理 `resources/`（保留设备备份） |
+| `dev/clean.sh` | 清理可再生成的构建产物与缓存；`--resources` 额外清理 `build/input` 可再生输入（保留设备备份） |
 | `tools/` | 独立辅助工具，清单与用法见 [`tools/README.md`](tools/README.md) |
 | `docs/notes/` | 已归档的开发记录：目标、过程、结论与验证，索引见 [`docs/notes/README.md`](docs/notes/README.md) |
-| `build/` | 生成的线刷包（git 忽略） |
+| `build/` | 生成的输入、临时与输出文件（git 忽略） |
+
+### `build/` 目录约定
+
+| 目录 | 用途 |
+| --- | --- |
+| `build/input/<分类>/` | 构建输入：OTA/GSI（`android/`）、字体、属性快照、release 下载的资源。由 `dev/prepare-inputs.sh` 准备，git 忽略 |
+| `build/tmp/<分类>/` | 构建临时目录：各工具解包/打包中间产物（`font-patch`、`recovery-patch`、`boot-patch`、`gsi-adapt`、`modules`、`ota2fastboot`），结束即清理 |
+| `build/out/ota/` | `ota2fastboot` 默认生成的线刷包 |
+| `build/out/patches/` | font-patch / gsi-adapt / recovery-patch / boot-patch 的产物 |
+| `build/out/modules/` | 供用户手动安装的 KernelSU 模块 zip 与 Xposed APK |
+
+`resources-v1` release 只提供一个 `resources-v1.tar.gz`：包内路径以项目根为基准，下载后在仓库根目录解压即落入 `build/input/...`。`dev/prepare-inputs.sh` 会自动下载、校验包及成员摘要并按需放入输入目录。旧的 `resources/`、`.android/` 与 `build/<包名>/` 路径仍作兼容回退，但新流程不再写入它们。
 
 `tools/` 下的工具不属于转换流程，清单与用途见 [`tools/README.md`](tools/README.md)。
 
@@ -743,9 +755,9 @@ $env:SKIP_MODEL_CHECK = "1"
 
 `dev/build-device.sh` 是针对本机机型的示例封装：先调 `dev/prepare-inputs.sh` 备齐输入，构建 UDFPS 修复与显示颜色模式修复的 KernelSU 模块、自动亮度与双电芯电池信息的 Xposed 模块（都是刷机后手工安装，不进 OTA），再按 font-patch → gsi-adapt → recovery-patch → boot-patch 的顺序运行工具，最后交给 `ota2fastboot` 打包。换成自己的机型、OTA、GSI 或字体时复制它改默认值即可，所有值都能用环境变量覆盖。
 
-`dev/prepare-inputs.sh` 备齐 `tools/` 各工具的输入：能从 OTA/GSI 提取或合成的现场生成，无法提取的从 release `resources-v1` 下载，结果落到 git 忽略的 `resources/`。属性快照默认由 OTA `vendor` 与 GSI 合成，无需连接手机；`--from-device` 改为抓取真机。
+`dev/prepare-inputs.sh` 备齐 `tools/` 各工具的输入：能从 OTA/GSI 提取或合成的现场生成，无法提取的从 release `resources-v1` 下载，结果落到 git 忽略的 `build/input/`。属性快照默认由 OTA `vendor` 与 GSI 合成，无需连接手机；`--from-device` 改为抓取真机。
 
-`dev/clean.sh` 清理可再生成的东西：默认删除 `build/`、旧布局产物、Python 缓存、临时目录，以及 KernelSU 模块的 dex/zip 与 Xposed 模块的 APK；`--resources` 额外清理 `resources/` 下由 `prepare-inputs.sh` 生成或下载的输入及构建产物，只保留 `.nobackup` 与 `boot-device-backup*`。必须先 `--dry-run` 看清单再执行，清除的输入用 `./dev/prepare-inputs.sh` 重新下载。
+`dev/clean.sh` 清理可再生成的东西：默认删除 `build/out`、`build/tmp`、旧布局产物与 Python 缓存；`--resources` 额外清理 `build/input` 下由 `prepare-inputs.sh` 生成或下载的输入，保留 `build/input/android` 以及 `.nobackup` 与 `boot-device-backup*`。必须先 `--dry-run` 看清单再执行，清除的输入用 `./dev/prepare-inputs.sh` 重新下载。
 
 也可用模块方式运行：
 

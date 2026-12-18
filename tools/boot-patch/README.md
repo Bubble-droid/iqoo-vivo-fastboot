@@ -33,7 +33,7 @@
 | `--partition-size SIZE` | AVB 分区大小；默认取输入 footer 的 `Image size` 或文件大小 |
 | `--ksu-init FILE` | KernelSU init stub；默认用资源目录里的 `ksuinit-<arch>` |
 | `--ksu-module FILE` | KernelSU LKM；默认用 `lkm-<arch>-<kmi>_kernelsu.ko` |
-| `--resources DIR` | 资源目录，默认 `resources/boot-patch` |
+| `--resources DIR` | 资源目录，默认 `build/input/boot-patch`（旧 `resources/boot-patch` 兼容） |
 | `--arch ARCH` | 覆盖 KernelSU 架构，默认从内核 Image 探测 |
 | `--kmi KMI` | 覆盖 KMI（例如 `android12-5.10`），影响 LKM 资源选择 |
 | `--allow-kmi-mismatch` | 允许 `--kernel` 跨 KMI 或跨架构（危险） |
@@ -46,7 +46,7 @@
 | `--force` | 覆盖已存在的输出 |
 
 输入资源由 `./dev/prepare-inputs.sh` 准备，落在 git 忽略的
-`resources/boot-patch/`：
+`build/input/boot-patch/`：
 
 | 文件 | 来源 |
 | --- | --- |
@@ -63,16 +63,16 @@
 
 # 先看计划
 ./tools/boot-patch/boot-patch \
-  --boot .android/firmwares/update-full/PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full \
+  --boot build/input/android/firmwares/update-full/PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full \
   --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-  --output resources/boot-patch/boot-patched.img \
+  --output build/out/patches/boot-patch/boot-patched.img \
   --dry-run
 
 # 生成镜像
 ./tools/boot-patch/boot-patch \
-  --boot .android/firmwares/update-full/PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full \
+  --boot build/input/android/firmwares/update-full/PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full \
   --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-  --output resources/boot-patch/boot-patched.img
+  --output build/out/patches/boot-patch/boot-patched.img
 ```
 
 输出：
@@ -85,7 +85,7 @@
 
 ```bash
 ./ota2fastboot.py /path/to/<full-ota> \
-  --boot resources/boot-patch/boot-patched.img \
+  --boot build/out/patches/boot-patch/boot-patched.img \
   --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem
 ```
 
