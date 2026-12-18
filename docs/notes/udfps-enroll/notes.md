@@ -182,17 +182,20 @@ kprobe 补充：按压时 `qbt_touch_report_event`=697、`qbt_gpio_isr`=0、
     `dumpsys fingerprint` 的 `Current operation` 为 `State: 2` 的
     `FingerprintAuthenticationClient`（Settings 已录入指纹的验证界面走此路径，
     `CurrentSession` 为 null，1.1.0 因此漏放行，1.1.1 补上）。
-- 录入发生在 Settings 中、不在锁屏，所以条件是“亮屏 &&（锁屏 || 录入界面 || 验证会话）”，
+- 熄屏：`dumpsys pocket` 的 `isDeviceInPocket` 为 `false` 时转发；为 `true` 或读不到
+  口袋状态时不转发。
+- 录入发生在 Settings 中、不在锁屏，所以亮屏条件是“锁屏 || 录入界面 || 验证会话”，
   不能要求录入时也必须锁屏。
 - 每个触摸在首帧有效坐标时判定一次；圆外按压不产生 DOWN，未发送 DOWN 的触摸不发送 UP；
   已发送 DOWN 的触摸滑出区域后仍补发 UP。
 - 只在按压瞬间同步查询状态，不常驻轮询；单次按压增加约 0.2s 状态查询延迟。
 
 主机侧临时测试类覆盖几何解析、圆边界、状态解析、取消/仅人脸/仅凭证会话拒绝、录入界面
-匹配、指纹服务 `FingerprintAuthenticationClient` 运行态判定等 30 项，全部通过；模块
-离线构建通过。2026-12-18 已安装 1.1.0 到设备并完成实机门控验证，随后补上 Settings
-验证界面路径并以 1.1.1 实机验证通过，另用 Authenticator 的 BiometricPrompt 实机验证
-`CurrentSession` 指纹会话路径（详见第 7 节）。
+匹配、指纹服务 `FingerprintAuthenticationClient` 运行态判定、熄屏口袋状态解析与
+fail-closed 等 38 项，全部通过；模块离线构建通过。2026-12-18 已安装 1.1.0 到设备并
+完成实机门控验证，随后补上 Settings 验证界面路径并以 1.1.1 实机验证通过，另用
+Authenticator 的 BiometricPrompt 实机验证 `CurrentSession` 指纹会话路径，最后以 1.1.2
+实机验证熄屏非口袋转发与口袋状态拦截（详见第 7 节）。
 
 ### 原厂命令语义（实测）
 
@@ -293,6 +296,23 @@ NearbySharing: Screen is unlocked
   `Fps state: 0`。随后在普通页面注入传感器内坐标 `raw=(5530,19200)`，日志保持 252 行
   不增长；指纹数量仍为 `count=2`。
 
+### 熄屏非口袋转发验证（2026-12-18，1.1.2）
+
+- 需求：熄屏且未处于口袋检测状态时也转发，支持熄屏直接按压指纹解锁；口袋检测
+  激活时仍不转发。
+- 修复：`AutoEnroll.java` 在 `SCREEN=0` 分支查询 `dumpsys pocket`，解析
+  `"isDeviceInPocket"`；`false` 放行，`true` 或解析失败不放行。版本
+  `1.1.2 / versionCode 4`；主机侧判定测试扩展到 38 项，全部通过。
+- 安装 1.1.2 并重启，active 模块为 `1.1.2 / versionCode 4`，daemon PID 3384 正常。
+- 熄屏非口袋（`mWakefulness=Asleep`、`isDeviceInPocket=false`）：区域外注入
+  `raw=(1000,22000)` 日志保持 16 行不增长；传感器内注入 `raw=(5530,19200)` 新增
+  DOWN/UP #4，发送 `32534 extras=0/1 bundle="720 2500" rc=0`。
+- 熄屏口袋状态（`isDeviceInPocket=true`、`proximityState=1`）：传感器内注入同一坐标，
+  日志保持 20 行不增长。
+- 移开遮挡、恢复 `isDeviceInPocket=false` 后，用户熄屏按压传感器直接解锁成功，
+  `isKeyguardShowing=false`、`authEndedFor(... requestId=16, wasSuccessful=true)`，
+  指纹数量仍为 `count=2`。
+
 ---
 
 ## 8. 交付形态
@@ -304,7 +324,8 @@ NearbySharing: Screen is unlocked
   `module.prop` 的 `description` 开头（`[running, PID N]` / `[stopped, ...]` /
   `restarted xN`），KernelSU Manager 可直接看到。
 - `daemon/AutoEnroll.java`：DOWN 事件在 `SYN_REPORT` 帧末发送，避免坐标错位；
-  只转发传感器圆内且处于亮屏锁屏 / Settings 指纹录入 / 指纹验证会话的触摸。
+  只转发传感器圆内且处于亮屏锁屏 / Settings 指纹录入 / 指纹验证会话，或熄屏且
+  未处于口袋检测状态时的触摸。
 - `build.sh`：编译 daemon + 从 `resources/udfps-fix/` 取 `fpui.dex` + 产出可安装 zip。
 - `dex/fpui.dex`：固件派生，**不入库**；由 `dev/prepare-inputs.sh` 从 release
   `build-inputs` 下载（锁定底包 `PD2172F_EX_A_15.3.19.0.W30.V000L1`），构建全程离线。
