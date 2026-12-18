@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Remove build outputs and caches that dev/ and tools/ can regenerate.
-# Source files, original OTAs, GSI images, release staging and device backups
+# Remove build outputs, scratch files and caches that dev/ and tools/ can
+# regenerate. Original inputs (OTA, GSI, device backups) and release mirrors
 # are never removed.
 
 set -euo pipefail
@@ -16,24 +16,26 @@ usage() {
   cat <<'EOF'
 Usage: dev/clean.sh [options]
 
-Remove build outputs and caches that dev/ and tools/ can regenerate.
+Remove build outputs, scratch files and caches that dev/ and tools/ can
+regenerate.
 
   -n, --dry-run    list what would be removed, delete nothing
-  -r, --resources  also clean the regenerable inputs in resources
+  -r, --resources  also clean the regenerable inputs
   -a, --all        same as --resources
   -h, --help       show this help
 
-The default set is cheap to rebuild: build/, legacy package files, Python
-caches, scratch directories and the KernelSU module dex/zip.
+The default set is cheap to rebuild: build/out/, build/tmp/, legacy package
+files at the repository root, and Python caches.
 
 --resources additionally removes the inputs that dev/prepare-inputs.sh
-downloads or derives, plus the images built from them. Only .nobackup and
-boot-device-backup* files survive under resources/; re-fetch the rest
-with ./dev/prepare-inputs.sh.
+downloads or derives under build/input/ (and the legacy resources/ tree).
+build/input/android (OTA, GSI, fonts you placed there) and any .nobackup or
+boot-device-backup* file survive; re-fetch the rest with
+./dev/prepare-inputs.sh.
 
-Never touched: .android/, .firmwares/, .agents/references/,
-releases/, .agents/works/ plans and notes (only tmp/ is cleaned), and
-any boot-device-backup* file under resources/.
+Never touched: build/input/android/, .android/, .firmwares/,
+.agents/references/, releases/, .agents/works/ plans and notes (only tmp/ is
+cleaned), and any backup file named above.
 
 --resources deletes files, so run --dry-run and read the list first.
 EOF
@@ -71,12 +73,28 @@ add_path() {
   TARGETS+=("$path")
 }
 
-collect_out() {
-  [[ -d build ]] || return 0
-  say '--- build output ---'
+# Add every child of a directory except the preserved names. Used for build/input
+# (where `android` is preserved) and for the legacy resources/ tree.
+add_children_except() {
+  local dir="$1" preserve="$2"
+  [[ -d "$dir" ]] || return 0
+  local path name
   while IFS= read -r -d '' path; do
+    name="${path##*/}"
+    if [[ -n "$preserve" && "$name" == "$preserve" ]]; then
+      continue
+    fi
+    case "$name" in
+    boot-device-backup* | .nobackup) continue ;;
+    esac
     add_path "$path"
-  done < <(find build -mindepth 1 -maxdepth 1 -print0)
+  done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0)
+}
+
+collect_out() {
+  say '--- build outputs ---'
+  add_children_except build/out ""
+  add_children_except build/tmp ""
 }
 
 collect_legacy() {
@@ -95,9 +113,10 @@ collect_caches() {
   done < <(
     find . \
       \( -path ./.git -o -path ./.android -o -path ./.firmwares \
-      -o -path ./.worktrees -o -path ./.agents/references \
-      -o -path ./releases -o -path ./.agents/worktrees \
-      -o -path ./.agents/others -o -path ./.agents/works \) -prune -o \
+      -o -path ./build/input/android -o -path ./.worktrees \
+      -o -path ./.agents/references -o -path ./releases \
+      -o -path ./.agents/worktrees -o -path ./.agents/others \
+      -o -path ./.agents/works \) -prune -o \
       \( -name __pycache__ -o -name .pytest_cache -o -name .ruff_cache \
       -o -name .mypy_cache \) -type d -print0 -o \
       -name '*.py[co]' -type f -not -path '*/__pycache__/*' -print0
@@ -108,61 +127,11 @@ collect_caches() {
   done < <(find . -maxdepth 1 -name '*.egg-info' -type d -print0)
 }
 
-collect_scratch() {
-  local path
-  say '--- scratch directories ---'
-  while IFS= read -r -d '' path; do
-    add_path "$path"
-  done < <(
-    {
-      find resources -mindepth 1 -maxdepth 1 -name '.fetch-*' -type d -print0 2>/dev/null || true
-      find resources -mindepth 1 -maxdepth 2 -type d -name tmp -print0 2>/dev/null || true
-      find .agents/works -mindepth 2 -maxdepth 2 -type d -name tmp -print0 2>/dev/null || true
-    }
-  )
-}
-
-collect_module_outputs() {
-  local path
-  say '--- KernelSU module build output ---'
-  for path in \
-    modules/kernelsu/pd2172f-udfps/dex/fpui.dex \
-    modules/kernelsu/pd2172f-udfps/dex/autoenroll.jar \
-    modules/kernelsu/pd2172f-udfps/daemon.pid \
-    modules/kernelsu/pd2172f-udfps/daemon.log \
-    modules/kernelsu/pd2172f-udfps/daemon.log.1 \
-    modules/kernelsu/pd2172f-udfps/crash.log \
-    modules/kernelsu/pd2172f-udfps/daemon.crashes \
-    modules/kernelsu/pd2172f-display-color/dex/displaycolor.jar \
-    modules/kernelsu/pd2172f-display-color/daemon.pid \
-    modules/kernelsu/pd2172f-display-color/daemon.log \
-    modules/kernelsu/pd2172f-display-color/daemon.log.1 \
-    modules/kernelsu/pd2172f-display-color/crash.log \
-    modules/kernelsu/pd2172f-display-color/daemon.crashes; do
-    add_path "$path"
-  done
-  add_path modules/xposed/pd2172f-brightness/build
-  add_path modules/xposed/pd2172f-battery/build
-  while IFS= read -r -d '' path; do
-    add_path "$path"
-  done < <(
-    find resources/udfps-fix -maxdepth 1 \
-      -name 'pd2172f-udfps-*.zip' -type f -print0 2>/dev/null || true
-    find resources/brightness-fix -maxdepth 1 \
-      -name 'pd2172f-brightness-*.apk*' -type f -print0 2>/dev/null || true
-    find resources/battery-fix -maxdepth 1 \
-      -name 'pd2172f-battery-*.apk*' -type f -print0 2>/dev/null || true
-    find resources/display-color-fix -maxdepth 1 \
-      -name 'pd2172f-display-color-*.zip' -type f -print0 2>/dev/null || true
-  )
-}
-
 collect_resources() {
+  say '--- regenerable inputs ---'
+  add_children_except build/input android
+  # Legacy resources/ tree: keep backups in place, remove everything else.
   [[ -d resources ]] || return 0
-  say '--- resources ---'
-  # Collect files and symlinks only; empty directories are pruned after the
-  # removal. Deleting a top-level directory would take a boot-device-backup*
-  # file with it.
   while IFS= read -r -d '' path; do
     add_path "$path"
   done < <(
@@ -175,8 +144,6 @@ collect_resources() {
 collect_out
 collect_legacy
 collect_caches
-collect_scratch
-collect_module_outputs
 ((WITH_RESOURCES)) && collect_resources
 
 if ((${#TARGETS[@]})); then
@@ -195,8 +162,11 @@ for path in "${TARGETS[@]}"; do
   fi
 done
 
-if ((!DRY_RUN && WITH_RESOURCES)) && [[ -d resources ]]; then
-  find resources -mindepth 1 -depth -type d -empty -delete
+if ((!DRY_RUN && WITH_RESOURCES)); then
+  for dir in build/input resources; do
+    [[ -d "$dir" ]] || continue
+    find "$dir" -mindepth 1 -depth -type d -empty -delete
+  done
 fi
 
 if ((DRY_RUN)); then

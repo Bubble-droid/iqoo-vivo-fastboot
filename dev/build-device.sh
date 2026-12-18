@@ -38,30 +38,42 @@ cd "$ROOT_DIR"
 AVB_KEY="${AVB_KEY:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo-vivo-fastboot/avb.pem}"
 
 PACKAGE_NAME="${PACKAGE_NAME:-PD2172F_EX_A_15.3.19.0.W30.V000L1}"
-OTA_DIR="${OTA_DIR:-.android/firmwares/update-full}"
-GSI_DIR="${GSI_DIR:-.android/gsi}"
+# Legacy `.android` and `resources/` are still accepted when the new locations
+# are absent, so an existing workspace keeps working without a migration.
+ANDROID_INPUT_DIR="build/input/android"
+if [[ ! -e "$ANDROID_INPUT_DIR" && -e .android ]]; then
+  ANDROID_INPUT_DIR=".android"
+fi
+OTA_DIR="${OTA_DIR:-$ANDROID_INPUT_DIR/firmwares/update-full}"
+GSI_DIR="${GSI_DIR:-$ANDROID_INPUT_DIR/gsi}"
 GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/cr-droid/crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img}"
 
-RESOURCES_DIR="${RESOURCES_DIR:-resources}"
-ADAPT_DIR="$RESOURCES_DIR/gsi-adapt"
-RECOVERY_DIR="$RESOURCES_DIR/recovery-patch"
-BOOT_DIR="$RESOURCES_DIR/boot-patch"
-OVERRIDES_DIR="${OVERRIDES_DIR:-$RESOURCES_DIR/overrides}"
+INPUT_DIR="${INPUT_DIR:-${RESOURCES_DIR:-build/input}}"
+ADAPT_DIR="$INPUT_DIR/gsi-adapt"
+RECOVERY_DIR="$INPUT_DIR/recovery-patch"
+BOOT_DIR="$INPUT_DIR/boot-patch"
+# font-patch and gsi-adapt both write overrides here; ota2fastboot reads the
+# combined tree via --overrides. This is a generated patch, not a user input.
+OVERRIDES_DIR="${OVERRIDES_DIR:-build/out/patches/overrides}"
 
 OTA_PACKAGE="${OTA_PACKAGE:-$OTA_DIR/$PACKAGE_NAME-update-full}"
-OUTPUT_DIR="${OUTPUT_DIR:-./build/$PACKAGE_NAME-crdroid-13.1-gsi-gapps-fastboot}"
+OUTPUT_DIR="${OUTPUT_DIR:-./build/out/ota/$PACKAGE_NAME-crdroid-13.1-gsi-gapps-fastboot}"
+
+# Deliverables meant for manual installation or flashing live under build/out.
+RECOVERY_OUTPUT_DIR="${RECOVERY_OUTPUT_DIR:-./build/out/patches/recovery-patch}"
+BOOT_OUTPUT_DIR="${BOOT_OUTPUT_DIR:-./build/out/patches/boot-patch}"
 
 # --- inputs written by dev/prepare-inputs.sh --------------------------------
 
-FONT_PATH="${FONT_PATH:-$RESOURCES_DIR/font-patch/porsche-none.ttf}"
+FONT_PATH="${FONT_PATH:-$INPUT_DIR/font-patch/porsche-none.ttf}"
 
-RECOVERY_IMAGE="${RECOVERY_IMAGE:-$RECOVERY_DIR/recovery-pd2172-twrp-3.7.1.img}"
+RECOVERY_IMAGE="${RECOVERY_IMAGE:-$RECOVERY_OUTPUT_DIR/recovery-pd2172-twrp-3.7.1.img}"
 RECOVERY_DONOR="${RECOVERY_DONOR:-$RECOVERY_DIR/recovery-taro-20260906.img}"
 RECOVERY_STOCK="${RECOVERY_STOCK:-$RECOVERY_DIR/recovery-stock.img}"
 RECOVERY_PROPS="${RECOVERY_PROPS:-$RECOVERY_DIR/props-pd2172-a15.txt}"
 RECOVERY_HAPTIC="${RECOVERY_HAPTIC:-$RECOVERY_DIR/aw8697_haptic.bin}"
 
-BOOT_IMAGE="${BOOT_IMAGE:-$BOOT_DIR/boot-patched.img}"
+BOOT_IMAGE="${BOOT_IMAGE:-$BOOT_OUTPUT_DIR/boot-patched.img}"
 
 GSI_ADAPT_PROFILE="${GSI_ADAPT_PROFILE:-pd2172f-a16-crdroid}"
 GSI_ADAPT_PROPS="${GSI_ADAPT_PROPS:-$ADAPT_DIR/props-pd2172f-a17.txt}"
@@ -70,18 +82,18 @@ GSI_ADAPT_IMS_APK="${GSI_ADAPT_IMS_APK:-$ADAPT_DIR/org.codeaurora.ims.apk}"
 GSI_ADAPT_KEYSTORE="${GSI_ADAPT_KEYSTORE:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo-vivo-fastboot/gsi-adapt.p12}"
 
 # UDFPS fix KernelSU module: built offline from the fetched fpui.dex. The zip
-# lands in resources/udfps-fix/ and is installed after flashing, so it
+# lands in build/out/modules/kernelsu/ and is installed after flashing, so it
 # is not part of the OTA/--overrides chain.
 UDFPS_MODULE_BUILD="${UDFPS_MODULE_BUILD:-modules/kernelsu/pd2172f-udfps/build.sh}"
 UDFPS_MODULE_D8="${UDFPS_MODULE_D8:-${D8:-}}"
 
 # Display color mode fix KernelSU module: pure Java daemon, no firmware inputs.
-# Its zip lands in resources/display-color-fix/ and is installed after flashing.
+# Its zip lands in build/out/modules/kernelsu/ and is installed after flashing.
 DISPLAY_COLOR_MODULE_BUILD="${DISPLAY_COLOR_MODULE_BUILD:-modules/kernelsu/pd2172f-display-color/build.sh}"
 DISPLAY_COLOR_MODULE_D8="${DISPLAY_COLOR_MODULE_D8:-${D8:-}}"
 
 # Xposed modules: plain installable APKs built offline against the libxposed
-# stubs. Each lands in its own resources/<name>/ dir and is installed after
+# stubs. Each lands in build/out/modules/xposed/ and is installed after
 # flashing (plus enabled in Vector), so like the UDFPS module none is part of
 # the OTA/--overrides chain. Override a single build script with its env var.
 # Legacy XPOSED_MODULE_BUILD overrode the brightness module; keep it working.
