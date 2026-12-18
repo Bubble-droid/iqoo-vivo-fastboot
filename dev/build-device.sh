@@ -21,6 +21,15 @@
 #   ./dev/build-device.sh                 # full build
 #   ./dev/build-device.sh --dry-run       # preview, write nothing
 #   ./dev/build-device.sh --help          # ota2fastboot help
+#   ./dev/build-device.sh --skip font-patch,gsi-adapt
+#   ./dev/build-device.sh --skip prepare-inputs --skip battery-module
+#
+# --skip names a step to leave out this run. Repeat it or use a comma-separated
+# list. Available steps: prepare-inputs, udfps-module, display-color-module,
+# brightness-module, battery-module, font-patch, gsi-adapt, recovery-patch,
+# boot-patch. When a tool is skipped, the artifact it would produce is not
+# passed to ota2fastboot (e.g. skipping recovery-patch drops --recovery).
+# SKIP_STEPS provides the same list from the environment.
 #
 # Requirements: the OTA and the GSI below must exist, and an AVB private key is
 # needed for signing. `dev/prepare-inputs.sh` downloads the assets that cannot be
@@ -114,6 +123,7 @@ die() {
 
 # Preview and help must not rebuild the recovery image or the overrides.
 TOOL_EXTRA=()
+SKIP_LIST=""
 for arg in "$@"; do
   case "$arg" in
   -h | --help)
@@ -122,8 +132,58 @@ for arg in "$@"; do
   --dry-run)
     TOOL_EXTRA+=(--dry-run)
     ;;
+  --skip=*)
+    SKIP_LIST="${SKIP_LIST:+${SKIP_LIST},}${arg#--skip=}"
+    ;;
+  --skip)
+    # Value is consumed by the loop below via a positional marker.
+    ;;
+  *)
+    ;;
   esac
 done
+
+# --skip takes a value; collect it separately so it is not mistaken for the
+# positional OTA directory. Both repeated flags and comma lists are accepted.
+skip_values=()
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  if [[ "${args[i]}" == "--skip" ]]; then
+    ((i + 1 < ${#args[@]})) || die "--skip needs a step name"
+    skip_values+=("${args[i + 1]}")
+  fi
+done
+for value in "${skip_values[@]}"; do
+  SKIP_LIST="${SKIP_LIST:+${SKIP_LIST},}${value}"
+done
+SKIP_LIST="${SKIP_LIST:-${SKIP_STEPS:-}}"
+
+SKIPPABLE_STEPS=(
+  prepare-inputs
+  udfps-module
+  display-color-module
+  brightness-module
+  battery-module
+  font-patch
+  gsi-adapt
+  recovery-patch
+  boot-patch
+)
+declare -A SKIP=()
+if [[ -n "$SKIP_LIST" ]]; then
+  IFS=',' read -r -a requested_skips <<< "$SKIP_LIST"
+  for raw in "${requested_skips[@]}"; do
+    name="$(printf '%s' "$raw" | tr -d '[:space:]')"
+    [[ -n "$name" ]] || continue
+    valid=0
+    for step in "${SKIPPABLE_STEPS[@]}"; do
+      [[ "$name" == "$step" ]] && { valid=1; break; }
+    done
+    ((valid)) || die "unknown --skip step '$name' (available: ${SKIPPABLE_STEPS[*]})"
+    SKIP["$name"]=1
+  done
+fi
+skipped() { [[ -n "${SKIP[$1]:-}" ]]; }
 
 # dev/build-gsi.sh splits every --tool string with shlex; quote the tokens here so
 # paths with spaces or shell metacharacters survive that round trip.
@@ -145,6 +205,7 @@ value_options = {
     for option in action.option_strings
 }
 value_options.add("--tool")
+value_options.add("--skip")
 args = sys.argv[1:]
 expect_value = False
 for arg in args:
@@ -186,7 +247,9 @@ fi
 
 # Prepare anything missing. --check keeps a preview from downloading, and a
 # missing input then fails here with the exact path instead of mid-build.
-if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
+if skipped prepare-inputs; then
+  say "build-device: skipping prepare-inputs (--skip prepare-inputs)"
+elif [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
   ./dev/prepare-inputs.sh
 else
   ./dev/prepare-inputs.sh --check ||
@@ -217,8 +280,10 @@ build_kernelsu_module() {
 }
 
 if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
-  build_kernelsu_module "UDFPS fix" "$UDFPS_MODULE_BUILD" "$UDFPS_MODULE_D8"
-  build_kernelsu_module "display color mode fix" "$DISPLAY_COLOR_MODULE_BUILD" "$DISPLAY_COLOR_MODULE_D8"
+  skipped udfps-module ||
+    build_kernelsu_module "UDFPS fix" "$UDFPS_MODULE_BUILD" "$UDFPS_MODULE_D8"
+  skipped display-color-module ||
+    build_kernelsu_module "display color mode fix" "$DISPLAY_COLOR_MODULE_BUILD" "$DISPLAY_COLOR_MODULE_D8"
 else
   say "build-device: --dry-run, skipping KernelSU module builds"
 fi
@@ -257,8 +322,8 @@ build_xposed_module() {
 }
 
 if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
-  build_xposed_module auto-brightness "$BRIGHTNESS_MODULE_BUILD"
-  build_xposed_module battery-info "$BATTERY_MODULE_BUILD"
+  skipped brightness-module || build_xposed_module auto-brightness "$BRIGHTNESS_MODULE_BUILD"
+  skipped battery-module || build_xposed_module battery-info "$BATTERY_MODULE_BUILD"
 else
   say "build-device: --dry-run, skipping Xposed module builds"
 fi
@@ -284,7 +349,9 @@ ARGS+=(
 # recovery-patch writes RECOVERY_IMAGE during the build, so a preview runs
 # before the file exists. Skip --recovery only for --dry-run; a real build
 # passes it and ota2fastboot sees the image the tool just produced.
-if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]] || [[ -f "$RECOVERY_IMAGE" ]]; then
+if skipped recovery-patch; then
+  say "build-device: skipping --recovery (recovery-patch skipped)"
+elif [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]] || [[ -f "$RECOVERY_IMAGE" ]]; then
   ARGS+=(--recovery "$RECOVERY_IMAGE")
 else
   say "build-device: $RECOVERY_IMAGE not built yet; preview without --recovery"
@@ -292,54 +359,78 @@ fi
 
 # boot-patch runs as the last tool step and writes BOOT_IMAGE. A preview does
 # not write it, so pass --boot only when the image already exists.
-if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]] || [[ -f "$BOOT_IMAGE" ]]; then
+if skipped boot-patch; then
+  say "build-device: skipping --boot (boot-patch skipped)"
+elif [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]] || [[ -f "$BOOT_IMAGE" ]]; then
   ARGS+=(--boot "$BOOT_IMAGE")
 else
   say "build-device: $BOOT_IMAGE not built yet; preview without --boot"
 fi
 
-ARGS+=(
-  --tool "$(tool_string font-patch \
-    --font "$FONT_PATH" \
-    --ota "$OTA_PACKAGE" \
-    --gsi "$GSI_IMAGE" \
-    --output "$OVERRIDES_DIR" \
-    --force \
-    "${TOOL_EXTRA[@]}")"
-)
+if ! skipped font-patch; then
+  ARGS+=(
+    --tool "$(tool_string font-patch \
+      --font "$FONT_PATH" \
+      --ota "$OTA_PACKAGE" \
+      --gsi "$GSI_IMAGE" \
+      --output "$OVERRIDES_DIR" \
+      --force \
+      "${TOOL_EXTRA[@]}")"
+  )
+fi
 
-ARGS+=(
-  --tool "$(tool_string gsi-adapt build \
-    --profile "$GSI_ADAPT_PROFILE" \
-    --device-props "$GSI_ADAPT_PROPS" \
-    --framework-res "$GSI_ADAPT_FRAMEWORK_RES" \
-    --ims-apk "$GSI_ADAPT_IMS_APK" \
-    --keystore "$GSI_ADAPT_KEYSTORE" \
-    --output "$OVERRIDES_DIR" \
-    --force \
-    "${TOOL_EXTRA[@]}")"
-)
+if ! skipped gsi-adapt; then
+  ARGS+=(
+    --tool "$(tool_string gsi-adapt build \
+      --profile "$GSI_ADAPT_PROFILE" \
+      --device-props "$GSI_ADAPT_PROPS" \
+      --framework-res "$GSI_ADAPT_FRAMEWORK_RES" \
+      --ims-apk "$GSI_ADAPT_IMS_APK" \
+      --keystore "$GSI_ADAPT_KEYSTORE" \
+      --output "$OVERRIDES_DIR" \
+      --force \
+      "${TOOL_EXTRA[@]}")"
+  )
+fi
 
-ARGS+=(
-  --tool "$(tool_string recovery-patch \
-    --donor "$RECOVERY_DONOR" \
-    --stock "$RECOVERY_STOCK" \
-    --device-props "$RECOVERY_PROPS" \
-    --haptic-firmware "$RECOVERY_HAPTIC" \
-    --avb-key "$AVB_KEY" \
-    --output "$RECOVERY_IMAGE" \
-    --force \
-    "${TOOL_EXTRA[@]}")"
-)
+if ! skipped recovery-patch; then
+  ARGS+=(
+    --tool "$(tool_string recovery-patch \
+      --donor "$RECOVERY_DONOR" \
+      --stock "$RECOVERY_STOCK" \
+      --device-props "$RECOVERY_PROPS" \
+      --haptic-firmware "$RECOVERY_HAPTIC" \
+      --avb-key "$AVB_KEY" \
+      --output "$RECOVERY_IMAGE" \
+      --force \
+      "${TOOL_EXTRA[@]}")"
+  )
+fi
 
-ARGS+=(
-  --tool "$(tool_string boot-patch \
-    --boot "$OTA_PACKAGE" \
-    --resources "$BOOT_DIR" \
-    --avb-key "$AVB_KEY" \
-    --output "$BOOT_IMAGE" \
-    --force \
-    "${TOOL_EXTRA[@]}")"
-)
+if ! skipped boot-patch; then
+  ARGS+=(
+    --tool "$(tool_string boot-patch \
+      --boot "$OTA_PACKAGE" \
+      --resources "$BOOT_DIR" \
+      --avb-key "$AVB_KEY" \
+      --output "$BOOT_IMAGE" \
+      --force \
+      "${TOOL_EXTRA[@]}")"
+  )
+fi
 
-exec ./dev/build-gsi.sh "${ARGS[@]}" "$@"
+# Forward caller args to build-gsi, minus --skip (our own option). --dry-run is
+# understood by ota2fastboot as well, so keep it.
+FORWARD_ARGS=()
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[i]}" in
+  --skip)
+    ((i + 1 < ${#args[@]})) && ((i++)) || true
+    ;;
+  --skip=*) ;;
+  *) FORWARD_ARGS+=("${args[i]}") ;;
+  esac
+done
+
+exec ./dev/build-gsi.sh "${ARGS[@]}" "${FORWARD_ARGS[@]}"

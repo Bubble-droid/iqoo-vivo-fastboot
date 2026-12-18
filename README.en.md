@@ -752,6 +752,13 @@ Tools under `tools/` are not part of the conversion pipeline; see [`tools/README
 
 `dev/build-device.sh` is the worked example for this device: it calls `dev/prepare-inputs.sh`, builds the UDFPS and display-color-mode KernelSU modules and the auto-brightness and dual-cell battery Xposed modules (all installed by hand after flashing, never baked into the OTA), runs font-patch → gsi-adapt → recovery-patch → boot-patch, and hands the result to `ota2fastboot`. Copy it and change the defaults for your own device, OTA, GSI or font; every value can be overridden from the environment.
 
+Use `--skip` to leave steps out of one run (repeatable or comma-separated; also available as `SKIP_STEPS`). Valid names: `prepare-inputs`, `udfps-module`, `display-color-module`, `brightness-module`, `battery-module`, `font-patch`, `gsi-adapt`, `recovery-patch`, `boot-patch`. Skipping a tool also drops the artifact it would produce from `ota2fastboot` (e.g. no `--recovery` when `recovery-patch` is skipped):
+
+```bash
+./dev/build-device.sh --skip font-patch,gsi-adapt
+./dev/build-device.sh --skip prepare-inputs --skip battery-module
+```
+
 `dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `resources-v1` release, and writes everything to the git-ignored `build/input/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
 
 `dev/clean.sh` removes regenerable artifacts: by default `build/out`, `build/tmp`, legacy package files and Python caches; `--resources` also removes the inputs that `prepare-inputs.sh` downloads or derives under `build/input`, keeping `build/input/android`, `.nobackup` and `boot-device-backup*`. Run `--dry-run` and read the list before deleting; `./dev/prepare-inputs.sh` fetches the removed inputs again.
