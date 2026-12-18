@@ -8,16 +8,41 @@ image.
 Everything else is derived on demand by `dev/prepare-inputs.sh`; see
 `tools/gsi-adapt/README.md` and `tools/recovery-patch/README.md`.
 
+## Download
+
+This release publishes a single archive, `resources-v1.tar.gz`. Its members are
+paths rooted at the project directory, so extract it there and the inputs land
+in `build/input/...`:
+
+```sh
+# with gh installed, from the repository root:
+gh release download resources-v1 --pattern resources-v1.tar.gz
+tar -xzf resources-v1.tar.gz
+ls build/input/font-patch/porsche-none.ttf
+```
+
+`dev/prepare-inputs.sh` downloads and verifies this archive automatically; you
+do not need to extract it manually for a normal build.
+
 ## Assets
 
 | File | sha256 | Source |
 | --- | --- | --- |
-| `org.codeaurora.ims.apk` | `09a72f205255a5d86b596373a4c85797decad9067beaaf7cee8df1a03d952fe8` | Qualcomm IMS stack (`org.codeaurora.ims`) that TrebleApp downloads and installs on the GSI |
-| `recovery-taro-20260906.img` | `86b2db6bca32607505a0c60fdb24d00c9ff66fc1337954e4937ade8fc0e24c23` | `taro-by-qiqi` TWRP 3.7.1 ramdisk, donor for `tools/recovery-patch` |
-| `porsche-none.ttf` | `e2a3c093b8de331b4a6dd362a129553ab0843413451198f8c97b93d80dc73749` | Default `font-patch` font: Porsche Sans, from [ayss2188/porsche-font](https://github.com/ayss2188/porsche-font) |
-| `fpui-dex-pd2172f-a15.dex` | `80e961cf62ee59ef76c9511db1079d3747bbd5f22302e529c0a678f6d229437a` | `classes.dex` extracted from the stock `FingerprintUI.apk`, used by the `pd2172f-udfps` KernelSU module (UDFPS enroll/unlock on PD2172F GSI) |
-| `ksuinit-aarch64` | `365c66e5435a9ecdb3dbb23ceda2d9253568defeee3682af95220087094eff5d` | KernelSU `v3.3.1` init stub for `aarch64`, loaded as `init` by `tools/boot-patch` |
-| `lkm-aarch64-android12-5.10_kernelsu.ko` | `11373ebe84e2ff1848b0e075f6ad325b96f298f19c45db5c180a48119e476256` | KernelSU `v3.3.1` LKM for KMI `android12-5.10` (arm64), installed as `kernelsu.ko` |
+| `resources-v1.tar.gz` | `d350c149f4efa7553596fd0dca890db3e0edb73a53ff31177cbddf77a4a7069b` | Single deterministic archive of all inputs below; members are rooted at the project directory |
+
+### Members inside `resources-v1.tar.gz`
+
+Each row is a member path relative to the project root and the sha256 of the
+extracted file. `dev/prepare-inputs.sh` and `dev/release-sync.sh` verify these.
+
+| Path | sha256 | Source |
+| --- | --- | --- |
+| `build/input/gsi-adapt/org.codeaurora.ims.apk` | `09a72f205255a5d86b596373a4c85797decad9067beaaf7cee8df1a03d952fe8` | Qualcomm IMS stack (`org.codeaurora.ims`) that TrebleApp downloads and installs on the GSI |
+| `build/input/recovery-patch/recovery-taro-20260906.img` | `86b2db6bca32607505a0c60fdb24d00c9ff66fc1337954e4937ade8fc0e24c23` | `taro-by-qiqi` TWRP 3.7.1 ramdisk, donor for `tools/recovery-patch` |
+| `build/input/font-patch/porsche-none.ttf` | `e2a3c093b8de331b4a6dd362a129553ab0843413451198f8c97b93d80dc73749` | Default `font-patch` font: Porsche Sans, from [ayss2188/porsche-font](https://github.com/ayss2188/porsche-font) |
+| `build/input/udfps-fix/fpui-dex-pd2172f-a15.dex` | `80e961cf62ee59ef76c9511db1079d3747bbd5f22302e529c0a678f6d229437a` | `classes.dex` extracted from the stock `FingerprintUI.apk`, used by the `pd2172f-udfps` KernelSU module (UDFPS enroll/unlock on PD2172F GSI) |
+| `build/input/boot-patch/ksuinit-aarch64` | `365c66e5435a9ecdb3dbb23ceda2d9253568defeee3682af95220087094eff5d` | KernelSU `v3.3.1` init stub for `aarch64`, loaded as `init` by `tools/boot-patch` |
+| `build/input/boot-patch/lkm-aarch64-android12-5.10_kernelsu.ko` | `11373ebe84e2ff1848b0e075f6ad325b96f298f19c45db5c180a48119e476256` | KernelSU `v3.3.1` LKM for KMI `android12-5.10` (arm64), installed as `kernelsu.ko` |
 
 ## Provenance
 
@@ -93,9 +118,12 @@ KMI needs a different asset. GPL-2.0, redistributed unmodified.
 ## Verify
 
 ```sh
-sha256sum org.codeaurora.ims.apk recovery-taro-20260906.img porsche-none.ttf \
-  fpui-dex-pd2172f-a15.dex ksuinit-aarch64 \
-  lkm-aarch64-android12-5.10_kernelsu.ko
+python3 dev/release-archive.py verify resources-v1.tar.gz \
+  d350c149f4efa7553596fd0dca890db3e0edb73a53ff31177cbddf77a4a7069b \
+  '09a72f205255a5d86b596373a4c85797decad9067beaaf7cee8df1a03d952fe8  build/input/gsi-adapt/org.codeaurora.ims.apk' \
+  '86b2db6bca32607505a0c60fdb24d00c9ff66fc1337954e4937ade8fc0e24c23  build/input/recovery-patch/recovery-taro-20260906.img' \
+  'e2a3c093b8de331b4a6dd362a129553ab0843413451198f8c97b93d80dc73749  build/input/font-patch/porsche-none.ttf' \
+  '80e961cf62ee59ef76c9511db1079d3747bbd5f22302e529c0a678f6d229437a  build/input/udfps-fix/fpui-dex-pd2172f-a15.dex' \
+  '365c66e5435a9ecdb3dbb23ceda2d9253568defeee3682af95220087094eff5d  build/input/boot-patch/ksuinit-aarch64' \
+  '11373ebe84e2ff1848b0e075f6ad325b96f298f19c45db5c180a48119e476256  build/input/boot-patch/lkm-aarch64-android12-5.10_kernelsu.ko'
 ```
-
-

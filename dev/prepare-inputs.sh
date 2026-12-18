@@ -5,15 +5,15 @@
 #
 # Everything that can be derived from the two baselines is derived or
 # synthesised here; only the assets that cannot be derived are downloaded from
-# the `resources-v1` release. All files are written to resources/,
-# which is git-ignored, and verified against pinned sha256 values.
+# the `resources-v1` release. Inputs are written to build/input/, which is
+# git-ignored, and verified against pinned sha256 values.
 #
 # The device property snapshots are synthesised from the OTA vendor partition
 # and the GSI, so a build works without a connected phone. Pass --from-device
 # to read the full `getprop` of the attached device instead.
 #
-# Override any path from the environment. Nothing is written outside
-# resources/.
+# Override any path from the environment. Scratch files live under
+# build/tmp/prepare-inputs/ and are removed on exit.
 #
 #   ./dev/prepare-inputs.sh                # derive what is missing
 #   ./dev/prepare-inputs.sh --from-device  # capture props from adb
@@ -25,20 +25,35 @@ set -euo pipefail
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
 
-OTA_DIR="${OTA_DIR:-.android/firmwares/update-full}"
+# Legacy `.android` is still accepted when the new location is not present.
+ANDROID_INPUT_DIR="build/input/android"
+if [[ ! -e "$ANDROID_INPUT_DIR" && -e .android ]]; then
+  ANDROID_INPUT_DIR=".android"
+fi
+OTA_DIR="${OTA_DIR:-$ANDROID_INPUT_DIR/firmwares/update-full}"
 OTA_PACKAGE="${OTA_PACKAGE:-PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full}"
 OTA_PATH="$OTA_DIR/$OTA_PACKAGE"
-GSI_DIR="${GSI_DIR:-.android/gsi/cr-droid}"
+GSI_DIR="${GSI_DIR:-$ANDROID_INPUT_DIR/gsi/cr-droid}"
 GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img}"
 
-RESOURCES_DIR="${RESOURCES_DIR:-resources}"
+# RESOURCES_DIR is kept as a compatibility override for the input root.
+INPUT_DIR="${INPUT_DIR:-${RESOURCES_DIR:-build/input}}"
+RESOURCES_DIR="$INPUT_DIR"
 ADAPT_DIR="$RESOURCES_DIR/gsi-adapt"
 RECOVERY_RES_DIR="$RESOURCES_DIR/recovery-patch"
 BOOT_PATCH_DIR="$RESOURCES_DIR/boot-patch"
+FONT_DIR="$RESOURCES_DIR/font-patch"
+UDFPS_TOP_DIR="$RESOURCES_DIR/udfps-fix"
 
-# Assets published as the `resources-v1` release. They are device independent
-# but cannot be derived from the OTA or the GSI, so they are downloaded.
+# Scratch directories are category-separated under build/tmp/.
+TMP_ROOT="${TMP_DIR:-build/tmp}"
+PREPARE_TMP_DIR="$TMP_ROOT/prepare-inputs"
+
+# Assets published as the single `resources-v1` archive. They are device
+# independent but cannot be derived from the OTA or the GSI, so they are
+# downloaded from a tarball rooted at the project directory.
 RELEASE_TAG="${RELEASE_TAG:-resources-v1}"
+RELEASE_ARCHIVE_NAME="${RELEASE_ARCHIVE_NAME:-resources-v1.tar.gz}"
 IMS_APK_NAME="${IMS_APK_NAME:-org.codeaurora.ims.apk}"
 DONOR_NAME="${DONOR_NAME:-recovery-taro-20260906.img}"
 FONT_NAME="${FONT_NAME:-porsche-none.ttf}"
@@ -61,8 +76,12 @@ FPUI_DEX="${FPUI_DEX:-$UDFPS_DIR/$FPUI_NAME}"
 KSUINIT="${KSUINIT:-$BOOT_PATCH_DIR/$KSUINIT_NAME}"
 KSU_LKM="${KSU_LKM:-$BOOT_PATCH_DIR/$KSU_LKM_NAME}"
 
-# sha256 of the release assets, so a corrupted or swapped download fails loudly
-# instead of being baked into an image.
+# sha256 of the release archive, pinned so a corrupted or swapped download
+# fails loudly before any member is extracted.
+ARCHIVE_SHA256="${ARCHIVE_SHA256:-d350c149f4efa7553596fd0dca890db3e0edb73a53ff31177cbddf77a4a7069b}"
+
+# sha256 of the release assets, checked again on each extracted member so a
+# tampered archive cannot smuggle in a different payload.
 IMS_APK_SHA256="${IMS_APK_SHA256:-09a72f205255a5d86b596373a4c85797decad9067beaaf7cee8df1a03d952fe8}"
 DONOR_SHA256="${DONOR_SHA256:-86b2db6bca32607505a0c60fdb24d00c9ff66fc1337954e4937ade8fc0e24c23}"
 FONT_SHA256="${FONT_SHA256:-e2a3c093b8de331b4a6dd362a129553ab0843413451198f8c97b93d80dc73749}"
@@ -120,17 +139,17 @@ prepare_dirs() {
 
 # --- scratch files -----------------------------------------------------------
 
-# A unique directory below resources/ holds the intermediate vendor
-# image and the extracted build.prop files. It is created once, before any
-# scratch file is needed, and removed on exit, including on error. The name is
-# randomised so the cleanup can never touch a directory this script did not
-# create.
+# A unique directory under build/tmp/prepare-inputs holds the intermediate
+# vendor image, the extracted build.prop files and the downloaded release
+# archive. It is created once, before any scratch file is needed, and removed
+# on exit, including on error. The name is randomised so cleanup can never
+# touch a directory this script did not create.
 WORK_DIR=""
 
 make_work_dir() {
   [[ -n "$WORK_DIR" ]] && return 0
-  mkdir -p "$RESOURCES_DIR"
-  WORK_DIR="$(mktemp -d "$RESOURCES_DIR/.fetch-XXXXXX")"
+  mkdir -p "$PREPARE_TMP_DIR"
+  WORK_DIR="$(mktemp -d "$PREPARE_TMP_DIR/fetch-XXXXXX")"
 }
 
 # Print a path inside the scratch directory. The caller must run
@@ -458,7 +477,7 @@ fetch_recovery_props() {
   say "  wrote $RECOVERY_PROPS ($(prop_count "$RECOVERY_PROPS") keys)"
 }
 
-# --- release assets ----------------------------------------------------------
+# --- release archive ---------------------------------------------------------
 
 verify_sha256() {
   local path="$1" expected="$2" label="$3"
@@ -469,87 +488,99 @@ verify_sha256() {
     die "$label sha256 mismatch: $actual != $expected"
 }
 
-download_asset() {
-  local name="$1" dir="$2" label="$3"
+# Release members: "<archive member> <destination> <sha256> <label>".
+# The archive member is rooted at the project directory (build/input/...).
+RELEASE_MEMBERS=(
+  "build/input/gsi-adapt/$IMS_APK_NAME|$IMS_APK|$IMS_APK_SHA256|IMS APK"
+  "build/input/recovery-patch/$DONOR_NAME|$DONOR_IMAGE|$DONOR_SHA256|donor TWRP"
+  "build/input/font-patch/$FONT_NAME|$FONT_PATH|$FONT_SHA256|font"
+  "build/input/udfps-fix/$FPUI_NAME|$FPUI_DEX|$FPUI_SHA256|FingerprintUI dex"
+  "build/input/boot-patch/$KSUINIT_NAME|$KSUINIT|$KSUINIT_SHA256|KernelSU init stub"
+  "build/input/boot-patch/$KSU_LKM_NAME|$KSU_LKM|$KSU_LKM_SHA256|KernelSU LKM"
+)
+RELEASE_ARCHIVE_TOOL="$ROOT_DIR/dev/release-archive.py"
+
+# Download the single archive into the scratch directory, verify its digest,
+# then verify and extract only the pinned members into a scratch tree. Nothing
+# is copied to the input directories until a member is actually requested.
+RELEASE_EXTRACT=""
+archive_ready() {
+  [[ -n "$RELEASE_EXTRACT" ]] && return 0
   need gh
-  say "$label: downloading $RELEASE_TAG/$name"
-  gh release download "$RELEASE_TAG" --pattern "$name" --dir "$dir" --clobber
-  [[ -s "$dir/$name" ]] || die "download failed: $dir/$name"
+  need python3
+  make_work_dir
+  local archive="$WORK_DIR/$RELEASE_ARCHIVE_NAME"
+  say "$RELEASE_TAG: downloading $RELEASE_ARCHIVE_NAME"
+  gh release download "$RELEASE_TAG" --pattern "$RELEASE_ARCHIVE_NAME" --dir "$WORK_DIR" --clobber
+  [[ -s "$archive" ]] || die "download failed: $archive"
+  verify_sha256 "$archive" "$ARCHIVE_SHA256" "$RELEASE_ARCHIVE_NAME"
+
+  # Verify every pinned member before extraction; the tool also rejects any
+  # unexpected member, so the archive cannot smuggle in extra files.
+  local member_pairs=() entry
+  for entry in "${RELEASE_MEMBERS[@]}"; do
+    IFS='|' read -r member dest sha label <<< "$entry"
+    member_pairs+=("$sha  $member")
+  done
+  python3 "$RELEASE_ARCHIVE_TOOL" verify "$archive" "$ARCHIVE_SHA256" "${member_pairs[@]}" ||
+    die "$RELEASE_ARCHIVE_NAME verification failed"
+
+  RELEASE_EXTRACT="$WORK_DIR/extract"
+  mkdir -p "$RELEASE_EXTRACT"
+  tar -xzf "$archive" -C "$RELEASE_EXTRACT"
+  say "  verified and extracted ${#RELEASE_MEMBERS[@]} members"
+}
+
+# Stage one archive member into its input directory, unless already present.
+# Uses --force to re-derive even when a good copy exists.
+stage_asset() {
+  local member="$1" dest="$2" sha="$3" label="$4"
+  if ready "$dest" && ((!FORCE)); then
+    say "$label: present"
+    verify_sha256 "$dest" "$sha" "$label"
+    return
+  fi
+  ((CHECK_ONLY)) && die "$label missing: $dest"
+  archive_ready
+  local source="$RELEASE_EXTRACT/$member"
+  [[ -f "$source" ]] || die "member not in archive: $member"
+  verify_sha256 "$source" "$sha" "$label"
+  mkdir -p "$(dirname "$dest")"
+  cp -f "$source" "$dest"
+  say "$label: staged to $dest"
+  say "  sha256 $(sha256_of "$dest")"
 }
 
 fetch_ims_apk() {
-  if ready "$IMS_APK"; then
-    say "IMS APK: present"
-    verify_sha256 "$IMS_APK" "$IMS_APK_SHA256" "IMS APK"
-    return
-  fi
-  ((CHECK_ONLY)) && die "IMS APK missing: $IMS_APK"
-  download_asset "$IMS_APK_NAME" "$ADAPT_DIR" "IMS APK"
-  verify_sha256 "$IMS_APK" "$IMS_APK_SHA256" "IMS APK"
-  say "  sha256 $(sha256_of "$IMS_APK")"
+  stage_asset \
+    "build/input/gsi-adapt/$IMS_APK_NAME" "$IMS_APK" "$IMS_APK_SHA256" "IMS APK"
 }
 
 fetch_donor() {
-  if ready "$DONOR_IMAGE"; then
-    say "donor TWRP: present"
-    verify_sha256 "$DONOR_IMAGE" "$DONOR_SHA256" "donor TWRP"
-    return
-  fi
-  ((CHECK_ONLY)) && die "donor TWRP missing: $DONOR_IMAGE"
-  download_asset "$DONOR_NAME" "$RECOVERY_RES_DIR" "donor TWRP"
-  verify_sha256 "$DONOR_IMAGE" "$DONOR_SHA256" "donor TWRP"
-  say "  sha256 $(sha256_of "$DONOR_IMAGE")"
+  stage_asset \
+    "build/input/recovery-patch/$DONOR_NAME" "$DONOR_IMAGE" "$DONOR_SHA256" "donor TWRP"
 }
 
 fetch_font() {
-  if ready "$FONT_PATH"; then
-    say "font: present"
-    verify_sha256 "$FONT_PATH" "$FONT_SHA256" "font"
-    return
-  fi
-  ((CHECK_ONLY)) && die "font missing: $FONT_PATH"
-  mkdir -p "$(dirname "$FONT_PATH")"
-  download_asset "$FONT_NAME" "$(dirname "$FONT_PATH")" "font"
-  verify_sha256 "$FONT_PATH" "$FONT_SHA256" "font"
-  say "  sha256 $(sha256_of "$FONT_PATH")"
+  stage_asset \
+    "build/input/font-patch/$FONT_NAME" "$FONT_PATH" "$FONT_SHA256" "font"
 }
 
 # Stock FingerprintUI dex for the UDFPS fix module. Firmware-derived and tied
-# to FPUI_BASE; published as a release asset so the module builds offline.
+# to FPUI_BASE; published in the release archive so the module builds offline.
 fetch_fpui_dex() {
-  if ready "$FPUI_DEX"; then
-    say "FingerprintUI dex ($FPUI_BASE): present"
-    verify_sha256 "$FPUI_DEX" "$FPUI_SHA256" "FingerprintUI dex"
-    return
-  fi
-  ((CHECK_ONLY)) && die "FingerprintUI dex missing: $FPUI_DEX"
-  download_asset "$FPUI_NAME" "$UDFPS_DIR" "FingerprintUI dex"
-  verify_sha256 "$FPUI_DEX" "$FPUI_SHA256" "FingerprintUI dex"
-  say "  sha256 $(sha256_of "$FPUI_DEX")"
+  stage_asset \
+    "build/input/udfps-fix/$FPUI_NAME" "$FPUI_DEX" "$FPUI_SHA256" "FingerprintUI dex ($FPUI_BASE)"
 }
 
 fetch_ksuinit() {
-  if ready "$KSUINIT"; then
-    say "KernelSU init stub: present"
-    verify_sha256 "$KSUINIT" "$KSUINIT_SHA256" "KernelSU init stub"
-    return
-  fi
-  ((CHECK_ONLY)) && die "KernelSU init stub missing: $KSUINIT"
-  download_asset "$KSUINIT_NAME" "$BOOT_PATCH_DIR" "KernelSU init stub"
-  verify_sha256 "$KSUINIT" "$KSUINIT_SHA256" "KernelSU init stub"
-  say "  sha256 $(sha256_of "$KSUINIT")"
+  stage_asset \
+    "build/input/boot-patch/$KSUINIT_NAME" "$KSUINIT" "$KSUINIT_SHA256" "KernelSU init stub"
 }
 
 fetch_ksu_lkm() {
-  if ready "$KSU_LKM"; then
-    say "KernelSU LKM ($KSU_LKM_NAME): present"
-    verify_sha256 "$KSU_LKM" "$KSU_LKM_SHA256" "KernelSU LKM"
-    return
-  fi
-  ((CHECK_ONLY)) && die "KernelSU LKM missing: $KSU_LKM"
-  download_asset "$KSU_LKM_NAME" "$BOOT_PATCH_DIR" "KernelSU LKM"
-  verify_sha256 "$KSU_LKM" "$KSU_LKM_SHA256" "KernelSU LKM"
-  say "  sha256 $(sha256_of "$KSU_LKM")"
+  stage_asset \
+    "build/input/boot-patch/$KSU_LKM_NAME" "$KSU_LKM" "$KSU_LKM_SHA256" "KernelSU LKM ($KSU_LKM_NAME)"
 }
 
 # --- reporting ---------------------------------------------------------------

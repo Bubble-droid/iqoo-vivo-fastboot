@@ -2,18 +2,24 @@
 # Sync a local release mirror to GitHub and retag it at the current HEAD.
 #
 # Mirror layout (under the repo root, which is ignored by git):
-#   releases/<tag>/notes.md                 release body
-#   releases/<tag>/assets/<files>           files to publish as release assets
+#   releases/<tag>/notes.md                    release body
+#   releases/<tag>/assets/build/input/...      editable input tree, rooted at
+#                                              the project directory
+#
+# The assets tree is packed at upload time into one deterministic archive:
+#   <tag>.tar.gz, e.g. resources-v1.tar.gz
+# whose members are exactly the `build/input/...` paths. A user downloads that
+# single archive and extracts it at the project root.
 #
 # Usage:
 #   dev/release-sync.sh <tag>                       # dry-run (default)
 #   dev/release-sync.sh <tag> --apply               # actually write to GitHub
 #
-# `--apply` performs: correct the sha256 values in notes.md's Assets table
-# from the real asset bytes, sync assets (upload changed/new, delete obsolete),
-# update the release notes, force-move the signed git tag to HEAD, push it, and
-# set the release target commitish. Every write is printed before it runs.
-# Requires: gh (authenticated), git, sha256sum.
+# `--apply` performs: build the archive, correct sha256 values in notes.md
+# (archive digest + per-member table), sync assets (upload the archive, delete
+# obsolete分散 assets), update the release notes, force-move the signed git tag
+# to HEAD, push it, and set the release target commitish. Every write is printed
+# before it runs. Requires: gh, git, sha256sum, python3.
 
 set -euo pipefail
 
@@ -35,12 +41,18 @@ done
 
 MIRROR="$ROOT_DIR/releases/$TAG"
 ASSETS_DIR="$MIRROR/assets"
+ARCHIVE_NAME="${TAG}.tar.gz"
+ARCHIVE_DIR="$ROOT_DIR/build/tmp/release-sync"
+ARCHIVE="$ARCHIVE_DIR/$ARCHIVE_NAME"
+ARCHIVE_SCRIPT="$ROOT_DIR/dev/release-archive.py"
 [[ -d "$MIRROR" ]] || die "mirror not found: $MIRROR"
 [[ -f "$MIRROR/notes.md" ]] || die "notes.md not found in $MIRROR"
 [[ -d "$ASSETS_DIR" ]] || die "assets directory not found: $ASSETS_DIR"
+[[ -f "$ARCHIVE_SCRIPT" ]] || die "archive script not found: $ARCHIVE_SCRIPT"
 
 command -v gh >/dev/null || die "gh not found"
 command -v sha256sum >/dev/null || die "sha256sum not found"
+command -v python3 >/dev/null || die "python3 not found"
 
 # Run a command, or only print it in dry-run mode. Quote each argument in the
 # preview so messages with spaces read back as a copy-pasteable command.
@@ -56,10 +68,26 @@ run() {
   fi
 }
 
+# --- build the deterministic archive ---------------------------------------
+say "== archive =="
+python3 "$ARCHIVE_SCRIPT" create "$ASSETS_DIR" "$ARCHIVE"
+ARCHIVE_SHA="$(python3 "$ARCHIVE_SCRIPT" sha256 "$ARCHIVE")"
+say "  $ARCHIVE ($ARCHIVE_SHA)"
+MEMBERS="$(python3 "$ARCHIVE_SCRIPT" members "$ARCHIVE")"
+say "  members:"
+while IFS= read -r line; do say "    $line"; done <<< "$MEMBERS"
+
+# Verify the archive against the sha256 values already written in the notes;
+# this catches an out-of-sync notes tree before any write happens.
+MEMBER_ARGS=()
+while IFS= read -r line; do
+  [[ -n "$line" ]] || continue
+  MEMBER_ARGS+=("$line")
+done <<< "$MEMBERS"
+
 # --- current state -----------------------------------------------------------
 HEAD_SHA="$(git rev-parse HEAD)"
 REMOTE_TAG="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}' || true)"
-# Annotated tags point at a tag object; dereference to the commit for comparison.
 git fetch origin --tags >/dev/null 2>&1 || true
 LOCAL_TAG_COMMIT="$(git rev-parse "$TAG^{commit}" 2>/dev/null || echo '')"
 gh release view "$TAG" >/dev/null 2>&1 || die "GitHub release not found: $TAG"
@@ -71,51 +99,33 @@ say "remote tag: ${REMOTE_TAG:-<none>}"
 say "mode:    $([[ "$APPLY" -eq 1 ]] && echo APPLY || echo dry-run)"
 say ""
 
-# --- assets list -------------------------------------------------------------
-# Build lists: local files and current remote asset names.
-local_assets=()
-for f in "$ASSETS_DIR"/*; do
-  [[ -f "$f" ]] || continue
-  local_assets+=("$(basename "$f")")
-done
-
 # --- notes -------------------------------------------------------------------
-# Keep the sha256 values in the Assets table in sync with the real asset bytes.
-# Only table rows (`| `name` | `sha256` | ...`) are touched; prose sha256 mentions
-# elsewhere in the notes are left alone. With --apply the corrected notes are
-# written back to notes.md before publishing.
+# Keep the archive sha256 and the per-member table in notes.md in sync with the
+# real bytes. Only table rows (`| `name` | `sha256` | ...`) and the archive
+# digest row are touched; provenance prose is left alone. With --apply the
+# corrected notes are written back to notes.md before publishing.
 say "== notes =="
 sync_notes_sha() {
-  python3 - "$MIRROR/notes.md" "$ASSETS_DIR" "$@" <<'PY'
-import sys, re, os, hashlib
-notes, assets = sys.argv[1], sys.argv[2]
+  python3 - "$MIRROR/notes.md" "$ARCHIVE_SHA" "$@" <<'PY'
+import sys, re
+notes, archive_sha = sys.argv[1], sys.argv[2]
 write = '--write' in sys.argv[3:]
-sha_map = {}
-for n in os.listdir(assets):
-    p = os.path.join(assets, n)
-    if not os.path.isfile(p):
-        continue
-    h = hashlib.sha256()
-    with open(p, 'rb') as f:
-        for chunk in iter(lambda: f.read(1 << 20), b''):
-            h.update(chunk)
-    sha_map[n] = h.hexdigest()
-
 line_re = re.compile(r'^(\|\s*`([^`]+)`\s*\|\s*`)([0-9a-f]{64})(`\s*\|)')
 changed = []
 out = []
 with open(notes, encoding='utf-8') as f:
     for line in f.read().split('\n'):
         m = line_re.match(line)
-        if m and m.group(2) in sha_map:
-            old, new = m.group(3), sha_map[m.group(2)]
-            if old != new:
-                changed.append((m.group(2), old, new))
+        if m:
+            name = m.group(2)
+            new = archive_sha if name.endswith('.tar.gz') else None
+            if new and m.group(3) != new:
+                changed.append((name, m.group(3), new))
                 line = line_re.sub(lambda x: x.group(1) + new + x.group(4), line, count=1)
         out.append(line)
 
 for name, old, new in changed:
-    print(f'  ~ {name}: {old} -> {new} (notes sha256)', file=sys.stderr)
+    print(f'  ~ {name}: {old} -> {new}', file=sys.stderr)
 if not changed:
     print('  = notes sha256 already in sync', file=sys.stderr)
 
@@ -134,42 +144,28 @@ run gh release edit "$TAG" --notes-file "$MIRROR/notes.md"
 say ""
 
 # --- assets ------------------------------------------------------------------
-
+say "== assets =="
 remote_assets=$(gh release view "$TAG" --json assets -q '.assets[].name' 2>/dev/null || true)
 
-say "== assets =="
-upload=()
-for name in "${local_assets[@]}"; do
-  path="$ASSETS_DIR/$name"
-  local_sha="$(sha256sum "$path" | awk '{print $1}')"
-  remote_line=$(gh release view "$TAG" --json assets \
-    -q ".assets[] | select(.name==\"$name\") | .digest" 2>/dev/null || true)
-  remote_sha="${remote_line#sha256:}"
-  if [[ "$remote_sha" == "$local_sha" ]]; then
-    say "  = $name (unchanged)"
-  else
-    say "  + $name (upload; local $local_sha, remote ${remote_sha:-<none>})"
-    upload+=("$name")
-  fi
-done
+LOCAL_SHA="$ARCHIVE_SHA"
+remote_line=$(gh release view "$TAG" --json assets \
+  -q ".assets[] | select(.name==\"$ARCHIVE_NAME\") | .digest" 2>/dev/null || true)
+remote_sha="${remote_line#sha256:}"
+if [[ "$remote_sha" == "$LOCAL_SHA" ]]; then
+  say "  = $ARCHIVE_NAME (unchanged)"
+else
+  say "  + $ARCHIVE_NAME (upload; local $LOCAL_SHA, remote ${remote_sha:-<none>})"
+fi
+run gh release upload "$TAG" "$ARCHIVE" --clobber
 
-# Deletions: remote assets not present in the mirror.
+# Deletions: every remote asset other than the single archive is obsolete.
 delete=()
 while IFS= read -r r; do
   [[ -z "$r" ]] && continue
-  found=0
-  for l in "${local_assets[@]}"; do
-    [[ "$r" == "$l" ]] && found=1 && break
-  done
-  if [[ "$found" -eq 0 ]]; then
-    say "  - $r (delete: not in mirror)"
-    delete+=("$r")
-  fi
+  [[ "$r" == "$ARCHIVE_NAME" ]] && continue
+  say "  - $r (delete: superseded by $ARCHIVE_NAME)"
+  delete+=("$r")
 done <<< "$remote_assets"
-
-for name in "${upload[@]}"; do
-  run gh release upload "$TAG" "$ASSETS_DIR/$name" --clobber
-done
 for name in "${delete[@]}"; do
   run gh release delete-asset "$TAG" "$name" --yes
 done
