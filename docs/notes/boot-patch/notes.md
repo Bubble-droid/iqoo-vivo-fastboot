@@ -73,7 +73,7 @@
 
 ## 资源
 
-`./dev/prepare-inputs.sh` 从 `resources-v1` release 下载并校验：
+`./dev/prepare-inputs.sh` 从 `build-inputs` release 下载并校验：
 
 | 文件 | sha256 |
 | --- | --- |

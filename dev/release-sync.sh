@@ -7,7 +7,7 @@
 #                                              the project directory
 #
 # The assets tree is packed at upload time into one deterministic archive:
-#   <tag>.tar.gz, e.g. resources-v1.tar.gz
+#   <tag>.tar.gz, e.g. build-inputs.tar.gz
 # whose members are exactly the `build/input/...` paths. A user downloads that
 # single archive and extracts it at the project root.
 #
@@ -198,7 +198,7 @@ else
 fi
 # Sign the tag (repo uses gpg.format=ssh with a preset signing key); -m avoids
 # opening an editor in a non-interactive shell.
-TAG_MESSAGE="${TAG_MESSAGE:-resources build inputs release $TAG}"
+TAG_MESSAGE="${TAG_MESSAGE:-build inputs release $TAG}"
 run git tag -s -m "$TAG_MESSAGE" -f "$TAG" "$HEAD_SHA"
 run git push -f origin "refs/tags/$TAG"
 run gh release edit "$TAG" --target "$HEAD_SHA"

@@ -745,7 +745,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `build/out/patches/` | Images from recovery-patch / boot-patch; font-patch / gsi-adapt overrides go to `build/input/overrides/` as build input |
 | `build/out/modules/` | KernelSU module zips and Xposed APKs for manual installation |
 
-The `resources-v1` release publishes a single `resources-v1.tar.gz`. Its members are rooted at the project directory, so extracting it at the repository root lands in `build/input/...`. `dev/prepare-inputs.sh` downloads it, verifies the archive and member digests, and stages only missing inputs. Legacy `resources/`, `.android/` and `build/<package>/` paths remain as fallbacks but new flows no longer write to them.
+The `build-inputs` release publishes a single `build-inputs.tar.gz`. Its members are rooted at the project directory, so extracting it at the repository root lands in `build/input/...`. `dev/prepare-inputs.sh` downloads it, verifies the archive and member digests, and stages only missing inputs. Legacy `resources/`, `.android/` and `build/<package>/` paths remain as fallbacks but new flows no longer write to them.
 
 Tools under `tools/` are not part of the conversion pipeline; see [`tools/README.md`](tools/README.md) for the list and usage.
 
@@ -760,7 +760,7 @@ Use `--skip` to leave steps out of one run (repeatable or comma-separated; also 
 ./dev/build-device.sh --skip prepare-inputs --skip battery-module
 ```
 
-`dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `resources-v1` release, and writes everything to the git-ignored `build/input/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
+`dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `build-inputs` release, and writes everything to the git-ignored `build/input/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
 
 `dev/clean.sh` removes regenerable artifacts: by default `build/out`, `build/tmp`, legacy package files and Python caches; `--resources` also removes the inputs that `prepare-inputs.sh` downloads or derives under `build/input`, keeping `build/input/android`, `.nobackup` and `boot-device-backup*`. Run `--dry-run` and read the list before deleting; `./dev/prepare-inputs.sh` fetches the removed inputs again.
 

@@ -14,7 +14,7 @@
   把 HIDL 指纹识别成后置传感器，SystemUI 因此不显示屏下指纹图标、不注册 UDFPS 触摸。
 - `ims`：把高通 IMS 栈（`org.codeaurora.ims`）装进 `product`，并用一个 init 脚本
   预设 `persist.dbg.*`，让“4G Calling / VoLTE”开关一开机就在。APK 由
-  `--ims-apk` 提供；仓库只通过 release `resources-v1` 分发，不提交进 git。
+  `--ims-apk` 提供；仓库只通过 release `build-inputs` 分发，不提交进 git。
 - `props`：在 `product` 写一个 init 脚本，开机预设任意静态属性（如原厂
   `ro.vivo.os.version=6.0` 与 PHH 多摄开关），供 vendor HAL 在初始化时读取。
 
@@ -47,7 +47,7 @@ git remote 动态推导（无 remote 时用通用回退值），model 从 profil
 | 类别 | 文件 | 处理 |
 | --- | --- | --- |
 | 可从基线提取 | `framework-res.apk` | 脚本从 GSI 提取 |
-| 与设备无关、不可提取 | `org.codeaurora.ims.apk` | 从 release `resources-v1` 下载 |
+| 与设备无关、不可提取 | `org.codeaurora.ims.apk` | 从 release `build-inputs` 下载 |
 | 设备属性快照 | `props-*.txt` | 默认由 OTA vendor 与 GSI 合成；`--from-device` 改抓真机 |
 
 一条命令备齐：
@@ -64,7 +64,7 @@ git remote 动态推导（无 remote 时用通用回退值），model 从 profil
 build/input/gsi-adapt/
 ├── framework-res.apk            # 从 GSI 的 /system/framework/ 提取
 ├── props-pd2172f-a17.txt        # 合成的属性快照，无需连手机
-└── org.codeaurora.ims.apk       # release resources-v1
+└── org.codeaurora.ims.apk       # release build-inputs
 ```
 
 属性快照默认只含 profile 匹配所需的键（平台、VNDK、指纹、机型、GSI 版本），
@@ -335,7 +335,7 @@ GSI 不自带高通 IMS 栈。TrebleApp 的做法是运行时从 `treble.phh.me`
 构建期，产物落在 `product/app/<包名>/<包名>.apk`，首开即已安装。
 
 `org.codeaurora.ims.apk` 无法从 OTA 或 GSI 提取，也不适合提交进 git，所以发在
-release `resources-v1` 里，由 `dev/prepare-inputs.sh` 下载并校验。它由 TrebleApp
+release `build-inputs` 里，由 `dev/prepare-inputs.sh` 下载并校验。它由 TrebleApp
 分发，不属于本仓库。
 
 能装进 `product/app` 而不是 `priv-app` 还能拿到特权权限，是因为 PHH 版 GSI 的

@@ -17,7 +17,7 @@ checkout 上一键备齐输入，并能一键打包。
 | 类别 | 文件 | 处理 |
 | --- | --- | --- |
 | 能从基线得到 | `framework-res.apk`、stock `recovery.img`、`aw8697_haptic.bin`、两个 `props` 快照 | 现场提取或合成 |
-| 不能从基线得到 | `org.codeaurora.ims.apk`、donor TWRP、默认字体 | release `resources-v1` 下载并校验 sha256 |
+| 不能从基线得到 | `org.codeaurora.ims.apk`、donor TWRP、默认字体 | release `build-inputs` 下载并校验 sha256 |
 
 ## 2. 可推导的输入
 
@@ -47,7 +47,7 @@ checkout 上一键备齐输入，并能一键打包。
 脚本清空序列号、`ro.build.uuid` 系列、`ro.boot.vbmeta.device/digest` 与
 `gsm.sim.*`。
 
-## 4. release `resources-v1`
+## 4. release `build-inputs`
 
 三个 asset，都带 sha256：
 

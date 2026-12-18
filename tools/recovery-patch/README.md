@@ -51,7 +51,7 @@ recovery 镜像。工具默认只生成镜像、哈希和报告，**不刷机**�
 | 文件 | 来源 |
 | --- | --- |
 | `recovery-stock.img` | 软链接到 OTA 的 `firmware-update/recovery.img`，sha256 与 profile 一致 |
-| `recovery-taro-20260906.img` | donor TWRP，从 release `resources-v1` 下载 |
+| `recovery-taro-20260906.img` | donor TWRP，从 release `build-inputs` 下载 |
 | `props-pd2172-a15.txt` | 由 OTA `vendor` 分区合成；`--from-device` 改抓真机 |
 | `aw8697_haptic.bin` | 从 OTA `vendor` 分区（EROFS）的 `/firmware/` 提取 |
 
@@ -64,7 +64,7 @@ recovery 镜像。工具默认只生成镜像、哈希和报告，**不刷机**�
 
 脚本会清空序列号、`ro.build.uuid`、`vbmeta` 与 SIM 身份。
 
-donor 是第三方镜像，发布在 release `resources-v1` 并附来源说明；脚本下载后按
+donor 是第三方镜像，发布在 release `build-inputs` 并附来源说明；脚本下载后按
 profile 固定的 sha256 校验。原始项目是
 [lingqiqi5211/twrp_device_xiaomi_taro](https://github.com/lingqiqi5211/twrp_device_xiaomi_taro)，
 也可用 `--donor` 指定自备镜像。

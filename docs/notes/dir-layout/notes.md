@@ -10,7 +10,7 @@
 
 旧 `resources/`、`build/<包名>/` 与 `.android/` 路径保持兼容回退，不删除原始 OTA、GSI、用户数据、固件或备份。`.android` 迁到 `build/input/android`，原位置可保留软链接。
 
-`releases/resources-v1` 从分散的 release 资产改为单个压缩包。`assets/` 镜像保留基于项目根目录的可编辑输入树（`assets/build/input/...`），只在上传时由 `dev/release-archive.py` 确定性压缩成 `resources-v1.tar.gz`；手动下载后在项目根解压即可落入 `build/input/...`。
+`releases/build-inputs` 从分散的 release 资产改为单个压缩包。`assets/` 镜像保留基于项目根目录的可编辑输入树（`assets/build/input/...`），只在上传时由 `dev/release-archive.py` 确定性压缩成 `build-inputs.tar.gz`；手动下载后在项目根解压即可落入 `build/input/...`。
 
 ## 最终目录约定
 
@@ -41,7 +41,7 @@
 
 ## 实施过程
 
-1. `releases/resources-v1/assets/` 从 6 个平铺文件改为项目根布局的 `build/input/...` 树；新增 `dev/release-archive.py`（`create`/`sha256`/`members`/`verify` 子命令），以固定 mtime/mode/uid/gid 确定性打单包。
+1. `releases/build-inputs/assets/` 从 6 个平铺文件改为项目根布局的 `build/input/...` 树；新增 `dev/release-archive.py`（`create`/`sha256`/`members`/`verify` 子命令），以固定 mtime/mode/uid/gid 确定性打单包。
 2. `dev/release-sync.sh` 改为只上传单个 `<tag>.tar.gz`，自动校正 notes 中包摘要与成员表，删除线上其余分散资产；`notes.md` 与 `releases/README.md` 同步改为单包说明。
 3. `dev/prepare-inputs.sh` 临时目录改到 `build/tmp/prepare-inputs`；下载单包并校验包 sha256 与每个成员摘要，解压到临时树后按需复制缺失输入，不覆盖已有文件。`RESOURCES_DIR`/`OTA_DIR`/`GSI_DIR` 等环境变量覆盖保留。
 4. `dev/build-device.sh` 默认输入改 `build/input`、OTA/GSI 回退旧 `.android`，输出改 `build/out/fastboot/...`，recovery/boot 镜像到 `build/out/patches/...`，模块产物由各 build.sh 写 `build/out/modules/...`。

@@ -12,7 +12,7 @@
 ```
 releases/
 ├── README.md                    本说明
-└── <tag>/                       如 resources-v1
+└── <tag>/                       如 build-inputs
     ├── notes.md                 release 正文（直接编辑它改 release notes）
     └── assets/                  可编辑输入树，上传时打包为 <tag>.tar.gz（忽略入库）
         └── build/
@@ -30,10 +30,10 @@ releases/
 
 ```sh
 # 预览改动（默认，不写 GitHub）
-./dev/release-sync.sh resources-v1
+./dev/release-sync.sh build-inputs
 
 # 真正执行：生成单包 + 同步 notes + 资产，并把 tag 强制移动到当前 HEAD 后重打标
-./dev/release-sync.sh resources-v1 --apply
+./dev/release-sync.sh build-inputs --apply
 ```
 
 脚本行为：
@@ -50,6 +50,6 @@ releases/
 本机手动校验单包：
 
 ```sh
-python3 dev/release-archive.py verify build/tmp/release-sync/resources-v1.tar.gz
-python3 dev/release-archive.py members build/tmp/release-sync/resources-v1.tar.gz
+python3 dev/release-archive.py verify build/tmp/release-sync/build-inputs.tar.gz
+python3 dev/release-archive.py members build/tmp/release-sync/build-inputs.tar.gz
 ```

@@ -5,7 +5,7 @@
 #
 # Everything that can be derived from the two baselines is derived or
 # synthesised here; only the assets that cannot be derived are downloaded from
-# the `resources-v1` release. Inputs are written to build/input/, which is
+# the `build-inputs` release. Inputs are written to build/input/, which is
 # git-ignored, and verified against pinned sha256 values.
 #
 # The device property snapshots are synthesised from the OTA vendor partition
@@ -49,11 +49,11 @@ UDFPS_TOP_DIR="$RESOURCES_DIR/udfps-fix"
 TMP_ROOT="${TMP_DIR:-build/tmp}"
 PREPARE_TMP_DIR="$TMP_ROOT/prepare-inputs"
 
-# Assets published as the single `resources-v1` archive. They are device
+# Assets published as the single `build-inputs` archive. They are device
 # independent but cannot be derived from the OTA or the GSI, so they are
 # downloaded from a tarball rooted at the project directory.
-RELEASE_TAG="${RELEASE_TAG:-resources-v1}"
-RELEASE_ARCHIVE_NAME="${RELEASE_ARCHIVE_NAME:-resources-v1.tar.gz}"
+RELEASE_TAG="${RELEASE_TAG:-build-inputs}"
+RELEASE_ARCHIVE_NAME="${RELEASE_ARCHIVE_NAME:-build-inputs.tar.gz}"
 IMS_APK_NAME="${IMS_APK_NAME:-org.codeaurora.ims.apk}"
 DONOR_NAME="${DONOR_NAME:-recovery-taro-20260906.img}"
 FONT_NAME="${FONT_NAME:-porsche-none.ttf}"

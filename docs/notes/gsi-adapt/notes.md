@@ -690,7 +690,7 @@ on load_persist_props_action
 - 装到 `product/app` 依赖 GSI 的 `doesSignatureMatchPHH`。换到没有该补丁的 GSI 时，
   该包拿不到特权，需要把 profile 的 `apk_dir` 改成 `product/priv-app`。
 - APK 由用户通过 `--ims-apk` 提供，不进仓库；来源与签名需自行确认。默认从
-  release `resources-v1` 下载，见 [构建资源](../res-pipeline/notes.md)。
+  release `build-inputs` 下载，见 [构建资源](../res-pipeline/notes.md)。
 - `persist.dbg.*` 是调试开关，覆盖了运营商对 VoLTE/WFC 能力的判断；IMS 注册失败时
   设置里仍可能显示开关，需以 `dumpsys telephony.registry` 的实际注册状态为准。
 
