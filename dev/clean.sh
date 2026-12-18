@@ -95,6 +95,12 @@ collect_out() {
   say '--- build outputs ---'
   add_children_except build/out ""
   add_children_except build/tmp ""
+  # Legacy layout wrote packages directly under build/.
+  local path
+  while IFS= read -r -d '' path; do
+    [[ "${path##*/}" == out || "${path##*/}" == tmp || "${path##*/}" == input ]] && continue
+    add_path "$path"
+  done < <(find build -mindepth 1 -maxdepth 1 -print0 2>/dev/null || true)
 }
 
 collect_legacy() {
