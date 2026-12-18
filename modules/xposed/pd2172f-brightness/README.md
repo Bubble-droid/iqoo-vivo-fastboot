@@ -37,24 +37,7 @@
 数量级（约 3.2 倍）即完全回到原曲线。所以在暗处拖高，走到亮处会自动降回；
 在强光拖低，走进暗处会自动升回；`10000 lux` 始终是 `1.0`（满亮）。
 
-### 为什么不用幂律
-
-先试过 `curve ^ exponent`（AOSP `getAdjustedCurve()` 的做法）。它天然保持
-`0→0`、`1→1`，但把调节施加到**整条**曲线：暗处拖高时，要满足极低的曲线基值
-就需要极小的指数，中段会被一起推到接近满亮，滑块手感与目标严重不符。
-按环境光距离加权的偏移只影响拖拽点附近，语义更接近 AOSP 的短期模型，
-且不改动曲线本身。
-
-### 为什么复位挂在 `setLightSensorEnabled`
-
-AOSP 文档说 `clearUserDataPoints()` 在熄屏、关开自动亮度时被调用，实测并非
-如此：本 build 里它只由 `resetShortTermModel()` 调用，后者经 `switchMode()`，
-且有 `isInIdleMode()` 与策略表查找等前置条件，熄屏和开关自动都不触发
-（实测偏移在熄屏/亮屏、关开自动两轮中都存活）。
-
-`AutomaticBrightnessController.setLightSensorEnabled(boolean)` 在这些事件上
-都会以**变化后的值**被调用（值不变时提前返回），因此用值变化作为复位信号。
-实测熄屏、亮屏、关开自动三处均正确输出 `adjustment cleared`。
+设计取舍与实测依据见 [开发记录](../../../docs/notes/pd2172f-brightness/notes.md)。
 
 ## 依赖
 
@@ -106,8 +89,7 @@ javac classpath，不进 dex），`aapt2 link -I` 用
 
 1. `adb logcat | grep BrightnessFix`：启动后应有 `hooked 7 methods`；拖动滑块时
    应有 `user point lux=... brightness=...`。
-2. 拖到某档后，`dumpsys` 里的 `unclampedBrt` 应精确等于请求值
-   （实测 `lux=1.8586` 拖到 `0.1929`，输出即 `0.1929`）。
+2. 拖到某档后，`dumpsys` 里的 `unclampedBrt` 应精确等于请求值。
 3. 离开该光照（约 3 倍以外）：输出回到原曲线值；`10000 lux` 仍为 `1.0`。
 4. 熄屏再亮屏、关开自动亮度：日志出现 `adjustment cleared ... sensor off`。
 
@@ -125,7 +107,7 @@ javac classpath，不进 dex），`aapt2 link -I` 用
 - `addUserDataPoint` 被整体替换（不调用 proceed），短期模型不再学习用户调节——
   这正是本修复的目标行为，但也意味着熄屏重置后不保留偏好，每次想固定亮度都要
   在自动亮度开着时重新拖一次。
-- 用户偏移的作用半径 `0.5` 个数量级是按手感定的，尚未在多种光照下长期验证。
+- 作用半径按手感设定，可按实际观感调整。
 - system_server 内 hook 异常可能导致软循环；模块已用 `PROTECTIVE` 异常模式，
   出问题时在 Vector 里禁用本模块后重启即可恢复。
 - `targetApiVersion=102` 下 Vector 会封锁 legacy `de.robv.android.xposed` API；

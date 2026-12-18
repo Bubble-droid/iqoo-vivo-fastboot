@@ -249,4 +249,5 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - 只检查代表码点，不保证生僻字、扩展区 CJK 或所有 emoji 变体都有字形；
   缺字时由系统回退链处理。
 - 输出不处理字体缓存、`system/fonts` 之外的第三方应用内置字体。
-- 未经实机验证的 TTC 包装、name 克隆和轴钳制效果需在目标设备上确认。
+- TTC 包装、name 克隆和轴钳制效果需在目标设备上确认；实现与验证记录见
+  [开发记录](../../docs/notes/font-patch/notes.md)。

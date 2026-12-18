@@ -134,9 +134,8 @@ profile 包含：
 新增机型时复制该目录，改 `profile.json` 与 `overlay/`，并把三个哈希固定下来。
 不同固件请新建 profile，不要放宽旧 profile。
 
-内置 profile 的产物已做离线比对：用同一 donor、stock、profile 生成的未签名镜像，
-解包后的 ramdisk 树与实机验证过的镜像逐文件一致（1011 个条目），内核 sha256
-一致；差异只有目录 mtime 与 AVB salt。**该工具产物本身尚未重新刷入实机。**
+内置 profile 的离线比对与实机验证记录见
+[开发记录](../../docs/notes/recovery-patch/notes.md)。
 
 ## 测试
 

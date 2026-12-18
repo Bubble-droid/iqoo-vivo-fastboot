@@ -1,20 +1,16 @@
 # PD2172F UDFPS 录入 / 解锁修复（KernelSU 模块）
 
 修复 iQOO 9 Pro（PD2172F）在 crDroid 13.1 / Android 17 GSI 上的屏下指纹**录入与解锁**。
+开发过程与验证记录见 [开发记录](../../../docs/notes/udfps-enroll/notes.md)。
 
 ## 原理
 
 GSI 没有原厂 `FingerprintUI`，没人向 vivo 指纹 HAL 发送 HIDL 命令 `32534`。
 HAL 的 `readEvent()` 因此永远等不到 sensor DOWN/UP，录入必定 59s `ERROR_TIMEOUT`。
 
-实测发现：
-
-- 专用指纹输入设备 `vivo_ts_fp` / `vivo_fp` 在这套固件/内核上**无事件**（qbt 通道未上报）。
-- 但主触摸屏 `vivo_ts`（`/dev/input/event4`）有精确的 DOWN/UP 和坐标。
-- 原厂 `FingerprintUI` 的 `H1.c.b()` 就是发 32534 的代理。
-
-模块启动一个 root daemon，读 `/dev/input/event4`，检测到真实手指 DOWN/UP 时，
-立即反射调用原厂 dex 的 `H1.c.b(32534, state, 0, "x y")`，把真实触摸转成 HAL 能懂的事件。
+主触摸屏 `vivo_ts`（`/dev/input/event4`）有真实触摸 DOWN/UP 和坐标；专用指纹输入
+设备在这套固件上无事件。模块启动 root daemon 读取主触摸屏，反射调用原厂
+`FingerprintUI` 的 `H1.c.b(32534, state, 0, "x y")`，把触摸转成 HAL 能懂的事件。
 录入与解锁共用这条链。
 
 ## 触摸门控
@@ -40,47 +36,10 @@ daemon 只转发同时满足以下条件的触摸，其余触摸静默忽略：�
 
 ## ⚠️ 原厂指纹图标位置偏低
 
-原厂 `vivo-res.apk` 的图标画在物理 y≈2684，但真实传感器有效区在 y≈2461~2616，
-图标**偏低**约 150 物理像素。按图标中心 coverage 只有 35~43（采不到图像）；
-按图标上方 y≈2500 时 coverage 91~99（录入成功）。
-
-`tools/gsi-adapt` 已把 `config_udfps_sensor_props` y 改为 **2500**，让 SystemUI 图标
-画到真实传感器位置；刷入该 overlay 后按图标中心即可录入。模块本身不改图标，
-只按真实触摸坐标触发，任何复刻方案都要按实体传感器位置，不能假设图标中心。
-
-## 状态
-
-**录入与解锁实机验证通过**（2026-12-09，旧版全屏转发）：
-
-- 录入：`count` 0 → 1，`onEnrollResult(fid=..., gid=0, rem=0)`，`BiometricLogger: Enrolled!`
-- 解锁：`keyguard unlocked`、`keyguardShowing=false`
-
-**触摸门控实机验证通过**（2026-12-18，1.1.0）：
-
-- 模块经 `ksud module install` 安装并重启后，daemon 正常启动，读取传感器几何
-  `(720,2500) r=127`。
-- 亮屏锁屏：传感器内物理触摸被转发并解锁；锁屏下区域外注入坐标不产生日志。
-- 亮屏普通应用：传感器内注入坐标不产生日志。
-- Settings 指纹录入界面（`FingerprintEnrollEnrolling`）：区域外注入不产生日志，
-  传感器内注入产生 DOWN/UP（`720 2500`）；退出后指纹数量保持 2，未完成新录入。
-- 休眠熄屏：传感器内注入不产生日志。
-
-**Settings 指纹验证修复与验证通过**（2026-12-18，1.1.1）：
-
-- 现象：1.1.0 在 Settings 已录入指纹的验证界面按传感器无反应。此时
-  `dumpsys biometric` 的 `CurrentSession: null`，但 `dumpsys fingerprint` 显示
-  `Current operation: ...FingerprintAuthenticationClient..., State: 2`。
-- 修复：门控增加上述 `Current operation` 运行中判定，版本升至 `1.1.1 / versionCode 3`。
-- 安装 1.1.1 并重启后进入 Settings 指纹验证界面，确认验证会话运行中；用户按压传感器
-  完成验证（`authEndedFor ... requestId=3, wasSuccessful=true`），daemon 日志记录
-  转发 #6~#10。验证结束后 `Fps state: 0`，在 Settings 页面注入传感器内坐标不再产生
-  日志。
-- 应用内 BiometricPrompt（Authenticator `PrivacyScreenLockActivity`）：确认
-  `dumpsys biometric` 的 `CurrentSession` 非 null、`Eligible:{0}`；区域外注入日志
-  不增长，用户按压传感器完成验证（`authEndedFor ... requestId=6, wasSuccessful=true`，
-  日志 #62），弹框关闭后 `CurrentSession: null`；普通页面注入传感器内坐标日志保持
-  252 行不增长，指纹数量仍为 `count=2`。
-- 主机侧解析/判定测试 30 项与离线构建通过。
+原厂图标画得比实际传感器偏低；`tools/gsi-adapt` 已将
+`config_udfps_sensor_props` 的 y 改为 `2500`，让 SystemUI 图标对齐真实传感器，
+刷入该 overlay 后按图标中心即可录入。模块本身不改图标，只按真实触摸坐标触发；
+详细测定见 [开发记录](../../../docs/notes/udfps-enroll/notes.md)。
 
 ## 依赖
 

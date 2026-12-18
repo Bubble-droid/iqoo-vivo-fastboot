@@ -366,9 +366,8 @@ GSI 时，装到 `product/priv-app` 会更稳（改 profile 的 `apk_dir` 即可
 
 TrebleApp 的 “Request IMS network” **没有预设**：它是 SharedPreferences 布尔值，
 不是属性，且 telephony 自己就会拉起 IMS PDN（`DataNetworkController` 由带 IMS
-能力的 `DataNetwork` 驱动，`ApnIms` 自动 `addCapability(IMS)`）。实测关掉该开关后
-IMS APN 仍 `CONNECTED`、通话正常，它只是额外挂一个 `requestNetwork` 监听。刷完想
-在 TrebleApp 里打开也不影响结果。
+能力的 `DataNetwork` 驱动，`ApnIms` 自动 `addCapability(IMS)`）。该开关只是额外
+挂一个 `requestNetwork` 监听，刷完想在 TrebleApp 里打开也不影响结果。
 
 “Use the AOSP IMS stack” 与 CAF IMS 二选一：打开它会切到
 `/system/system_ext/priv-app/ImsStack`，`--ims-apk` 装的 CAF 栈就不再被使用。两者
@@ -390,26 +389,19 @@ IMS APN 仍 `CONNECTED`、通话正常，它只是额外挂一个 `requestNetwor
 | `persist.sys.phh.include_all_cameras` | `true` | PHH GSI `cameraserver` 跳过 `filterLogicalCameraIdsLocked`，暴露逻辑多摄与后置主摄/超广角/长焦 |
 
 PHH TrebleApp 启动时会按自己的 SharedPreferences 把
-`persist.sys.phh.include_all_cameras` 写成 `false`，而 `cameraserver` 的
-`getCameraIdList` 每次都重新读取该属性：实测开机约 30 秒后属性变回 `false`，
-`dumpsys media.camera` 显示 provider 有 25 个设备、但 normal/API1 可见只剩 22 个
-（ID 2/3/4 被过滤）。因此 profile 额外用 `restore` 写一个
-`on property:persist.sys.phh.include_all_cameras=false` 触发器，属性一被改写就立即
-`setprop` 回 `true`；目标值本身不会触发，不构成循环。
+`persist.sys.phh.include_all_cameras` 写成 `false`，因此 profile 额外用 `restore`
+生成 `on property:persist.sys.phh.include_all_cameras=false` 触发器，属性一被改写
+就立即 `setprop` 回 `true`；目标值本身不会触发，不构成循环。
 
-实机临时验证（`resetprop -n` + `setprop`）已确认：`dumpsys media.camera` 从 2 个
-相机变为 25 个（0 主摄、1 前置、2 后置逻辑多摄、3 超广角、4 长焦，5–24 为 dummy），
-BigKaka AGC 8.8 可切换 `0.6x / 1.0x / 2.6x` 三颗后摄并录制视频，手动测试所有摄像头
-调用正常。静态 `product` init 脚本与 `restore` 触发器需随 GSI 重新构建/刷入后验证。
 回滚：从 profile 删除 `props` 段或对应属性，重新构建 overrides。
+详细调研与验证记录见 [camera-aux 开发记录](../../docs/notes/camera-aux/notes.md)。
 
 ## 不能修的部分
 
 `/sys/class/power_supply/battery` 的 `charge_full` 与 `charge_full_design` 由内核 /
-电量计上报，overlay 改不了。本机实测 `charge_full/charge_full_design ≈ 47%`，
-两者单位与串并联关系不同，工具只把它作为警告打印，不会伪造数值。
-`bq_bms` 的 `cycle_count` 可以读到（本机 955），`soh` 节点在部分内核上不存在，
-读不到就跳过，不作为失败。
+电量计上报，overlay 改不了。两者单位与串并联关系不同，工具只把它作为警告打印，
+不会伪造数值。`bq_bms` 的 `cycle_count` 可读则打印，`soh` 节点缺失时跳过，不作为
+失败。
 
 ## 实机验证
 
@@ -514,39 +506,12 @@ GSI 的 `config_udfps_sensor_props` 为空，framework 在
 指纹图标、不注册 UDFPS 触摸。数组格式为 `[x, y, radius]`（3 个整数，物理分辨率坐标），
 非空即走 UDFPS 分支。
 
-原厂 `vivo-res.apk`（A12、A15 固件一致）的图标几何：
-
-| 资源 | 值 |
-| --- | --- |
-| `dimen/fingerprint_view_x` | 445 px |
-| `dimen/fingerprint_view_y` | 1918 px |
-| `dimen/fingerprint_view_width` | 190 px |
-| `dimen/fingerprint_view_height` | 190 px |
-
-以 1080×2400 逻辑屏计，`x/y` 是图标左上角：中心 `(540, 2013)`，半径 `95`；
-物理最大分辨率 1440×3200，`mScaleFactor=0.75`。这些值只决定原厂图标画在哪，
-**不等于传感器实际位置**。
-
-实测发现原厂图标画得比传感器偏低：照图标中心（物理 y≈2684）按压时 HAL 采集
-`coverage≈35~43`，无法录入；往上按到物理 y≈2461~2616 时 `coverage≈76~99`，
-连续成功录入。触控 AOI（`/sys/class/vts/vivo_ts/touch_aoi/aoi_set`）为
-`414 2209 1026 2599` @1440×3200，中心 `y=2404`，与实测高覆盖区吻合。
-
-因此 `config_udfps_sensor_props` 的 y **按实测传感器位置**填 `2500`（AOI 中心
-2404 与高覆盖区 2461~2540 的折中，留出半径余量），半径仍 `127`：
-写入 `[720, 2500, 127]`。这样 SystemUI 图标会画到真实传感器上方，按图标即可录入。
-
-| 落点物理 y | HAL coverage | 结果 |
-| --- | --- | --- |
-| 2461 | 99 | 成功 |
-| 2533 / 2540 | 96 / 91 | 成功 |
-| 2616 | 76 | 成功 |
-| 2656 / 2682 / 2699 | 35~43 | 失败 |
+原厂图标画得比实际传感器偏低；profile 将 y 设为 `2500`（半径 `127`），写入
+`[720, 2500, 127]`，让 SystemUI 图标对齐真实传感器，按图标即可录入。
 
 注意：`config_udfps_sensor_props` 只影响 framework/SystemUI 的识别与绘图；指纹 HAL
-（`vendor.vivo.hardware.biometrics.fingerprint@3.0-service-qfs`）与触控 AOI 在
-`/vendor` 分区，刷 GSI 时保留。该数组的 y 来自实机 coverage 测定，不要照抄原厂
-图标坐标或其他机型。
+与触控 AOI 在 `/vendor` 分区，刷 GSI 时保留。详细测定见
+[udfps-enroll 开发记录](../../docs/notes/udfps-enroll/notes.md)。
 
 ## 测试
 

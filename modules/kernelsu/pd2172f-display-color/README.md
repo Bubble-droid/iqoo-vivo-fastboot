@@ -40,9 +40,11 @@ D8=/path/to/android-sdk/build-tools/37.0.0/d8 \
    `adb shell 'cat /data/adb/modules/pd2172f_display_color_fix/daemon.log'`
 2. `adb shell "su -c 'irisConfig -get 516 1 0'"` 应显示与
    `settings get system display_color_mode` 对应的 mode（0→4、1→13、2→28）。
-3. 在「设置 → 显示 → 颜色」切换三档，物理屏色域应立即变化
-   （实测 `settings put system display_color_mode 0/1/2` → `get 4/13/28`）。
+3. 在「设置 → 显示 → 颜色」切换三档，物理屏色域应立即变化。
 4. 模块描述会显示 `[running, PID N]` 及异常重启次数，日志自动轮转。
+
+实现过程、验证数据与调研记录见
+[开发记录](../../../docs/notes/display-color/notes.md)。
 
 ## 回滚
 
@@ -56,5 +58,5 @@ D8=/path/to/android-sdk/build-tools/37.0.0/d8 \
 - 「自动调节」没有对应原厂逻辑，按自然色（mode 4）兜底。
 - daemon 每 15 秒校验一次，若 vendor 服务在两次校验之间改了 Iris mode，
   最多约 15 秒恢复。
-- 开机时 settings 服务晚于 daemon 启动，就绪前面板保持 vendor 默认 Iris mode
-  （实测约 6 秒），就绪后立即切到用户档位。
+- 开机时 settings 服务晚于 daemon 启动，就绪前面板保持 vendor 默认 Iris mode，
+  就绪后立即切到用户档位。

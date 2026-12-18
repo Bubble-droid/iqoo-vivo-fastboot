@@ -22,12 +22,6 @@ libxposed API 102），在 HAL 对象存入 `mHealthInfo` 前改写三个字段�
 保持不变。模块用 `WeakHashMap` 记录每个 `HealthInfo` 上次写入的值，重复回调
 不会累积放大。
 
-## 状态
-
-实机验证通过（crDroid 13.1 GSI / Android 17）：设置页显示
-`设计 4700 mAh / 最大 3958 mAh (84%)`，主页 `98% / 3474 mAh`，
-`dumpsys battery` 的 Maximum / Design / Charge counter 均为整包尺度。
-
 ## 依赖
 
 - KernelSU + zygisksu + Vector 2.2+（libxposed API 102）
