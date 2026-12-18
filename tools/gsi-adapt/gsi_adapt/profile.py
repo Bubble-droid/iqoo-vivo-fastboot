@@ -38,7 +38,31 @@ def load_profile(name_or_path: str | Path) -> tuple[dict[str, Any], Path]:
     except (OSError, json.JSONDecodeError) as exc:
         raise GsiAdaptError(f"cannot read profile {manifest}: {exc}") from exc
     profile["_dir"] = str(candidate)
+    _normalize_layout(profile)
     return profile, candidate
+
+
+def _normalize_layout(profile: dict[str, Any]) -> None:
+    """Flatten the grouped layout into the legacy flat view.
+
+    New profiles group resource overlays under ``overlay.resources`` and
+    static-property outputs under ``static``.  The rest of the tool reads the
+    flat keys, so copy them up in place.  Explicit flat keys always win, which
+    keeps old profiles working unchanged.
+    """
+
+    overlay = profile.get("overlay")
+    if isinstance(overlay, dict):
+        resources = overlay.get("resources")
+        if isinstance(resources, dict):
+            for key, value in resources.items():
+                if key in ("power_profile", "display", "fod"):
+                    profile.setdefault(key, value)
+    static = profile.get("static")
+    if isinstance(static, dict):
+        for key, value in static.items():
+            if key in ("ims", "props"):
+                profile.setdefault(key, value)
 
 
 _PROP_LINE = re.compile(r"^\[(?P<key>[^\]]+)\]:\s*\[(?P<value>.*)\]\s*$")

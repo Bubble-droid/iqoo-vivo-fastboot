@@ -324,12 +324,45 @@ class ProfileTest(unittest.TestCase):
         self.assertTrue((directory / "profile.json").is_file())
         self.assertIn("battery.capacity", profile["power_profile"]["values"])
 
-    def test_builtin_profile_has_one_shared_overlay(self) -> None:
+    def test_builtin_profile_has_shared_priority(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
-        self.assertEqual(profile["overlay"]["package"], "dev.gsiadapt.pd2172f")
+        self.assertEqual(profile["overlay"]["priority"], 500)
+        self.assertNotIn("package", profile["overlay"])
         for section in ("power_profile", "display", "fod"):
             self.assertNotIn("package", profile[section])
             self.assertNotIn("priority", profile[section])
+
+    def test_builtin_profile_groups_overlay_and_static(self) -> None:
+        profile, _ = load_profile("pd2172f-a16-crdroid")
+        self.assertIn("overlay", profile)
+        self.assertIn("static", profile)
+        self.assertIn("power_profile", profile["overlay"]["resources"])
+        self.assertIn("fod", profile["overlay"]["resources"])
+        self.assertIn("ims", profile["static"])
+        self.assertIn("props", profile["static"])
+        # Flattened view stays available for the rest of the tool.
+        self.assertIn("battery.capacity", profile["power_profile"]["values"])
+        self.assertIn("ro.vivo.os.version", profile["props"]["properties"])
+
+    def test_flat_profile_still_loads(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "profile.json"
+            p.write_text(
+                json.dumps(
+                    {
+                        "name": "legacy-a15",
+                        "power_profile": {"values": {"battery.capacity": 4000}},
+                        "ims": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            legacy, _ = load_profile(str(Path(tmp)))
+        self.assertIn("battery.capacity", legacy["power_profile"]["values"])
+        self.assertIn("ims", legacy)
 
     def test_builtin_display_profile_floor(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
@@ -592,7 +625,11 @@ class PropsTest(unittest.TestCase):
 
 
 class OverlayPlanTest(unittest.TestCase):
-    def _plan(self, profile: dict, args: argparse.Namespace) -> dict:
+    NS = cli.detect_namespace(repo=TOOL_DIR.parents[1])
+
+    def _plan(
+        self, profile: dict, args: argparse.Namespace, features: tuple[str, ...]
+    ) -> list[dict]:
         with mock.patch.object(
             cli, "read_power_profile", return_value=parse_aapt2_xmltree(XMLTREE)
         ):
@@ -602,7 +639,7 @@ class OverlayPlanTest(unittest.TestCase):
                 with mock.patch.object(
                     cli, "read_fod_current", return_value=FOD_CURRENT
                 ):
-                    return cli._plan_overlay(profile, args)
+                    return cli._plan_overlays(profile, args, self.NS, features)
 
     def _args(self, root: Path) -> argparse.Namespace:
         return argparse.Namespace(
@@ -611,49 +648,58 @@ class OverlayPlanTest(unittest.TestCase):
             framework_res=root / "framework-res.apk",
         )
 
-    def test_power_and_display_share_one_apk(self) -> None:
+    def test_each_domain_builds_its_own_apk(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
         with tempfile.TemporaryDirectory() as tmp:
-            plan = self._plan(profile, self._args(Path(tmp)))
-        self.assertEqual(plan["domain"], "overlay")
-        self.assertEqual(plan["package"], "dev.gsiadapt.pd2172f")
-        self.assertEqual(len(plan["outputs"]), 1)
-        self.assertIn("xml/power_profile.xml", plan["files"])
-        self.assertIn("config_autoBrightnessLevels", plan["values_xml"])
-        self.assertIn("config_udfps_sensor_props", plan["values_xml"])
+            plans = self._plan(profile, self._args(Path(tmp)), ("power", "display", "fod"))
+        self.assertEqual([p["domain"] for p in plans], ["power", "display", "fod"])
+        prefix = "io.github.bubbledroid.iqoo_vivo_fastboot.overlay"
+        self.assertEqual(plans[0]["package"], f"{prefix}.power.pd2172f")
+        self.assertEqual(plans[1]["package"], f"{prefix}.display.pd2172f")
+        self.assertEqual(plans[2]["package"], f"{prefix}.fod.pd2172f")
+        for plan in plans:
+            self.assertEqual(len(plan["outputs"]), 1)
+        self.assertIn("xml/power_profile.xml", plans[0]["files"])
+        self.assertIn("config_autoBrightnessLevels", plans[1]["values_xml"])
+        self.assertIn("config_udfps_sensor_props", plans[2]["values_xml"])
 
-    def test_single_domain_still_builds_the_merged_apk(self) -> None:
+    def test_single_domain_builds_only_that_apk(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
         for domain in ("power", "display", "overlay"):
             with tempfile.TemporaryDirectory() as tmp:
                 args = self._args(Path(tmp))
-                args.domain = domain
-                plan = self._plan(profile, args)
-            self.assertEqual(plan["package"], "dev.gsiadapt.pd2172f")
-            self.assertIn("xml/power_profile.xml", plan["files"])
-            self.assertIn("config_autoBrightnessLevels", plan["values_xml"])
+                features = ("power", "display", "fod") if domain == "overlay" else (domain,)
+                plans = self._plan(profile, args, features)
+            names = [p["domain"] for p in plans]
+            if domain == "overlay":
+                self.assertEqual(names, ["power", "display", "fod"])
+            else:
+                self.assertEqual(names, [domain])
 
-    def test_runtime_suffix_keeps_a_single_apk(self) -> None:
+    def test_runtime_suffix_on_each_apk(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
         with tempfile.TemporaryDirectory() as tmp:
             args = self._args(Path(tmp))
             args.runtime = True
-            plan = self._plan(profile, args)
-        self.assertEqual(plan["package"], "dev.gsiadapt.pd2172f.runtime")
-        self.assertEqual(plan["relative"], "dev.gsiadapt.pd2172f.runtime.apk")
+            plans = self._plan(profile, args, ("power",))
+        self.assertEqual(
+            plans[0]["package"],
+            "io.github.bubbledroid.iqoo_vivo_fastboot.overlay.power.pd2172f.runtime",
+        )
+        self.assertEqual(
+            plans[0]["relative"],
+            "io.github.bubbledroid.iqoo_vivo_fastboot.overlay.power.pd2172f.runtime.apk",
+        )
 
-    def test_legacy_per_domain_packages_still_build(self) -> None:
+    def test_explicit_package_override(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
         profile = dict(profile)
-        profile.pop("overlay")
-        profile["power_profile"] = dict(
-            profile["power_profile"], package="dev.gsiadapt.legacy.power"
-        )
+        profile["overlay"] = dict(profile["overlay"], package="dev.gsiadapt.override")
         with tempfile.TemporaryDirectory() as tmp:
-            plan = self._plan(profile, self._args(Path(tmp)))
-        self.assertEqual(plan["package"], "dev.gsiadapt.legacy.power")
+            plans = self._plan(profile, self._args(Path(tmp)), ("power",))
+        self.assertEqual(plans[0]["package"], "dev.gsiadapt.override")
 
-    def test_stale_per_domain_apks_are_reported(self) -> None:
+    def test_stale_legacy_apks_are_reported(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "overrides"
             overlay = output / "product" / "overlay"
@@ -661,13 +707,16 @@ class OverlayPlanTest(unittest.TestCase):
             for name in (
                 "dev.gsiadapt.pd2172f.apk",
                 "dev.gsiadapt.pd2172f.power.apk",
-                "dev.gsiadapt.pd2172f.display.apk",
+                "io.github.bubbledroid.iqoo_vivo_fastboot.overlay.power.pd2172f.apk",
             ):
                 (overlay / name).write_bytes(b"apk")
-            stale = cli._stale_overlays(output, "dev.gsiadapt.pd2172f")
+            stale = cli._stale_overlays(
+                output,
+                ["io.github.bubbledroid.iqoo_vivo_fastboot.overlay.power.pd2172f"],
+            )
         self.assertEqual(
             [Path(item).name for item in stale],
-            ["dev.gsiadapt.pd2172f.display.apk", "dev.gsiadapt.pd2172f.power.apk"],
+            ["dev.gsiadapt.pd2172f.apk", "dev.gsiadapt.pd2172f.power.apk"],
         )
 
 

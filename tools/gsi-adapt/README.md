@@ -4,7 +4,7 @@
 [`ota2fastboot --overrides`](../../README.md) 的目录。工具只读分析 GSI 与设备快照、
 只写 overrides，不直接修改镜像、GSI 或 OTA。
 
-当前有五类内容，其中前三类资源合并进同一个 overlay APK：
+当前有五类内容：前三类资源各生成一个独立的 overlay APK，后两类是文件与静态属性。
 
 - `power_profile`：`framework-res` 的 `res/xml/power_profile.xml`。GSI 的该文件基本是
   AOSP 占位值，会让耗电统计、mAh 换算和“预计可用时间”严重失真。
@@ -18,9 +18,11 @@
 - `props`：在 `product` 写一个 init 脚本，开机预设任意静态属性（如原厂
   `ro.vivo.os.version=6.0` 与 PHH 多摄开关），供 vendor HAL 在初始化时读取。
 
-`power_profile`、`display` 与 `fod` 改的都是 `framework-res` 资源，合并进同一个 overlay
-APK（`dev.gsiadapt.pd2172f`），不再按 domain 拆成多个包：只装一个包、只启用一次，避免
-同一 target 上多个 overlay 的优先级互相牵制。
+`power_profile`、`display` 与 `fod` 改的都是 `framework-res` 资源，按功能各生成一个 overlay APK，包名格式为
+`io.github.<owner>.<project>.overlay.<feature>.<model>`。owner 与 project 从
+git remote 动态推导（无 remote 时用通用回退值），model 从 profile 名动态推导，均可用
+`--namespace-owner` / `--namespace-project` / `--model` 覆盖；profile 顶层的
+`overlay.package` 仍可显式固定包名。按功能分开后可以单独启用或禁用某一类覆盖。
 
 ## 依赖
 
@@ -126,7 +128,9 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
 ```
 overrides/
 ├── product/overlay/
-│   └── dev.gsiadapt.pd2172f.apk
+│   ├── io.github.<owner>.<project>.overlay.power.<model>.apk
+│   ├── io.github.<owner>.<project>.overlay.display.<model>.apk
+│   └── io.github.<owner>.<project>.overlay.fod.<model>.apk
 ├── product/app/org.codeaurora.ims/
 │   └── org.codeaurora.ims.apk
 ├── product/etc/init/gsi-adapt-ims.rc
@@ -134,11 +138,13 @@ overrides/
 ```
 
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
-overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
+包名由 git 推导的 `<owner>.<project>` 与机型、功能段组成（可用
+`--namespace-owner` / `--namespace-project` / `--model` 覆盖），优先级由 profile
+顶层的 `overlay` 段决定。
 
-`build --domain` 只保留一个开关的语义：`power`、`display`、`fod`、`overlay` 都构建同一个
-合并后的 overlay APK（四者等价，仅为兼容旧命令保留）；`ims` 只构建 IMS 文件；
-`props` 只构建静态属性 init 脚本；`all`（默认）构建 profile 里存在的全部内容。
+`build --domain` 的语义：`power` / `display` / `fod` 只构建对应功能的 overlay APK，
+`overlay` 构建全部三个，`ims` 只构建 IMS 文件，`props` 只构建静态属性 init 脚本；
+`all`（默认）构建 profile 里存在的全部内容。
 
 `--report FILE` 写一份 Markdown 报告（改了哪些键、当前值、目标值、警告）；
 `--json` 让 `probe` / `build --dry-run` 输出机器可读结果。
@@ -163,43 +169,48 @@ overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
     "crdroid_versions": ["16.", "17."],
     "crdroid_build_versions": ["12.", "13."]
   },
-  "overlay": {                // 唯一的 overlay APK，承载下面三类资源
-    "package": "dev.gsiadapt.pd2172f",
-    "priority": 500
+  "overlay": {                // overlay APK：公共配置 + 按功能分组的资源
+    "priority": 500,
+    "package": "...",         // 可选：显式固定包名（默认从 git + 机型 + 功能推导）
+    "resources": {
+      "power_profile": {
+        "values":  { "battery.capacity": 4700 },   // <item>，单位 mAh / mA
+        "arrays":  { "radio.on": [5, 4.5] },        // <array><value>
+        "remove":  ["cpu.speeds.cluster0"]          // 从 GSI 基线里删掉的过期键
+      },
+      "display": {
+        "values":  { "config_automatic_brightness_available": true },  // <bool>/<integer>
+        "arrays":  { "config_autoBrightnessLevels": [16, 32, 50] }     // <integer-array>/<array>
+      },
+      "fod": {
+        // [传感器中心 x, 中心 y, 半径]，物理分辨率坐标；必须来自原厂固件
+        "arrays": { "config_udfps_sensor_props": [720, 2500, 127] }
+      }
+    }
   },
-  "power_profile": {
-    "values":  { "battery.capacity": 4700 },   // <item>，单位 mAh / mA
-    "arrays":  { "radio.on": [5, 4.5] },        // <array><value>
-    "remove":  ["cpu.speeds.cluster0"]          // 从 GSI 基线里删掉的过期键
-  },
-  "display": {
-    "values":  { "config_automatic_brightness_available": true },  // <bool>/<integer>
-    "arrays":  { "config_autoBrightnessLevels": [16, 32, 50] }     // <integer-array>/<array>
-  },
-  "fod": {
-    // [传感器中心 x, 中心 y, 半径]，物理分辨率坐标；必须来自原厂固件
-    "arrays": { "config_udfps_sensor_props": [720, 2500, 127] }
-  },
-  "ims": {                     // 不需要 overlay，只有文件与属性
-    "apk_dir": "product/app",                                  // APK 落点
-    "init_rc": "product/etc/init/gsi-adapt-ims.rc",            // 属性脚本落点
-    "properties": { "persist.dbg.volte_avail_ovr": "1" }        // 开机 setprop
-  },
-  "props": {                   // 通用静态属性，不需要 overlay
-    "init_rc": "product/etc/init/gsi-adapt-camera.rc",
-    "properties": {
-      "ro.vivo.os.version": "6.0",
-      "persist.sys.phh.include_all_cameras": "true"
+  "static": {                 // 不生成 overlay，只有文件与静态属性
+    "ims": {
+      "apk_dir": "product/app",                                  // APK 落点
+      "init_rc": "product/etc/init/gsi-adapt-ims.rc",            // 属性脚本落点
+      "properties": { "persist.dbg.volte_avail_ovr": "1" }        // 开机 setprop
     },
-    "restore": {               // 属性被写成这些值时，用 on property 触发器改回目标值
-      "persist.sys.phh.include_all_cameras": ["false"]
+    "props": {
+      "init_rc": "product/etc/init/gsi-adapt-camera.rc",
+      "properties": {
+        "ro.vivo.os.version": "6.0",
+        "persist.sys.phh.include_all_cameras": "true"
+      },
+      "restore": {               // 属性被写成这些值时，用 on property 触发器改回目标值
+        "persist.sys.phh.include_all_cameras": ["false"]
+      }
     }
   }
 }
 ```
 
-旧 profile 把 `package` / `priority` 写在 `power_profile` 与 `display` 里，工具仍然
-兼容：没有顶层 `overlay` 段时，取第一个存在的资源段的包名，合并后的 APK 用它。
+旧 profile 把 `package` / `priority` 写在 `power_profile` 与 `display` 里，工具仍兼容：
+没有顶层 `overlay` 段时，取第一个资源段的 `priority`；`package` 仍优先用 profile 显式值，
+否则全部由 git 命名空间 + 机型 + 功能段推导。
 
 `probe` 把三类 overlay 资源合并成一组 change 打印，并另外列出 `ims` 与 `props`
 的属性变化；`--json` 里保留 `power_profile` / `display` / `fod` / `ims` / `props` 键，
@@ -402,15 +413,15 @@ BigKaka AGC 8.8 可切换 `0.6x / 1.0x / 2.6x` 三颗后摄并录制视频，手
 
 ## 实机验证
 
-刷入静态 overlay 后：
+刷入静态 overlay 后（`<owner>`/`<project>`/`<model>` 为 git 与 profile 推导值）：
 
 ```bash
-adb shell cmd overlay list | grep gsiadapt
-adb shell cmd overlay dump dev.gsiadapt.pd2172f | sed -n '/Mapping/,$p'
+adb shell cmd overlay list | grep io.github
+adb shell cmd overlay dump io.github.<owner>.<project>.overlay.power.<model> | sed -n '/Mapping/,$p'
 ```
 
-`Mapping` 里应同时出现 `xml/power_profile` 与 `integer-array/config_autoBrightnessLevels`
-等映射，说明两类资源都在同一个包里生效。
+`Mapping` 里应出现 `xml/power_profile` 映射，说明 power overlay 生效；display 与 fod
+分别在自己的包里生效。
 
 `display` 刷入后检查：
 
@@ -427,17 +438,15 @@ adb shell cat /sys/class/backlight/panel0-backlight/brightness
 adb shell settings put system screen_brightness_mode 1
 ```
 
-不刷机时可以用 `--runtime` 临时验证合并后的 overlay（`power` 部分已在 crDroid 12.12
-上验证通过）；`display` 覆盖的是 framework 的私有 `config_*` 资源，
-`targetName="public"` 的 runtime overlay 不一定能启用，完整验证以静态 overlay 为准。
+不刷机时可以用 `--runtime` 临时验证某个 overlay（以 power 为例，包名占位符同上）：
 
 ```bash
-./tools/gsi-adapt/gsi-adapt build ... --runtime --output ./runtime
-adb install -r ./runtime/dev.gsiadapt.pd2172f.runtime.apk
-adb shell cmd overlay enable --user 0 dev.gsiadapt.pd2172f.runtime
+./tools/gsi-adapt/gsi-adapt build ... --domain power --runtime --output ./runtime
+adb install -r ./runtime/io.github.<owner>.<project>.overlay.power.<model>.runtime.apk
+adb shell cmd overlay enable --user 0 io.github.<owner>.<project>.overlay.power.<model>.runtime
 # 停用并卸载
-adb shell cmd overlay disable --user 0 dev.gsiadapt.pd2172f.runtime
-adb uninstall dev.gsiadapt.pd2172f.runtime
+adb shell cmd overlay disable --user 0 io.github.<owner>.<project>.overlay.power.<model>.runtime
+adb uninstall io.github.<owner>.<project>.overlay.power.<model>.runtime
 ```
 
 注意：
