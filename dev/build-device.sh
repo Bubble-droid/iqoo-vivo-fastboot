@@ -156,7 +156,7 @@ done
 for value in "${skip_values[@]}"; do
   SKIP_LIST="${SKIP_LIST:+${SKIP_LIST},}${value}"
 done
-SKIP_LIST="${SKIP_LIST:-${SKIP_STEPS:-}}"
+SKIP_LIST="${SKIP_STEPS:-}${SKIP_LIST:+,${SKIP_LIST}}"
 
 SKIPPABLE_STEPS=(
   prepare-inputs
@@ -235,10 +235,10 @@ build-device: AVB key not found: $AVB_KEY
 ota2fastboot signs the images it rebuilds, so it needs a private key.
 Create one and keep it outside the repository:
 
-  mkdir -p "\$(dirname "$AVB_KEY")"
-  avbtool make_key --output "$AVB_KEY" --key_size 4096
+  ./dev/generate-keys.sh
 
-Or point AVB_KEY at an existing key.
+Or point AVB_KEY at an existing key (the tools sign with SHA256_RSA2048, so
+the key must be RSA 2048 bits).
 EOF
   exit 2
 fi

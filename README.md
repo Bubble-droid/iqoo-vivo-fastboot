@@ -339,12 +339,13 @@ OEM 修复：
 AVB 私钥与 APK 签名 keystore 都由 `dev/generate-keys.sh` 一次生成，放在 `$XDG_CONFIG_HOME/iqoo-vivo-fastboot/`（默认 `~/.config/iqoo-vivo-fastboot/`）：
 
 ```bash
-./dev/generate-keys.sh           # 只生成尚不存在的密钥
-./dev/generate-keys.sh --force   # 重新生成，旧密钥备份为 *.bak.<时间戳>
-./dev/generate-keys.sh --dry-run # 预览
+./dev/generate-keys.sh                # 只生成尚不存在的密钥
+./dev/generate-keys.sh --force        # 重新生成，旧密钥备份为 *.bak.<时间戳>
+./dev/generate-keys.sh --only avb     # 只重新生成 AVB 密钥（不动 keystore）
+./dev/generate-keys.sh --dry-run      # 预览
 ```
 
-规范信息（owner、project、model、DN）从 git 的 `user.name` 与 `remote.origin.url` 推导，也写进同目录的 `identity.txt`。AVB 用 RSA 4096 位（算法 `SHA256_RSA4096`）；APK keystore 用规范 DN（`CN=io.github.<owner>.<project>, O=<owner>, OU=<project>`）。可用 `--owner` / `--project` / `--model` / `--avb-bits` 覆盖。需要本机装有 `openssl`、`avbtool`、`keytool`。
+规范信息（owner、project、model、DN）从 git `remote.origin.url`（`user.name` 回退）与 profile 名推导，也写进同目录的 `identity.txt`。AVB 默认用 RSA 2048 位，与工具使用的 `SHA256_RSA2048` 匹配；APK keystore 用规范 DN（`CN=io.github.<owner>.<project>, O=<owner>, OU=<project>`）。可用 `--owner` / `--project` / `--model` / `--avb-bits` / `--only` 覆盖；`--avb-bits` 必须与签名算法一致（`SHA256_RSA2048` 对应 2048 位，`SHA256_RSA4096` 对应 4096 位），否则 `avbtool` 会报 key size 不匹配。需要本机装有 `openssl`、`avbtool`、`keytool`。
 
 密钥只需生成一次，之后所有构建都用同一把，否则新旧包不能混刷。私钥不要提交进仓库、不要外传；丢失后无法再给已刷入的自签系统追加签名，泄露则任何人都能给你的设备签系统镜像。换钥匙后必须把 `boot`、`dtbo`、`vendor_boot`、`vbmeta_system`、`vbmeta_vgc`、`vbmeta` 和 `super` 整套一起重刷。
 
