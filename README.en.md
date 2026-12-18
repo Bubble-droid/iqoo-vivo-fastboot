@@ -155,7 +155,7 @@ cd <repo>
 ./ota2fastboot.py /path/to/<full-ota>
 ```
 
-The package is written to `build/out/ota/<OTA name>-fastboot/` by default, where `<OTA name>` comes from the OTA metadata field `post-version`, not the source directory name. For example, `.firmwares/PD2171_A_12.0.20.11.W10.V000L1-update-full` maps to `build/PD2171_A_12.0.20.11.W10.V000L1-fastboot/`.
+The package is written to `build/out/fastboot/<OTA name>-fastboot/` by default, where `<OTA name>` comes from the OTA metadata field `post-version`, not the source directory name. For example, `.firmwares/PD2171_A_12.0.20.11.W10.V000L1-update-full` maps to `build/out/fastboot/PD2171_A_12.0.20.11.W10.V000L1-fastboot/`.
 
 By default the converter does **not** read a connected phone, so the same OTA and flags always produce the same `super.img`. Pass `--probe-device` to read the `super` size, OEM/VGC identity or devcfg type from the current phone:
 
@@ -176,7 +176,7 @@ After the build, flash with the scripts that match the package target.
 Linux / macOS package (the default, follows the build host):
 
 ```bash
-cd build/<OTA name>-fastboot
+cd build/out/fastboot/<OTA name>-fastboot
 chmod +x ./*.sh
 
 ./verify.sh       # verify manifest.sha256
@@ -203,7 +203,7 @@ After every partition is written and before the automatic reboot, the scripts as
 Linux / macOS package:
 
 ```text
-build/out/ota/<OTA name>-fastboot/
+build/out/fastboot/<OTA name>-fastboot/
 ├── README.md                 # package usage notes (Chinese)
 ├── package.env               # package title, model pattern, default OEM identity
 ├── flash.sh                  # default safe flash: no bootloader / storage / modem
@@ -232,7 +232,7 @@ build/out/ota/<OTA name>-fastboot/
 Windows package:
 
 ```text
-build/out/ota/<OTA name>-fastboot/
+build/out/fastboot/<OTA name>-fastboot/
 ├── README.md
 ├── package.env
 ├── flash.ps1 / flash.cmd                  # default safe flash
@@ -400,7 +400,7 @@ When diagnosing, note that vivo retail builds hide the IMEI from plain `adb shel
 | `--resume` | Keep an existing output directory and continue |
 | `--reuse-raw` | With `--resume`: skip extraction when a partition image already has the expected size |
 | `--reuse-super` | With `--resume`: skip `lpmake` when `super.img` matches |
-| `--keep-raw` | Keep intermediate images under `build/<name>/.raw/` |
+| `--keep-raw` | Keep intermediate images under `build/out/fastboot/<name>/.raw/` |
 | `--avb-key FILE` | PEM private key used to re-sign the AVB chain and recompute hashtrees for modified partitions; required unless `--keep-avb` is given |
 | `--keep-avb` | Keep the OTA AVB / dm-verity / force-encryption settings |
 | `--skip-fsck` / `--skip-avb` | Skip the corresponding check; not recommended |
@@ -469,7 +469,7 @@ Examples:
 ./ota2fastboot.py /path/to/<full-ota> \
     --gsi /path/to/gsi-directory-or-system.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/out/ota/<full-ota>-gsi-fastboot
+    --output build/out/fastboot/<full-ota>-gsi-fastboot
 ```
 
 - **Input**: a directory (reads `system.img` and `build.prop`) or a `system.img` file. The image may be sparse or raw; sparse images are expanded with `simg2img` and copied into the build directory, so the source GSI is never modified.
@@ -489,7 +489,7 @@ References: AOSP [GSI flashing requirements](https://source.android.com/setup/bu
 ./ota2fastboot.py /path/to/<full-ota> \
     --recovery /path/to/recovery-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/out/ota/<full-ota>-recovery-fastboot
+    --output build/out/fastboot/<full-ota>-recovery-fastboot
 ```
 
 - **Input**: `IMG` is a recovery image or a directory containing `recovery.img`. Sparse images are expanded with `simg2img`; the inputs are never modified.
@@ -507,7 +507,7 @@ boot images carrying a boot-time patch such as KernelSU:
 ./ota2fastboot.py /path/to/<full-ota> \
     --boot build/out/patches/boot-patch/boot-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/out/ota/<full-ota>-ksu-fastboot
+    --output build/out/fastboot/<full-ota>-ksu-fastboot
 ```
 
 - **Input**: `IMG` is a boot image or a directory containing `boot.img` or
@@ -598,7 +598,7 @@ Example:
 python3 -m ota2fastboot /path/to/<full-ota> \
     --overrides ./overrides \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/out/ota/<full-ota>-override-fastboot
+    --output build/out/fastboot/<full-ota>-override-fastboot
 ```
 
 Run with `--dry-run` first to inspect the override plan and partition list. Verify target paths and SELinux policy before flashing.
@@ -743,7 +743,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | --- | --- |
 | `build/input/<category>/` | Build inputs: OTA/GSI (`android/`), font, property snapshots and release assets. Prepared by `dev/prepare-inputs.sh`, git ignored |
 | `build/tmp/<category>/` | Scratch space for tool unpack/pack intermediates (`font-patch`, `recovery-patch`, `boot-patch`, `gsi-adapt`, `modules`, `ota2fastboot`), removed when done |
-| `build/out/ota/` | Default `ota2fastboot` fastboot package output |
+| `build/out/fastboot/` | Default `ota2fastboot` fastboot package output |
 | `build/out/patches/` | Images from recovery-patch / boot-patch; font-patch / gsi-adapt overrides go to `build/input/overrides/` as build input |
 | `build/out/modules/` | KernelSU module zips and Xposed APKs for manual installation |
 

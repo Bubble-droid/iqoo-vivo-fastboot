@@ -58,7 +58,7 @@ BOOT_DIR="$INPUT_DIR/boot-patch"
 OVERRIDES_DIR="${OVERRIDES_DIR:-$INPUT_DIR/overrides}"
 
 OTA_PACKAGE="${OTA_PACKAGE:-$OTA_DIR/$PACKAGE_NAME-update-full}"
-OUTPUT_DIR="${OUTPUT_DIR:-./build/out/ota/$PACKAGE_NAME-crdroid-13.1-gsi-gapps-fastboot}"
+OUTPUT_DIR="${OUTPUT_DIR:-./build/out/fastboot/$PACKAGE_NAME-crdroid-13.1-gsi-gapps-fastboot}"
 
 # Deliverables meant for manual installation or flashing live under build/out.
 RECOVERY_OUTPUT_DIR="${RECOVERY_OUTPUT_DIR:-./build/out/patches/recovery-patch}"

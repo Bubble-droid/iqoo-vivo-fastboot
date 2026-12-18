@@ -16,7 +16,7 @@
 #     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
 #     --tool \
 #       'font-patch --font ~/fonts/my-font.ttf --ota {package} --gsi {gsi} --output {overrides}' \
-#     --output ./build/out/ota/my-build
+#     --output ./build/out/fastboot/my-build
 #
 # Placeholders resolve to the values this build uses: {package}, {gsi},
 # {overrides}, {output}. Tools keep their own options, so add --dry-run there

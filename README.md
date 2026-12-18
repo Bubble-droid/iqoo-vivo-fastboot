@@ -155,7 +155,7 @@ cd <repo>
 ./ota2fastboot.py /path/to/<full-ota>
 ```
 
-默认输出到 `build/out/ota/<OTA 名称>-fastboot/`，其中 `<OTA 名称>` 取自 OTA 元数据的 `post-version`，而非来源目录名。例如 `.firmwares/PD2171_A_12.0.20.11.W10.V000L1-update-full` 对应 `build/PD2171_A_12.0.20.11.W10.V000L1-fastboot/`。
+默认输出到 `build/out/fastboot/<OTA 名称>-fastboot/`，其中 `<OTA 名称>` 取自 OTA 元数据的 `post-version`，而非来源目录名。例如 `.firmwares/PD2171_A_12.0.20.11.W10.V000L1-update-full` 对应 `build/out/fastboot/PD2171_A_12.0.20.11.W10.V000L1-fastboot/`。
 
 默认**不读取**已连接设备，产物只由 OTA 与命令行参数决定，因此同一个 OTA 重复构建得到相同的 `super.img`。需要按当前手机读取 `super` 大小、OEM/VGC 身份或 `devcfg` 类型时，显式加 `--probe-device`：
 
@@ -176,7 +176,7 @@ cd <repo>
 Linux / macOS 包（默认跟随制作系统）：
 
 ```bash
-cd build/<OTA 名称>-fastboot
+cd build/out/fastboot/<OTA 名称>-fastboot
 chmod +x ./*.sh
 
 ./verify.sh       # 校验 manifest.sha256
@@ -203,7 +203,7 @@ cd build\<OTA 名称>-fastboot
 Linux / macOS 包：
 
 ```text
-build/out/ota/<OTA 名称>-fastboot/
+build/out/fastboot/<OTA 名称>-fastboot/
 ├── README.md                 # 包内使用说明（中文）
 ├── package.env               # 包标题、机型匹配、默认 OEM 身份
 ├── flash.sh                  # 默认安全线刷：不写 bootloader / storage / modem
@@ -232,7 +232,7 @@ build/out/ota/<OTA 名称>-fastboot/
 Windows 包：
 
 ```text
-build/out/ota/<OTA 名称>-fastboot/
+build/out/fastboot/<OTA 名称>-fastboot/
 ├── README.md
 ├── package.env
 ├── flash.ps1 / flash.cmd                  # 默认安全线刷
@@ -400,7 +400,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 | `--resume` | 保留已有输出目录继续执行 |
 | `--reuse-raw` | 配合 `--resume`：分区镜像尺寸匹配时跳过解包 |
 | `--reuse-super` | 配合 `--resume`：`super.img` 匹配时跳过 `lpmake` |
-| `--keep-raw` | 保留 `build/<名>/.raw/` 下的中间镜像 |
+| `--keep-raw` | 保留 `build/out/fastboot/<名>/.raw/` 下的中间镜像 |
 | `--avb-key FILE` | PEM 私钥，用于重签 AVB 链并重算修改分区的 hashtree；未加 `--keep-avb` 时必填 |
 | `--keep-avb` | 保留 OTA 原始的 AVB / dm-verity / 强制加密设置 |
 | `--skip-fsck` / `--skip-avb` | 跳过对应校验，不建议 |
@@ -469,7 +469,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 ./ota2fastboot.py /path/to/<full-ota> \
     --gsi /path/to/gsi-directory-or-system.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/out/ota/<full-ota>-gsi-fastboot
+    --output build/out/fastboot/<full-ota>-gsi-fastboot
 ```
 
 - **输入形式**：目录（读取其中的 `system.img` 和 `build.prop`）或直接的 `system.img`。`system.img` 可以是 sparse 或 raw；sparse 会自动用 `simg2img` 展开，再复制进构建目录，不会改动原始 GSI。
@@ -489,7 +489,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 ./ota2fastboot.py /path/to/<full-ota> \
     --recovery /path/to/recovery-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/out/ota/<full-ota>-recovery-fastboot
+    --output build/out/fastboot/<full-ota>-recovery-fastboot
 ```
 
 - **输入形式**：`IMG` 可以是 recovery 镜像，也可以是包含 `recovery.img` 的目录。镜像可以是 sparse 或 raw；sparse 会自动用 `simg2img` 展开，不会改动原始文件。
@@ -507,7 +507,7 @@ AVB 重签只改动系统校验链，不涉及基带校准与 IMEI / MEID 存储
 ./ota2fastboot.py /path/to/<full-ota> \
     --boot build/out/patches/boot-patch/boot-patched.img \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/out/ota/<full-ota>-ksu-fastboot
+    --output build/out/fastboot/<full-ota>-ksu-fastboot
 ```
 
 - **输入形式**：`IMG` 可以是 boot 镜像，也可以是包含 `boot.img` 或
@@ -598,7 +598,7 @@ overrides/
 python3 -m ota2fastboot /path/to/<full-ota> \
     --overrides ./overrides \
     --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
-    --output build/out/ota/<full-ota>-override-fastboot
+    --output build/out/fastboot/<full-ota>-override-fastboot
 ```
 
 先加 `--dry-run` 检查覆盖计划和分区列表；写入、刷机前请自行确认目标路径和 SELinux 策略。
@@ -743,7 +743,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | --- | --- |
 | `build/input/<分类>/` | 构建输入：OTA/GSI（`android/`）、字体、属性快照、release 下载的资源。由 `dev/prepare-inputs.sh` 准备，git 忽略 |
 | `build/tmp/<分类>/` | 构建临时目录：各工具解包/打包中间产物（`font-patch`、`recovery-patch`、`boot-patch`、`gsi-adapt`、`modules`、`ota2fastboot`），结束即清理 |
-| `build/out/ota/` | `ota2fastboot` 默认生成的线刷包 |
+| `build/out/fastboot/` | `ota2fastboot` 默认生成的线刷包 |
 | `build/out/patches/` | recovery-patch / boot-patch 生成的镜像；font-patch / gsi-adapt 的 overrides 写入 `build/input/overrides/` 作为打包输入 |
 | `build/out/modules/` | 供用户手动安装的 KernelSU 模块 zip 与 Xposed APK |
 

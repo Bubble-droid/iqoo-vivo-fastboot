@@ -140,7 +140,7 @@ def _output_dir(args: argparse.Namespace, package: Path) -> tuple[Path, str]:
             raise ToolError("OTA metadata lacks post-version")
         if name in {".", ".."} or Path(name).name != name or "\0" in name:
             raise ToolError(f"invalid OTA post-version: {name!r}")
-        out = REPO_ROOT / "build" / "out" / "ota" / f"{name}-fastboot"
+        out = REPO_ROOT / "build" / "out" / "fastboot" / f"{name}-fastboot"
     out = out.resolve()
     try:
         display_out = out.relative_to(REPO_ROOT).as_posix()
