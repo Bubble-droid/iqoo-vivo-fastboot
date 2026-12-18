@@ -190,6 +190,9 @@ overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
     "properties": {
       "ro.vivo.os.version": "6.0",
       "persist.sys.phh.include_all_cameras": "true"
+    },
+    "restore": {               // 属性被写成这些值时，用 on property 触发器改回目标值
+      "persist.sys.phh.include_all_cameras": ["false"]
     }
   }
 }
@@ -375,10 +378,18 @@ IMS APN 仍 `CONNECTED`、通话正常，它只是额外挂一个 `requestNetwor
 | `ro.vivo.os.version` | `6.0` | vendor `libvivochihook.so` 的 `VivoGetNumCameras` 在该属性缺失时会强制暴露 2 个相机；写入原厂值后按实际多摄配置枚举 |
 | `persist.sys.phh.include_all_cameras` | `true` | PHH GSI `cameraserver` 跳过 `filterLogicalCameraIdsLocked`，暴露逻辑多摄与后置主摄/超广角/长焦 |
 
+PHH TrebleApp 启动时会按自己的 SharedPreferences 把
+`persist.sys.phh.include_all_cameras` 写成 `false`，而 `cameraserver` 的
+`getCameraIdList` 每次都重新读取该属性：实测开机约 30 秒后属性变回 `false`，
+`dumpsys media.camera` 显示 provider 有 25 个设备、但 normal/API1 可见只剩 22 个
+（ID 2/3/4 被过滤）。因此 profile 额外用 `restore` 写一个
+`on property:persist.sys.phh.include_all_cameras=false` 触发器，属性一被改写就立即
+`setprop` 回 `true`；目标值本身不会触发，不构成循环。
+
 实机临时验证（`resetprop -n` + `setprop`）已确认：`dumpsys media.camera` 从 2 个
 相机变为 25 个（0 主摄、1 前置、2 后置逻辑多摄、3 超广角、4 长焦，5–24 为 dummy），
 BigKaka AGC 8.8 可切换 `0.6x / 1.0x / 2.6x` 三颗后摄并录制视频，手动测试所有摄像头
-调用正常。静态 `product` init 脚本方案需随 GSI 重新构建/刷入后验证。
+调用正常。静态 `product` init 脚本与 `restore` 触发器需随 GSI 重新构建/刷入后验证。
 回滚：从 profile 删除 `props` 段或对应属性，重新构建 overrides。
 
 ## 不能修的部分

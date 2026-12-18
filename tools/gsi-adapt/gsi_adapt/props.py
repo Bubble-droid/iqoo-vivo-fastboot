@@ -9,6 +9,11 @@ initialize.
 
 ``init`` uses its direct ``setprop`` path in these scripts, so values are not
 written back to ``/data/property``; they are re-applied on every boot.
+
+Some properties are later rewritten by user-space apps (for example TrebleApp
+writes ``persist.sys.phh.include_all_cameras=false`` from its preferences at
+boot).  An optional ``restore`` map adds property triggers that set the
+configured target value again whenever a listed value is observed.
 """
 
 from __future__ import annotations
@@ -50,12 +55,70 @@ def read_properties(section: dict[str, Any], label: str) -> dict[str, str]:
     return result
 
 
+def read_restore(
+    section: dict[str, Any], label: str
+) -> list[tuple[str, str]]:
+    """Validate the optional ``restore`` map and return trigger pairs.
+
+    ``restore`` maps a property already present in ``properties`` to one or
+    more unwanted values.  The generated init script restores the configured
+    target value whenever the property is seen with one of those values.
+    """
+
+    props = read_properties(section, label)
+    restore = section.get("restore", {})
+    if not isinstance(restore, dict):
+        raise GsiAdaptError(f"{label} profile `restore` must be an object")
+    result: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for key, values in restore.items():
+        name = str(key)
+        if name not in props:
+            raise GsiAdaptError(
+                f"{label} restore property {name!r} is not in `properties`"
+            )
+        if isinstance(values, (str, int, float, bool)):
+            values = [values]
+        if not isinstance(values, list) or not values:
+            raise GsiAdaptError(
+                f"{label} restore for {name!r} needs a non-empty list"
+            )
+        for raw in values:
+            value = str(raw)
+            if (
+                not value
+                or any(char.isspace() for char in value)
+                or any(char in value for char in "*=\r\n")
+            ):
+                raise GsiAdaptError(
+                    f"invalid {label} restore value {value!r} for {name!r}"
+                )
+            if value == props[name]:
+                raise GsiAdaptError(
+                    f"{label} restore for {name!r} loops on value {value!r}"
+                )
+            pair = (name, value)
+            if pair not in seen:
+                seen.add(pair)
+                result.append(pair)
+    return result
+
+
 def render_init_rc(
     section: dict[str, Any], header: str, label: str
 ) -> str:
     lines = [header.rstrip(), "on load_persist_props_action"]
-    for key, value in read_properties(section, label).items():
+    props = read_properties(section, label)
+    for key, value in props.items():
         lines.append(f"    setprop {key} {value}")
+    for key, value in read_restore(section, label):
+        lines.extend(
+            [
+                "",
+                f"on property:{key}={value}",
+                f"    setprop {key} {props[key]}",
+            ]
+        )
     return "\n".join(lines) + "\n"
 
 

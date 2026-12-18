@@ -126,6 +126,9 @@
     "properties": {
       "ro.vivo.os.version": "6.0",
       "persist.sys.phh.include_all_cameras": "true"
+    },
+    "restore": {
+      "persist.sys.phh.include_all_cameras": ["false"]
     }
   }
 }

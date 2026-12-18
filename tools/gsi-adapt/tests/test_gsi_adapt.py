@@ -376,6 +376,10 @@ class ProfileTest(unittest.TestCase):
                 "persist.sys.phh.include_all_cameras": "true",
             },
         )
+        self.assertEqual(
+            props["restore"],
+            {"persist.sys.phh.include_all_cameras": ["false"]},
+        )
 
     def test_profile_rejects_other_gsi(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
@@ -500,6 +504,9 @@ class PropsTest(unittest.TestCase):
             "ro.vivo.os.version": "6.0",
             "persist.sys.phh.include_all_cameras": "true",
         },
+        "restore": {
+            "persist.sys.phh.include_all_cameras": ["false"],
+        },
     }
 
     def test_render_rc_sets_properties_before_hal(self) -> None:
@@ -510,6 +517,39 @@ class PropsTest(unittest.TestCase):
             "    setprop persist.sys.phh.include_all_cameras true", text
         )
         self.assertIn("before `class_start hal`", text)
+
+    def test_render_rc_restores_overwritten_property(self) -> None:
+        text = render_props_rc(self.SECTION)
+        self.assertIn(
+            "on property:persist.sys.phh.include_all_cameras=false\n"
+            "    setprop persist.sys.phh.include_all_cameras true\n",
+            text,
+        )
+
+    def test_render_rc_without_restore_has_no_triggers(self) -> None:
+        text = render_props_rc(
+            {"properties": {"ro.vivo.os.version": "6.0"}}
+        )
+        self.assertNotIn("on property:", text)
+
+    def test_restore_rejects_bad_entries(self) -> None:
+        base = {
+            "properties": {
+                "ro.vivo.os.version": "6.0",
+                "persist.sys.phh.include_all_cameras": "true",
+            }
+        }
+        bad_restores = [
+            "false",
+            {"missing": ["false"]},
+            {"persist.sys.phh.include_all_cameras": []},
+            {"persist.sys.phh.include_all_cameras": ["true"]},
+            {"persist.sys.phh.include_all_cameras": ["bad value"]},
+            {"persist.sys.phh.include_all_cameras": ["*"]},
+        ]
+        for restore in bad_restores:
+            with self.assertRaises(GsiAdaptError, msg=repr(restore)):
+                render_props_rc({**base, "restore": restore})
 
     def test_render_rc_rejects_unsafe_values(self) -> None:
         for name in ("bad name", "with=equals", ""):
@@ -694,6 +734,10 @@ class CliTest(unittest.TestCase):
             self.assertIn("setprop ro.vivo.os.version 6.0", text)
             self.assertIn(
                 "setprop persist.sys.phh.include_all_cameras true", text
+            )
+            self.assertIn(
+                "on property:persist.sys.phh.include_all_cameras=false",
+                text,
             )
             self.assertFalse((output / "product/overlay").exists())
 
