@@ -33,13 +33,14 @@ from .profile import (
     load_profile,
     read_props,
 )
+from .props import plan as plan_props
 from .rro import build_rro
 
 _PACKAGE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
 _RESOURCE_DOMAINS = ("power", "display", "fod")
 # ``power``, ``display`` and ``fod`` are accepted for compatibility, but all
 # build the same merged overlay APK.
-_ALL_DOMAINS = (*_RESOURCE_DOMAINS, "overlay", "ims")
+_ALL_DOMAINS = (*_RESOURCE_DOMAINS, "overlay", "ims", "props")
 _DEFAULT_KEYSTORE = (
     Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     / "iqoo-vivo-fastboot"
@@ -54,7 +55,7 @@ def _parser() -> argparse.ArgumentParser:
             "Adapt a GSI build to one device by generating files for "
             "`ota2fastboot --overrides DIR`. Supported content: one framework "
             "overlay APK (power profile, display brightness and UDFPS "
-            "geometry) plus the IMS stack."
+            "geometry), the IMS stack and product init properties."
         ),
     )
     parser.add_argument("--version", action="version", version=__version__)
@@ -93,7 +94,7 @@ def _parser() -> argparse.ArgumentParser:
             type=Path,
             help=(
                 "GSI framework-res.apk, also used as the aapt2 -I framework; "
-                "required unless every selected domain is `ims`"
+                "required unless every selected domain is `ims` or `props`"
             ),
         )
         child.add_argument(
@@ -123,7 +124,8 @@ def _parser() -> argparse.ArgumentParser:
         default="all",
         help=(
             "restrict the build; `power`/`display`/`fod`/`overlay` all produce "
-            "the same merged overlay APK, `ims` produces the IMS files "
+            "the same merged overlay APK, `ims` produces the IMS files, "
+            "`props` produces the product init property script "
             "(default: everything in the profile)"
         ),
     )
@@ -188,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace, log: Log) -> int:
     profile, _profile_dir = load_profile(args.profile)
-    want_overlay, want_ims = _selected_parts(
+    want_overlay, want_ims, want_props = _selected_parts(
         getattr(args, "domain", "all"), profile
     )
 
@@ -230,6 +232,8 @@ def _run(args: argparse.Namespace, log: Log) -> int:
         plans.append(_plan_overlay(profile, args))
     if want_ims:
         plans.append(_plan_ims(_section(profile, "ims"), args, props))
+    if want_props:
+        plans.append(_plan_props(_section(profile, "props"), args, props))
     for plan in plans:
         warnings.extend(plan.get("warnings", []))
     if args.dry_run:
@@ -240,8 +244,8 @@ def _run(args: argparse.Namespace, log: Log) -> int:
     sdks = profile.get("gsi", {}).get("sdks") or [36]
     target_sdk = int(sdks[0])
     for plan in plans:
-        if plan["kind"] == "ims":
-            plan["written"] = _write_ims(plan, args)
+        if plan["kind"] != "overlay":
+            plan["written"] = _write_files(plan, args)
             continue
         with tempfile.TemporaryDirectory(
             prefix=".gsi-adapt-", dir=args.output.parent
@@ -317,30 +321,36 @@ def _run(args: argparse.Namespace, log: Log) -> int:
 
 def _selected_parts(
     requested: str, profile: dict[str, Any]
-) -> tuple[bool, bool]:
-    """Return ``(want_overlay, want_ims)`` for the requested ``--domain``."""
+) -> tuple[bool, bool, bool]:
+    """Return ``(want_overlay, want_ims, want_props)`` for ``--domain``."""
 
     has_overlay = any(
         isinstance(profile.get(_section_name(domain)), dict)
         for domain in _RESOURCE_DOMAINS
     )
     has_ims = isinstance(profile.get("ims"), dict)
+    has_props = isinstance(profile.get("props"), dict)
     if requested == "all":
-        if not has_overlay and not has_ims:
+        if not has_overlay and not has_ims and not has_props:
             raise GsiAdaptError(
-                "profile has no power_profile, display, fod or ims section"
+                "profile has no power_profile, display, fod, ims or props "
+                "section"
             )
-        return has_overlay, has_ims
+        return has_overlay, has_ims, has_props
     if requested in _RESOURCE_DOMAINS or requested == "overlay":
         if not has_overlay:
             raise GsiAdaptError(
                 "profile has no power_profile, display or fod section"
             )
-        return True, False
+        return True, False, False
     if requested == "ims":
         if not has_ims:
             raise GsiAdaptError("profile has no ims section")
-        return False, True
+        return False, True, False
+    if requested == "props":
+        if not has_props:
+            raise GsiAdaptError("profile has no props section")
+        return False, False, True
     raise GsiAdaptError(f"unknown domain {requested!r}")
 
 
@@ -462,12 +472,9 @@ def _plan_overlay(
     }
 
 
-def _plan_ims(
-    section: dict[str, Any],
-    args: argparse.Namespace,
-    props: dict[str, str],
+def _plan_files(
+    domain: str, built: dict[str, Any], args: argparse.Namespace
 ) -> dict[str, Any]:
-    built = plan_ims(section, args.ims_apk, props)
     outputs = [
         {
             "relative": item["relative"],
@@ -478,12 +485,28 @@ def _plan_ims(
         for item in built["outputs"]
     ]
     return {
-        "kind": "ims",
-        "domain": "ims",
+        "kind": domain,
+        "domain": domain,
         "changes": built["changes"],
         "warnings": built["warnings"],
         "outputs": outputs,
     }
+
+
+def _plan_ims(
+    section: dict[str, Any],
+    args: argparse.Namespace,
+    props: dict[str, str],
+) -> dict[str, Any]:
+    return _plan_files("ims", plan_ims(section, args.ims_apk, props), args)
+
+
+def _plan_props(
+    section: dict[str, Any],
+    args: argparse.Namespace,
+    props: dict[str, str],
+) -> dict[str, Any]:
+    return _plan_files("props", plan_props(section, props), args)
 
 
 def _stale_overlays(output: Path, package: str) -> list[str]:
@@ -506,7 +529,7 @@ def _stale_overlays(output: Path, package: str) -> list[str]:
     return stale
 
 
-def _write_ims(plan: dict[str, Any], args: argparse.Namespace) -> list[dict[str, Any]]:
+def _write_files(plan: dict[str, Any], args: argparse.Namespace) -> list[dict[str, Any]]:
     written: list[dict[str, Any]] = []
     for item in plan["outputs"]:
         if item["text"] is not None:
@@ -575,6 +598,10 @@ def _print_probe(result: dict[str, Any], as_json: bool) -> None:
     print(f"ims changes: {len(ims_changes)}")
     for change in ims_changes:
         print(f"  {change['key']}: {change['current']} -> {change['target']}")
+    props_changes = result["props"]["changes"]
+    print(f"props changes: {len(props_changes)}")
+    for change in props_changes:
+        print(f"  {change['key']}: {change['current']} -> {change['target']}")
     battery = result.get("battery")
     if battery:
         print(
@@ -619,8 +646,8 @@ def _print_build_plan(
         return
     print(f"profile: {plan['profile']}")
     for item in plans:
-        if item["kind"] == "ims":
-            print(f"ims: outputs={len(item['outputs'])}")
+        if item["kind"] != "overlay":
+            print(f"{item['domain']}: outputs={len(item['outputs'])}")
         else:
             print(
                 f"{item['domain']}: package={item['package']} "

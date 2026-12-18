@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -24,6 +25,9 @@ from gsi_adapt.fod import diff as diff_fod  # noqa: E402
 from gsi_adapt.fod import validate as validate_fod  # noqa: E402
 from gsi_adapt.ims import diff as diff_ims  # noqa: E402
 from gsi_adapt.ims import plan, properties, render_rc  # noqa: E402
+from gsi_adapt.props import diff as diff_props  # noqa: E402
+from gsi_adapt.props import plan as plan_props  # noqa: E402
+from gsi_adapt.props import render_rc as render_props_rc  # noqa: E402
 from gsi_adapt.patch import write_bytes, write_overrides  # noqa: E402
 from gsi_adapt.power import (  # noqa: E402
     PowerProfile,
@@ -359,6 +363,20 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual(len(errors), 2)
 
+    def test_profile_has_camera_aux_properties(self) -> None:
+        profile, _ = load_profile("pd2172f-a16-crdroid")
+        props = profile["props"]
+        self.assertEqual(
+            props["init_rc"], "product/etc/init/gsi-adapt-camera.rc"
+        )
+        self.assertEqual(
+            props["properties"],
+            {
+                "ro.vivo.os.version": "6.0",
+                "persist.sys.phh.include_all_cameras": "true",
+            },
+        )
+
     def test_profile_rejects_other_gsi(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
         props = parse_props(PROPS)
@@ -473,6 +491,64 @@ class ImsTest(unittest.TestCase):
         keys = {change.key for change in changes}
         self.assertNotIn("persist.dbg.volte_avail_ovr", keys)
         self.assertIn("persist.dbg.wfc_avail_ovr", keys)
+
+
+class PropsTest(unittest.TestCase):
+    SECTION = {
+        "init_rc": "product/etc/init/gsi-adapt-camera.rc",
+        "properties": {
+            "ro.vivo.os.version": "6.0",
+            "persist.sys.phh.include_all_cameras": "true",
+        },
+    }
+
+    def test_render_rc_sets_properties_before_hal(self) -> None:
+        text = render_props_rc(self.SECTION)
+        self.assertIn("on load_persist_props_action", text)
+        self.assertIn("    setprop ro.vivo.os.version 6.0", text)
+        self.assertIn(
+            "    setprop persist.sys.phh.include_all_cameras true", text
+        )
+        self.assertIn("before `class_start hal`", text)
+
+    def test_render_rc_rejects_unsafe_values(self) -> None:
+        for name in ("bad name", "with=equals", ""):
+            with self.assertRaises(GsiAdaptError):
+                render_props_rc({"properties": {name: "1"}})
+        with self.assertRaises(GsiAdaptError):
+            render_props_rc({"properties": {"ro.a": "1\n2"}})
+        with self.assertRaises(GsiAdaptError):
+            render_props_rc({"properties": {}})
+
+    def test_plan_uses_profile_init_rc(self) -> None:
+        result = plan_props(self.SECTION, {})
+        self.assertEqual(len(result["outputs"]), 1)
+        self.assertEqual(
+            result["outputs"][0]["relative"],
+            "product/etc/init/gsi-adapt-camera.rc",
+        )
+        self.assertIsNone(result["outputs"][0]["path"])
+        self.assertEqual(
+            {change.key for change in result["changes"]},
+            {"ro.vivo.os.version", "persist.sys.phh.include_all_cameras"},
+        )
+
+    def test_plan_defaults_init_rc_and_skips_matching_props(self) -> None:
+        section = {"properties": {"ro.vivo.os.version": "6.0"}}
+        result = plan_props(section, {"ro.vivo.os.version": "6.0"})
+        self.assertEqual(
+            result["outputs"][0]["relative"],
+            "product/etc/init/gsi-adapt-props.rc",
+        )
+        self.assertEqual(result["changes"], [])
+
+    def test_diff_reports_only_changed_properties(self) -> None:
+        props = {"ro.vivo.os.version": "6.0"}
+        changes = diff_props(props, self.SECTION)
+        self.assertEqual(
+            [change.key for change in changes],
+            ["persist.sys.phh.include_all_cameras"],
+        )
 
 
 class OverlayPlanTest(unittest.TestCase):
@@ -591,6 +667,84 @@ class CliTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertFalse(output.exists())
             self.assertIn("battery.capacity", buffer.getvalue())
+
+    def test_props_domain_builds_without_framework(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            props = root / "props.txt"
+            props.write_text(PROPS, encoding="utf-8")
+            output = root / "overrides"
+            code = cli.main(
+                [
+                    "build",
+                    "--profile",
+                    "pd2172f-a16-crdroid",
+                    "--device-props",
+                    str(props),
+                    "--domain",
+                    "props",
+                    "--output",
+                    str(output),
+                ]
+            )
+            self.assertEqual(code, 0)
+            rc = output / "product/etc/init/gsi-adapt-camera.rc"
+            self.assertTrue(rc.is_file())
+            text = rc.read_text(encoding="utf-8")
+            self.assertIn("setprop ro.vivo.os.version 6.0", text)
+            self.assertIn(
+                "setprop persist.sys.phh.include_all_cameras true", text
+            )
+            self.assertFalse((output / "product/overlay").exists())
+
+    def test_probe_reports_props_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            props = root / "props.txt"
+            props.write_text(PROPS, encoding="utf-8")
+            framework = root / "framework-res.apk"
+            framework.write_bytes(b"stub")
+            buffer = io.StringIO()
+            with mock.patch(
+                "gsi_adapt.probe.read_power_profile", return_value=PowerProfile()
+            ):
+                with mock.patch(
+                    "gsi_adapt.probe.read_display_current",
+                    return_value=DISPLAY_CURRENT,
+                ):
+                    with mock.patch(
+                        "gsi_adapt.probe.read_fod_current",
+                        return_value=FOD_CURRENT,
+                    ):
+                        with contextlib.redirect_stdout(buffer):
+                            code = cli.main(
+                                [
+                                    "probe",
+                                    "--profile",
+                                    "pd2172f-a16-crdroid",
+                                    "--device-props",
+                                    str(props),
+                                    "--framework-res",
+                                    str(framework),
+                                    "--json",
+                                ]
+                            )
+            self.assertEqual(code, 0)
+            result = json.loads(buffer.getvalue())
+            self.assertEqual(
+                {change["key"] for change in result["props"]["changes"]},
+                {
+                    "ro.vivo.os.version",
+                    "persist.sys.phh.include_all_cameras",
+                },
+            )
+
+    def test_props_domain_rejects_missing_section(self) -> None:
+        profile, _ = load_profile("pd2172f-a16-crdroid")
+        profile = dict(profile)
+        profile.pop("props")
+        with self.assertRaises(GsiAdaptError):
+            cli._selected_parts("props", profile)
 
     def test_mismatch_fails_without_allow_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

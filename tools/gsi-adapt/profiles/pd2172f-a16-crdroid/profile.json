@@ -120,5 +120,12 @@
       "persist.dbg.wfc_avail_ovr": "1",
       "persist.dbg.allow_ims_off": "1"
     }
+  },
+  "props": {
+    "init_rc": "product/etc/init/gsi-adapt-camera.rc",
+    "properties": {
+      "ro.vivo.os.version": "6.0",
+      "persist.sys.phh.include_all_cameras": "true"
+    }
   }
 }

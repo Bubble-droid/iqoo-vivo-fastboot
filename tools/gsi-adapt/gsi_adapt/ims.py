@@ -31,6 +31,11 @@ from typing import Any
 
 from .changes import Change
 from .errors import GsiAdaptError
+from .props import (
+    diff_init_properties,
+    read_properties,
+    render_init_rc,
+)
 
 _BADGING_PACKAGE = re.compile(r"^package: name='(?P<name>[^']+)'", re.MULTILINE)
 _RC_HEADER = """\
@@ -65,39 +70,17 @@ def read_package_name(apk: Path) -> str:
 
 
 def properties(section: dict[str, Any]) -> dict[str, str]:
-    values = section.get("properties", {})
-    if not isinstance(values, dict) or not values:
-        raise GsiAdaptError("ims profile needs a non-empty `properties` object")
-    result: dict[str, str] = {}
-    for key, value in values.items():
-        name = str(key)
-        if not name or any(char.isspace() for char in name) or "=" in name:
-            raise GsiAdaptError(f"invalid IMS property name {name!r}")
-        text = str(value)
-        if "\n" in text or "\r" in text:
-            raise GsiAdaptError(f"invalid IMS property value for {name!r}")
-        result[name] = text
-    return result
+    return read_properties(section, "IMS")
 
 
 def diff(props: dict[str, str], section: dict[str, Any]) -> list[Change]:
     """Report the properties the init script will set."""
 
-    changes: list[Change] = []
-    for key, value in properties(section).items():
-        current = props.get(key) or "(unset)"
-        if current != value:
-            changes.append(
-                Change(key=key, kind="property", current=current, target=value)
-            )
-    return changes
+    return diff_init_properties(props, section, "IMS")
 
 
 def render_rc(section: dict[str, Any]) -> str:
-    lines = [_RC_HEADER, "on load_persist_props_action"]
-    for key, value in properties(section).items():
-        lines.append(f"    setprop {key} {value}")
-    return "\n".join(lines) + "\n"
+    return render_init_rc(section, _RC_HEADER, "IMS")
 
 
 def plan(

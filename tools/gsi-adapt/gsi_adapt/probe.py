@@ -14,6 +14,7 @@ from .fod import diff as diff_fod
 from .fod import read_current as read_fod_current
 from .ims import diff as diff_ims
 from .power import PowerProfile, format_value, read_power_profile
+from .props import diff as diff_props
 
 
 def diff_power_profile(
@@ -141,6 +142,10 @@ def probe(
     ims_changes: list[Change] = []
     if ims_section:
         ims_changes = diff_ims(props, ims_section)
+    props_section = profile.get("props", {})
+    props_changes: list[Change] = []
+    if props_section:
+        props_changes = diff_props(props, props_section)
     return {
         "profile": profile.get("name"),
         "device": {
@@ -168,6 +173,9 @@ def probe(
         },
         "ims": {
             "changes": [asdict(change) for change in ims_changes],
+        },
+        "props": {
+            "changes": [asdict(change) for change in props_changes],
         },
         "battery": battery,
         "warnings": warnings,

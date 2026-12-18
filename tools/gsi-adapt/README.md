@@ -4,7 +4,7 @@
 [`ota2fastboot --overrides`](../../README.md) 的目录。工具只读分析 GSI 与设备快照、
 只写 overrides，不直接修改镜像、GSI 或 OTA。
 
-当前有四类内容，产物只有一个 overlay APK：
+当前有五类内容，其中前三类资源合并进同一个 overlay APK：
 
 - `power_profile`：`framework-res` 的 `res/xml/power_profile.xml`。GSI 的该文件基本是
   AOSP 占位值，会让耗电统计、mAh 换算和“预计可用时间”严重失真。
@@ -15,6 +15,8 @@
 - `ims`：把高通 IMS 栈（`org.codeaurora.ims`）装进 `product`，并用一个 init 脚本
   预设 `persist.dbg.*`，让“4G Calling / VoLTE”开关一开机就在。APK 由
   `--ims-apk` 提供；仓库只通过 release `resources-v1` 分发，不提交进 git。
+- `props`：在 `product` 写一个 init 脚本，开机预设任意静态属性（如原厂
+  `ro.vivo.os.version=6.0` 与 PHH 多摄开关），供 vendor HAL 在初始化时读取。
 
 `power_profile`、`display` 与 `fod` 改的都是 `framework-res` 资源，合并进同一个 overlay
 APK（`dev.gsiadapt.pd2172f`），不再按 domain 拆成多个包：只装一个包、只启用一次，避免
@@ -117,7 +119,7 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
 
 `--framework-res` 必须是**该 GSI** 的 `framework-res.apk`：它同时作为
 `aapt2 link -I` 的 framework，用来保证 overlay 里的资源 ID 与目标一致。
-只构建 `--domain ims` 时不需要它。
+只构建 `--domain ims` 或 `--domain props` 时不需要它。
 
 ## 输出
 
@@ -127,7 +129,8 @@ overrides/
 │   └── dev.gsiadapt.pd2172f.apk
 ├── product/app/org.codeaurora.ims/
 │   └── org.codeaurora.ims.apk
-└── product/etc/init/gsi-adapt-ims.rc
+├── product/etc/init/gsi-adapt-ims.rc
+└── product/etc/init/gsi-adapt-camera.rc
 ```
 
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
@@ -135,7 +138,7 @@ overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
 
 `build --domain` 只保留一个开关的语义：`power`、`display`、`fod`、`overlay` 都构建同一个
 合并后的 overlay APK（四者等价，仅为兼容旧命令保留）；`ims` 只构建 IMS 文件；
-`all`（默认）构建 profile 里存在的全部内容。
+`props` 只构建静态属性 init 脚本；`all`（默认）构建 profile 里存在的全部内容。
 
 `--report FILE` 写一份 Markdown 报告（改了哪些键、当前值、目标值、警告）；
 `--json` 让 `probe` / `build --dry-run` 输出机器可读结果。
@@ -181,6 +184,13 @@ overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
     "apk_dir": "product/app",                                  // APK 落点
     "init_rc": "product/etc/init/gsi-adapt-ims.rc",            // 属性脚本落点
     "properties": { "persist.dbg.volte_avail_ovr": "1" }        // 开机 setprop
+  },
+  "props": {                   // 通用静态属性，不需要 overlay
+    "init_rc": "product/etc/init/gsi-adapt-camera.rc",
+    "properties": {
+      "ro.vivo.os.version": "6.0",
+      "persist.sys.phh.include_all_cameras": "true"
+    }
   }
 }
 ```
@@ -188,8 +198,9 @@ overlay 的包名、优先级由 profile 顶层的 `overlay` 段决定。
 旧 profile 把 `package` / `priority` 写在 `power_profile` 与 `display` 里，工具仍然
 兼容：没有顶层 `overlay` 段时，取第一个存在的资源段的包名，合并后的 APK 用它。
 
-`probe` 把三类资源合并成一组 change 打印；`--json` 里仍保留 `power_profile` /
-`display` / `fod` 三个键，方便按来源筛选。
+`probe` 把三类 overlay 资源合并成一组 change 打印，并另外列出 `ims` 与 `props`
+的属性变化；`--json` 里保留 `power_profile` / `display` / `fod` / `ims` / `props` 键，
+方便按来源筛选。
 
 合并规则：以 `--framework-res` 里的 `power_profile.xml` 为基线，先 `remove`，
 再写 `values` / `arrays`，最后整体重新生成 XML。GSI 独有的键会保留，不认识的
@@ -348,6 +359,27 @@ IMS APN 仍 `CONNECTED`、通话正常，它只是额外挂一个 `requestNetwor
 “Use the AOSP IMS stack” 与 CAF IMS 二选一：打开它会切到
 `/system/system_ext/priv-app/ImsStack`，`--ims-apk` 装的 CAF 栈就不再被使用。两者
 不要同时开。
+
+## props 的取值依据
+
+`props` 段用于 GSI 缺失、但原厂 system 或 vendor 属性中存在且 `init` 必须尽早设置的
+静态属性。它复用 IMS 的 `product/etc/init/*.rc` 机制：在
+`on load_persist_props_action` 执行 `setprop`，此时 `/data/property` 已读取完，
+系统 init 尚未执行 `on boot` 的 `class_start hal`，因此相机 provider 等 HAL 启动时
+已能读到目标值；`init` 直接写属性、不落回 `/data/property`，每次开机重新下发。
+
+当前 profile 预设两项相机辅助摄像头修复所需属性：
+
+| 属性 | 值 | 作用 |
+| --- | --- | --- |
+| `ro.vivo.os.version` | `6.0` | vendor `libvivochihook.so` 的 `VivoGetNumCameras` 在该属性缺失时会强制暴露 2 个相机；写入原厂值后按实际多摄配置枚举 |
+| `persist.sys.phh.include_all_cameras` | `true` | PHH GSI `cameraserver` 跳过 `filterLogicalCameraIdsLocked`，暴露逻辑多摄与后置主摄/超广角/长焦 |
+
+实机临时验证（`resetprop -n` + `setprop`）已确认：`dumpsys media.camera` 从 2 个
+相机变为 25 个（0 主摄、1 前置、2 后置逻辑多摄、3 超广角、4 长焦，5–24 为 dummy），
+BigKaka AGC 8.8 可切换 `0.6x / 1.0x / 2.6x` 三颗后摄并录制视频，手动测试所有摄像头
+调用正常。静态 `product` init 脚本方案需随 GSI 重新构建/刷入后验证。
+回滚：从 profile 删除 `props` 段或对应属性，重新构建 overrides。
 
 ## 不能修的部分
 
