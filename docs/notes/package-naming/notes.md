@@ -29,8 +29,8 @@
    - `build.sh` 用 `xposed_package` 生成包名与入口类，校验 Java `package` 声明一致；
    - 修改 `hook/*.java` 包声明与 brightness README；module id 不变。
 5. KernelSU：**不改** module id。id 是 KernelSU 安装目录与 Manager key，改动会使老用户模块失效、需手动迁移；id 限长 2..64，完整前缀超限；两模块 Java 用默认包、无 zygisk，无真正包名可改。
-6. `dev/generate-keys.sh`：一键生成 AVB 密钥（RSA 4096，`avb.pem` / `avb.avbpubkey`）与 APK keystore（`gsi-adapt.p12` + `.pass`，规范 DN `CN=io.github.<owner>.<project>, O=<owner>, OU=<project>`），写 `identity.txt`；旧密钥备份为 `*.bak.<时间戳>`，支持 `--dry-run` / `--force` / 覆盖参数。
-7. 实际重生成密钥：旧文件备份保留；新 AVB 公钥 sha1 `8d0c55f0…` 起多次生成，最终值见本机 `identity.txt`；keystore DN 已核实为规范值。
+6. `dev/generate-keys.sh`：一键生成 AVB 密钥（默认 RSA 2048，`avb.pem` / `avb.avbpubkey`）与 APK keystore（`gsi-adapt.p12` + `.pass`，规范 DN `CN=io.github.<owner>.<project>, O=<owner>, OU=<project>`），写 `identity.txt`（含 `avb_key_bits` 与公钥 sha256）；覆盖已有密钥前备份为 `*.bak.<时间戳>`，支持 `--dry-run` / `--force` / `--only avb|keystore|all` / 覆盖参数。
+7. 实际重生成密钥：keystore DN 已核实为规范值；AVB 公钥 sha256 与位宽记录在 `identity.txt`。AVB 默认 2048 位，与全链路使用的 `SHA256_RSA2048` 一致（见下方复查修正）。
 8. profile.json 重构：`overlay.resources` 放 `power_profile` / `display` / `fod`，`static` 放 `ims` / `props`；`load_profile` 的 `_normalize_layout()` 展开为扁平视图，旧扁平 profile 仍可用。
 9. 文档：根 README / README.en.md、tools/gsi-adapt/README.md、brightness README 同步新包名格式与密钥脚本。
 
@@ -45,6 +45,14 @@
 ## 风险与注意事项
 
 - 换 AVB 密钥后公钥摘要变化，**新旧包不能混刷**，必须重刷 boot / dtbo / vendor_boot / vbmeta_system / vbmeta_vgc / vbmeta / super 整套；A15 GSI 去加密旗后旧加密 userdata 无法挂载，实机刷入应清数据，且必须用 `fastboot erase userdata` 而非 `fastboot -w`（后者在 A15 bootloader 上会 bootloop）。本次未做实机刷机验证。
-- 换 APK keystore 后签名身份变化，已安装的 overlay / Xposed 模块升级会被系统拒绝，需卸载重装；`dev/generate-keys.sh --force` 已先备份旧 keystore 与密码。
+- 换 APK keystore 后签名身份变化，已安装的 overlay / Xposed 模块升级会被系统拒绝，需卸载重装；`dev/generate-keys.sh --force` 会在覆盖前备份旧 keystore 与密码。
 - Xposed Java 包声明是字面量，构建脚本会校验其与动态推导值一致；若改 git remote，需同步改 Java 源文件名与声明。
 - 旧扁平 profile 与新分组 profile 均可用；`overlay.package` 显式值优先于动态推导。
+
+## 复查修正（8e5f292..HEAD）
+
+- **AVB 密钥位宽回归**：`dev/generate-keys.sh` 初版默认 4096 位，但 `recovery-patch` profile、`boot-patch`、`ota2fastboot` 全部固定 `SHA256_RSA2048`，`avbtool add_hash_footer` 报 `Key is wrong size for algorithm ... SHA256_RSA2048`。已把脚本默认改为 2048 位，并重新生成 AVB 密钥（旧 4096 试生成版备份为 `*.bak.20261218-201946`，keystore 未动）。`--avb-bits` 必须与签名算法一致。
+- `identity.txt` 原先误把私钥文件哈希写成 `avb_public_key_sha256`，已改为哈希 `avb.avbpubkey`，并补 `avb_key_bits` 与 `avb_public_key`。
+- `--model` 帮助文本原称进入 DN，实际只记录在 `identity.txt` 与包名里，已更正；profile 路径改为自动发现而非写死。
+- `dev/build-device.sh` 缺密钥提示原建议生成 4096 位密钥，已改为指向 `dev/generate-keys.sh`；`SKIP_STEPS` 与 `--skip` 现在取并集而非二选一。
+- 验证：重新生成的 2048 位密钥下，`recovery-patch` 与 `boot-patch` 实跑签名成功；单测与 dry-run 通过。
