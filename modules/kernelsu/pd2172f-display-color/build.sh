@@ -14,6 +14,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 source "$HERE/../../common/build-lib.sh"
 
 STAGE_DIR="$MODULE_TMP_ROOT/pd2172f-display-color"
+module_cleanup_add "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
 
 build_dex_jar "$STAGE_DIR/displaycolor.jar" "$HERE/daemon/DisplayColor.java"

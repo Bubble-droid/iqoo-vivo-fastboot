@@ -33,6 +33,7 @@ grep -q "^package ${XPOSED_PACKAGE};$" "$HERE/hook/BatteryFix.java" ||
   module_die "Java package does not match $XPOSED_PACKAGE"
 
 BUILD_DIR="$MODULE_TMP_ROOT/pd2172f-battery"
+module_cleanup_add "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 
 XPOSED_STUBS="$MODULES_ROOT/common/libxposed-api-stubs"

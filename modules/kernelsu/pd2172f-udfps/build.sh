@@ -23,6 +23,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 source "$HERE/../../common/build-lib.sh"
 
 STAGE_DIR="$MODULE_TMP_ROOT/pd2172f-udfps"
+module_cleanup_add "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
 
 # --- locate the resource fetched by dev/prepare-inputs.sh --------------------

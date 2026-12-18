@@ -3,8 +3,9 @@
 #
 # Sources common to several module builds live in modules/common/. Each
 # module's build.sh sources this file, then calls build_dex_jar with its own
-# sources. Build scratch goes to build/tmp/modules/; installable artifacts go
-# to build/out/modules/. Nothing is written inside the module directories.
+# sources. Build scratch goes to build/tmp/modules/ and is removed on exit;
+# installable artifacts go to build/out/modules/. Nothing is written inside
+# the module directories.
 #
 # Usage (from a module build.sh):
 #   HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -24,6 +25,21 @@ MODULES_ROOT="$(dirname "$MODULES_LIB_DIR")"
 ROOT_DIR="$(dirname "$MODULES_ROOT")"
 MODULE_TMP_ROOT="$ROOT_DIR/build/tmp/modules"
 OUT_MODULES_ROOT="$ROOT_DIR/build/out/modules"
+
+# Build scratch registered here is removed when the build exits, whether it
+# succeeded or failed. Each module adds its own staging directory; build_dex_jar
+# adds its per-invocation javac/d8 directory.
+_MODULE_CLEANUP_DIRS=()
+module_cleanup_add() {
+  _MODULE_CLEANUP_DIRS+=("$1")
+}
+_module_cleanup() {
+  local dir
+  for dir in ${_MODULE_CLEANUP_DIRS[@]+"${_MODULE_CLEANUP_DIRS[@]}"}; do
+    [[ -n "$dir" ]] && rm -rf -- "$dir"
+  done
+}
+trap _module_cleanup EXIT
 
 D8="${D8:-d8}"
 JAVAC="${JAVAC:-javac}"
@@ -67,8 +83,7 @@ build_dex_jar() {
   mkdir -p "$MODULE_TMP_ROOT"
   local tmp
   tmp="$(mktemp -d "$MODULE_TMP_ROOT/dex-XXXXXX")"
-  MODULE_BUILD_TMP="$tmp"
-  trap 'rm -rf "$MODULE_BUILD_TMP"' EXIT
+  module_cleanup_add "$tmp"
   cp "$@" "$tmp/"
   (
     cd "$tmp"
