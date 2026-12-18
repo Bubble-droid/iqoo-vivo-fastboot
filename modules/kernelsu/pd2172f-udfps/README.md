@@ -45,7 +45,7 @@ HAL 的 `readEvent()` 因此永远等不到 sensor DOWN/UP，录入必定 59s `E
 
 ## 构建与安装
 
-`fpui.dex` 由 `dev/prepare-inputs.sh` 下载到 `resources/udfps-fix/`，
+`fpui.dex` 由 `dev/prepare-inputs.sh` 下载到 `build/input/udfps-fix/`，
 构建全程离线、不接设备。模块刷机后手动安装：
 
 ```sh
@@ -55,12 +55,8 @@ HAL 的 `readEvent()` 因此永远等不到 sensor DOWN/UP，录入必定 59s `E
 # 构建模块 dex
 D8=/path/to/android-sdk/build-tools/37.0.0/d8 modules/kernelsu/pd2172f-udfps/build.sh
 
-# 安装方式（二选一）：
-# 1) KernelSU Manager: 从本地安装本目录为模块
-# 2) 手动复制到模块目录后重启（adb push 需先落到 shell 可写目录再 su cp）：
-adb push . /data/local/tmp/pd2172f-mod/
-adb shell 'su -c "cp -r /data/local/tmp/pd2172f-mod/* /data/adb/modules/pd2172f_udfps_fix/ && chmod 755 /data/adb/modules/pd2172f_udfps_fix/service.sh"'
-adb reboot
+# 安装：
+# 用 KernelSU Manager -> Install from storage 安装 build/out/modules/kernelsu/ 下的 zip
 ```
 
 底包升级后需重新提取 `fpui.dex`、替换 release 资产 `fpui-dex-pd2172f-a15.dex`，

@@ -2,19 +2,21 @@
 # Build the PD2172F display color mode fix KernelSU module.
 #
 # Pure Java daemon (javac + d8), no firmware-derived inputs. Produces the dex
-# jar and an installable KernelSU module zip under resources/display-color-fix/.
+# jar and an installable KernelSU module zip under build/out/modules/kernelsu/
+# for manual installation; build intermediates live in build/tmp/modules/.
 #
 # Usage:
 #   modules/kernelsu/pd2172f-display-color/build.sh [--no-zip]
 
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-DEX_DIR="$HERE/dex"
-mkdir -p "$DEX_DIR"
 
 source "$HERE/../../common/build-lib.sh"
 
-build_dex_jar "$DEX_DIR/displaycolor.jar" "$HERE/daemon/DisplayColor.java"
+STAGE_DIR="$MODULE_TMP_ROOT/pd2172f-display-color"
+mkdir -p "$STAGE_DIR"
+
+build_dex_jar "$STAGE_DIR/displaycolor.jar" "$HERE/daemon/DisplayColor.java"
 
 NO_ZIP=0
 for a in "$@"; do
@@ -25,10 +27,11 @@ done
 
 if [ "$NO_ZIP" -eq 0 ]; then
   VERSION="$(sed -n 's/^version=//p' "$HERE/module.prop" | head -1)"
-  OUT_DIR="$ROOT_DIR/resources/display-color-fix"
+  OUT_DIR="${DISPLAY_COLOR_OUT_DIR:-$OUT_MODULES_ROOT/kernelsu}"
   mkdir -p "$OUT_DIR"
   ZIP="$OUT_DIR/pd2172f-display-color-${VERSION}.zip"
   pack_module_zip "$ZIP" "$HERE" \
-    module.prop service.sh README.md dex/displaycolor.jar
+    module.prop service.sh README.md \
+    "dex/displaycolor.jar=>$STAGE_DIR/displaycolor.jar"
   printf '  install via KernelSU Manager -> Install from storage\n'
 fi

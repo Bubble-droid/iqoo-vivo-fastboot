@@ -3,7 +3,8 @@
 #
 # Sources common to several module builds live in modules/common/. Each
 # module's build.sh sources this file, then calls build_dex_jar with its own
-# sources; nothing here writes outside the module directory.
+# sources. Build scratch goes to build/tmp/modules/; installable artifacts go
+# to build/out/modules/. Nothing is written inside the module directories.
 #
 # Usage (from a module build.sh):
 #   HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -14,10 +15,15 @@
 #   Compiles the sources with javac (Java 8 bytecode), dexes them with d8 and
 #   packs the classes.dex into a jar usable as CLASSPATH for app_process or
 #   as an Xposed module dex.
+#
+# pack_module_zip <output.zip> <module-dir> <file...>
+#   Each file is "rel" (source <module-dir>/rel) or "rel=>/abs/source".
 
 MODULES_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODULES_ROOT="$(dirname "$MODULES_LIB_DIR")"
 ROOT_DIR="$(dirname "$MODULES_ROOT")"
+MODULE_TMP_ROOT="$ROOT_DIR/build/tmp/modules"
+OUT_MODULES_ROOT="$ROOT_DIR/build/out/modules"
 
 D8="${D8:-d8}"
 JAVAC="${JAVAC:-javac}"
@@ -30,6 +36,19 @@ command -v "$JAVAC" >/dev/null || module_die "javac not found (install a JDK)"
 command -v "$D8" >/dev/null || module_die "d8 not found (install Android build-tools and set D8)"
 command -v "$AAPT2" >/dev/null || module_die "aapt2 not found (install Android build-tools and set AAPT2)"
 command -v "$APKSIGNER" >/dev/null || module_die "apksigner not found (install Android build-tools and set APKSIGNER)"
+
+# module_input_dir <category>
+# New build/input/<category> wins; legacy resources/<category> still works.
+module_input_dir() {
+  local category="$1"
+  local new="$ROOT_DIR/build/input/$category"
+  local legacy="$ROOT_DIR/resources/$category"
+  if [[ -d "$new" ]]; then
+    printf '%s\n' "$new"
+  else
+    printf '%s\n' "$legacy"
+  fi
+}
 
 # apksigner loads conscrypt's native library through System.loadLibrary().  JDK
 # 24+ warns about that restricted method unless native access is enabled; pass
@@ -45,18 +64,21 @@ apksigner_sign() {
 build_dex_jar() {
   local out="$1"
   shift
+  mkdir -p "$MODULE_TMP_ROOT"
   local tmp
-  tmp="$(mktemp -d)"
-  trap 'rm -rf "$MODULE_BUILD_TMP"' EXIT
+  tmp="$(mktemp -d "$MODULE_TMP_ROOT/dex-XXXXXX")"
   MODULE_BUILD_TMP="$tmp"
+  trap 'rm -rf "$MODULE_BUILD_TMP"' EXIT
   cp "$@" "$tmp/"
   (
     cd "$tmp"
     "$JAVAC" -source 8 -target 8 $(basename -- "$@") 2>/dev/null
     "$D8" --output . *.class 2>/dev/null
     python3 - "$out" <<'PY'
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], 'w') as z:
+import sys, zipfile, os
+out = sys.argv[1]
+os.makedirs(os.path.dirname(out) or '.', exist_ok=True)
+with zipfile.ZipFile(out, 'w') as z:
     z.write('classes.dex', 'classes.dex')
 PY
   )
@@ -64,20 +86,23 @@ PY
 }
 
 # pack_module_zip <output.zip> <module-dir> <file...>
-# Writes the given files (paths relative to module-dir) to a KernelSU/Xposed
-# module zip, failing loudly if one is missing.
+# A file is "rel" (source <module-dir>/rel) or "rel=>/abs/source".
 pack_module_zip() {
   local out="$1" dir="$2"
   shift 2
+  mkdir -p "$(dirname "$out")"
   python3 - "$out" "$dir" "$@" <<'PY'
 import sys, zipfile, os
 out, here, files = sys.argv[1], sys.argv[2], sys.argv[3:]
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-    for rel in files:
-        p = os.path.join(here, rel)
-        if not os.path.isfile(p):
-            raise SystemExit("missing module file: " + p)
-        z.write(p, rel)
+    for item in files:
+        if '=>' in item:
+            rel, source = item.split('=>', 1)
+        else:
+            rel, source = item, os.path.join(here, item)
+        if not os.path.isfile(source):
+            raise SystemExit("missing module file: " + source)
+        z.write(source, rel)
 PY
   printf 'packaged %s\n' "$out"
 }
