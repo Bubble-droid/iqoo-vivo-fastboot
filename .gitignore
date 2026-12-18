@@ -2,7 +2,7 @@
 __pycache__
 *.py[cod]
 
-# Build outputs: generated fastboot packages and Python packaging artifacts
+# Generated inputs, scratch files and outputs
 /build
 /dist
 /*.egg-info/
@@ -13,12 +13,6 @@ __pycache__
 /.firmwares
 /.references
 /.worktrees
-/overrides
 
-# Downloaded/derived build inputs and module artifacts
-/resources
-
-# Artifacts from older package layouts (not used by this project)
-/firmware-update
-/oem.txt
-/device-info.txt
+# Local release mirror inputs (uploaded as a single archive, not stored in git)
+/releases/*/assets/

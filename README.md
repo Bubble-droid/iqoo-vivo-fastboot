@@ -744,7 +744,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `build/input/<分类>/` | 构建输入：OTA/GSI（`android/`）、字体、属性快照、release 下载的资源。由 `dev/prepare-inputs.sh` 准备，git 忽略 |
 | `build/tmp/<分类>/` | 构建临时目录：各工具解包/打包中间产物（`font-patch`、`recovery-patch`、`boot-patch`、`gsi-adapt`、`modules`、`ota2fastboot`），结束即清理 |
 | `build/out/ota/` | `ota2fastboot` 默认生成的线刷包 |
-| `build/out/patches/` | font-patch / gsi-adapt / recovery-patch / boot-patch 的产物 |
+| `build/out/patches/` | recovery-patch / boot-patch 生成的镜像；font-patch / gsi-adapt 的 overrides 写入 `build/input/overrides/` 作为打包输入 |
 | `build/out/modules/` | 供用户手动安装的 KernelSU 模块 zip 与 Xposed APK |
 
 `resources-v1` release 只提供一个 `resources-v1.tar.gz`：包内路径以项目根为基准，下载后在仓库根目录解压即落入 `build/input/...`。`dev/prepare-inputs.sh` 会自动下载、校验包及成员摘要并按需放入输入目录。旧的 `resources/`、`.android/` 与 `build/<包名>/` 路径仍作兼容回退，但新流程不再写入它们。

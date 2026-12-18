@@ -39,7 +39,7 @@ overrides，不直接修改镜像、GSI 或 OTA。
 ./tools/font-patch/font-patch \
   --font ~/fonts/my-font.ttf \
   --source path/to/extracted-gsi \
-  --output build/out/patches/overrides \
+  --output build/input/overrides \
   --dry-run
 
 # 2. 与转换器一致：GSI 的 system + 官方 OTA 的 product/system_ext
@@ -47,12 +47,12 @@ overrides，不直接修改镜像、GSI 或 OTA。
   --font ~/fonts/my-font.ttf \
   --ota path/to/PD2172F-...-update-full \
   --gsi path/to/gsi.img \
-  --output build/out/patches/overrides
+  --output build/input/overrides
 
 # 3. 交给转换器
 python3 -m ota2fastboot path/to/PD2172F-...-update-full \
   --gsi path/to/gsi.img \
-  --overrides build/out/patches/overrides \
+  --overrides build/input/overrides \
   --avb-key ~/.config/iqoo-vivo-fastboot/avb.pem \
   --output ./out/PD2172F-...-with-font
 ```
@@ -224,7 +224,7 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 ./tools/font-patch/font-patch \
   --font path/to/font.ttf \
   --source path/to/extracted-gsi \
-  --output build/out/patches/overrides-gsi \
+  --output build/input/overrides-gsi \
   --dry-run --json
 ```
 

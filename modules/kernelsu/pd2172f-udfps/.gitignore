@@ -1,6 +1,0 @@
-# Firmware-derived and generated files; build them with ./build.sh
-dex/fpui.dex
-dex/autoenroll.jar
-daemon.pid
-daemon.log
-daemon.log.1

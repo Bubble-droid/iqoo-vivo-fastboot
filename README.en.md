@@ -744,7 +744,7 @@ $env:SKIP_MODEL_CHECK = "1"
 | `build/input/<category>/` | Build inputs: OTA/GSI (`android/`), font, property snapshots and release assets. Prepared by `dev/prepare-inputs.sh`, git ignored |
 | `build/tmp/<category>/` | Scratch space for tool unpack/pack intermediates (`font-patch`, `recovery-patch`, `boot-patch`, `gsi-adapt`, `modules`, `ota2fastboot`), removed when done |
 | `build/out/ota/` | Default `ota2fastboot` fastboot package output |
-| `build/out/patches/` | Outputs of font-patch / gsi-adapt / recovery-patch / boot-patch |
+| `build/out/patches/` | Images from recovery-patch / boot-patch; font-patch / gsi-adapt overrides go to `build/input/overrides/` as build input |
 | `build/out/modules/` | KernelSU module zips and Xposed APKs for manual installation |
 
 The `resources-v1` release publishes a single `resources-v1.tar.gz`. Its members are rooted at the project directory, so extracting it at the repository root lands in `build/input/...`. `dev/prepare-inputs.sh` downloads it, verifies the archive and member digests, and stages only missing inputs. Legacy `resources/`, `.android/` and `build/<package>/` paths remain as fallbacks but new flows no longer write to them.

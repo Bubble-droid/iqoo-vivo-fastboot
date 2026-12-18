@@ -53,8 +53,9 @@ ADAPT_DIR="$INPUT_DIR/gsi-adapt"
 RECOVERY_DIR="$INPUT_DIR/recovery-patch"
 BOOT_DIR="$INPUT_DIR/boot-patch"
 # font-patch and gsi-adapt both write overrides here; ota2fastboot reads the
-# combined tree via --overrides. This is a generated patch, not a user input.
-OVERRIDES_DIR="${OVERRIDES_DIR:-build/out/patches/overrides}"
+# combined tree via --overrides. It is an input to the final build, not a
+# user-facing deliverable.
+OVERRIDES_DIR="${OVERRIDES_DIR:-$INPUT_DIR/overrides}"
 
 OTA_PACKAGE="${OTA_PACKAGE:-$OTA_DIR/$PACKAGE_NAME-update-full}"
 OUTPUT_DIR="${OUTPUT_DIR:-./build/out/ota/$PACKAGE_NAME-crdroid-13.1-gsi-gapps-fastboot}"
