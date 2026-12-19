@@ -1,5 +1,8 @@
 # font-patch 设备来源与 Magisk / KernelSU 字体模块
 
+> 后续任务已改为紧凑模块（单字体 + 安装时硬链接 + 开机校验换字体），见
+> [font-patch 紧凑模块与开机字体更换](../font-module-slim/notes.md)。
+
 日期：2026-12-19
 状态：实现、单测与只读真机端到端验证完成。
 目标目录：`tools/font-patch/`

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import posixpath
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -888,7 +889,7 @@ class ModuleTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
 
-    def _plan(self, custom=None):
+    def _plan(self, custom=None, ttc_mode="wrap"):
         source = device_source_from_fixture(self.fixture.root)
         self.addCleanup(source.close)
         return make_plan(
@@ -896,7 +897,7 @@ class ModuleTest(unittest.TestCase):
             custom=custom or self.custom,
             custom_path=self.root / "custom.ttf",
             scope="main",
-            ttc_mode="wrap",
+            ttc_mode=ttc_mode,
             include=[],
             exclude=[],
             name_clone=False,
@@ -928,18 +929,43 @@ class ModuleTest(unittest.TestCase):
             module_plan.prefixes,
             {"system": "system", "product": "system/product"},
         )
-        paths = {entry.logical: entry.path for entry in module_plan.entries}
+        config_paths = {
+            entry.logical: entry.path for entry in module_plan.configs
+        }
+        target_paths = {
+            entry.logical: entry.path for entry in module_plan.targets
+        }
         self.assertEqual(
-            paths["system/fonts/Roboto-Regular.ttf"],
+            target_paths["system/fonts/Roboto-Regular.ttf"],
             "system/fonts/Roboto-Regular.ttf",
         )
         self.assertEqual(
-            paths["product/fonts/GoogleSans-Regular.ttf"],
+            target_paths["product/fonts/GoogleSans-Regular.ttf"],
             "system/product/fonts/GoogleSans-Regular.ttf",
         )
         self.assertEqual(
-            paths["product/etc/fonts_customization.xml"],
+            config_paths["product/etc/fonts_customization.xml"],
             "system/product/etc/fonts_customization.xml",
+        )
+        self.assertEqual(
+            module_plan.font.logical, "system/fonts/NotoSansCJK-Regular.ttc"
+        )
+        self.assertEqual(module_plan.font.path, "font-patch.ttc")
+        self.assertEqual(
+            module_plan.font_list.decode().splitlines(),
+            sorted(target.path for target in module_plan.targets),
+        )
+        self.assertIn(
+            'ln "$font_src" "$dest"',
+            module_plan.installer.decode(),
+        )
+        self.assertIn(
+            "sha256_file",
+            module_plan.boot_script.decode(),
+        )
+        self.assertIn(
+            "link_font_targets",
+            module_plan.boot_script.decode(),
         )
         self.assertIn("id=custom_id-1\n", module_plan.module_prop.decode())
         self.assertIn(
@@ -952,6 +978,13 @@ class ModuleTest(unittest.TestCase):
         self.assertIn("Magisk", readme)
         self.assertIn("KernelSU", readme)
         self.assertIn("/system/product", readme)
+        self.assertIn("customize.sh", readme)
+        self.assertIn("post-fs-data.sh", readme)
+        self.assertIn("fonts.list", readme)
+        self.assertIn("font.sha256", readme)
+        self.assertIn("硬链接", readme)
+        self.assertIn("更换字体", readme)
+        self.assertIn("font-patch.ttc", readme)
         self.assertNotIn("<owner>", readme)
         dry = module_plan.as_dict(True)
         self.assertTrue(dry["dry_run"])
@@ -959,10 +992,20 @@ class ModuleTest(unittest.TestCase):
         self.assertEqual(
             dry["partitions"], {"product": "/system/product", "system": "/system"}
         )
+        self.assertEqual(dry["font"]["path"], "font-patch.ttc")
+        self.assertEqual(
+            {item["path"] for item in dry["targets"]},
+            set(target_paths.values()),
+        )
         planned = {item["path"] for item in dry["files"]}
         self.assertEqual(planned, set(module_plan.planned_paths()))
         self.assertIn("module.prop", planned)
         self.assertIn("README.md", planned)
+        self.assertIn("customize.sh", planned)
+        self.assertIn("post-fs-data.sh", planned)
+        self.assertIn("fonts.list", planned)
+        self.assertIn("font-patch.ttc", planned)
+        self.assertNotIn("system/fonts/Roboto-Regular.ttf", planned)
 
     def test_write_module_zip_and_force(self) -> None:
         import hashlib
@@ -990,21 +1033,126 @@ class ModuleTest(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             self.assertEqual(archive.read("module.prop"), module_plan.module_prop)
             self.assertEqual(archive.read("README.md"), module_plan.readme)
-            for entry in module_plan.entries:
+            self.assertEqual(archive.read("customize.sh"), module_plan.installer)
+            self.assertEqual(
+                archive.read("post-fs-data.sh"), module_plan.boot_script
+            )
+            self.assertEqual(archive.read("fonts.list"), module_plan.font_list)
+            for script_name in ("customize.sh", "post-fs-data.sh"):
+                self.assertEqual(
+                    (archive.getinfo(script_name).external_attr >> 16) & 0o777,
+                    0o755,
+                )
+            font_data = archive.read(module_plan.font.path)
+            self.assertEqual(
+                font_data, (output / module_plan.font.logical).read_bytes()
+            )
+            self.assertEqual(
+                read_font_revision(font_data), MAX_FONT_REVISION
+            )
+            self.assertGreaterEqual(len(parse_faces(font_data)), 2)
+            font_entries = [
+                name
+                for name in names
+                if name.lower().endswith((".ttf", ".otf", ".ttc"))
+            ]
+            self.assertEqual(font_entries, [module_plan.font.path])
+            for entry in module_plan.configs:
                 self.assertEqual(
                     archive.read(entry.path),
                     (output / entry.logical).read_bytes(),
                 )
-                if entry.path.lower().endswith((".ttf", ".otf", ".ttc")):
-                    self.assertEqual(
-                        read_font_revision(archive.read(entry.path)),
-                        MAX_FONT_REVISION,
-                    )
+            for target_entry in module_plan.targets:
+                self.assertNotIn(target_entry.path, names)
         payload = result.as_dict()
         self.assertFalse(payload["dry_run"])
         self.assertEqual(payload["sha256"], result.sha256)
-        self.assertEqual(len(payload["files"]), len(module_plan.entries) + 2)
+        self.assertEqual(
+            len(payload["files"]), len(module_plan.planned_paths())
+        )
         self.assertTrue(all(item["sha256"] for item in payload["files"]))
+
+        # Simulate Magisk / KernelSU running customize.sh with MODPATH set.
+        install_dir = self.root / "installed-module"
+        install_dir.mkdir()
+        with zipfile.ZipFile(target) as archive:
+            for name in (
+                "customize.sh",
+                "post-fs-data.sh",
+                "fonts.list",
+                module_plan.font.path,
+            ):
+                destination = install_dir / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(archive.read(name))
+        shell = shutil.which("sh")
+        if shell:
+            env = {**os.environ, "MODPATH": str(install_dir)}
+            proc = subprocess.run(
+                [shell, str(install_dir / "customize.sh")],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn(
+                f"created {len(module_plan.targets)} font hardlink(s)",
+                proc.stdout,
+            )
+            source_font = install_dir / module_plan.font.path
+            source_inode = source_font.stat().st_ino
+            for target_entry in module_plan.targets:
+                installed = install_dir / target_entry.path
+                self.assertTrue(installed.is_file(), target_entry.path)
+                self.assertEqual(installed.stat().st_ino, source_inode)
+                self.assertEqual(installed.read_bytes(), font_data)
+            checksum_file = install_dir / "font.sha256"
+            self.assertEqual(
+                checksum_file.read_text().strip(),
+                hashlib.sha256(font_data).hexdigest(),
+            )
+
+            # Unchanged packaged font: post-fs-data.sh leaves links untouched.
+            boot_env = {
+                key: value
+                for key, value in os.environ.items()
+                if key != "MODDIR"
+            }
+            first_target = install_dir / module_plan.targets[0].path
+            inode_before = first_target.stat().st_ino
+            proc = subprocess.run(
+                [shell, str(install_dir / "post-fs-data.sh")],
+                env=boot_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(first_target.stat().st_ino, inode_before)
+
+            # Replace the single packaged font by rename, breaking hardlinks.
+            new_data = make_font("Replacement")
+            replacement = install_dir / "replacement.tmp"
+            replacement.write_bytes(new_data)
+            os.replace(replacement, source_font)
+            first_target.unlink()
+            proc = subprocess.run(
+                [shell, str(install_dir / "post-fs-data.sh")],
+                env=boot_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            new_inode = source_font.stat().st_ino
+            self.assertNotEqual(new_inode, source_inode)
+            for target_entry in module_plan.targets:
+                installed = install_dir / target_entry.path
+                self.assertTrue(installed.is_file(), target_entry.path)
+                self.assertEqual(installed.stat().st_ino, new_inode)
+                self.assertEqual(installed.read_bytes(), new_data)
+            self.assertEqual(
+                checksum_file.read_text().strip(),
+                hashlib.sha256(new_data).hexdigest(),
+            )
 
         with self.assertRaises(FontPatchError) as context:
             module_module.write_module(
@@ -1015,6 +1163,29 @@ class ModuleTest(unittest.TestCase):
             module_plan, output, report, force=True, log=_EMPTY_LOG
         )
         self.assertEqual(result_again.sha256, result.sha256)
+
+    def test_module_ttc_reference_packages_single_sfnt(self) -> None:
+        plan = self._plan(ttc_mode="reference")
+        module_plan = self._module_plan(plan)
+        self.assertEqual(module_plan.font.path, "font-patch.ttf")
+        target_logicals = {target.logical for target in module_plan.targets}
+        self.assertIn("system/fonts/NotoSansCJK-Regular.ttf", target_logicals)
+        self.assertFalse(any(item.endswith(".ttc") for item in target_logicals))
+        output = self.root / "overrides-reference"
+        report = write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        module_module.write_module(
+            module_plan, output, report, force=False, log=_EMPTY_LOG
+        )
+        with zipfile.ZipFile(module_plan.target) as archive:
+            font_entries = [
+                name
+                for name in archive.namelist()
+                if name.lower().endswith((".ttf", ".otf", ".ttc"))
+            ]
+            self.assertEqual(font_entries, ["font-patch.ttf"])
+            data = archive.read("font-patch.ttf")
+            self.assertEqual(read_font_revision(data), MAX_FONT_REVISION)
+            self.assertEqual(len(parse_faces(data)), 1)
 
     def test_write_module_rejects_mismatched_or_changed_overrides(self) -> None:
         from font_patch.patch import WriteReport
@@ -1083,6 +1254,11 @@ class ModuleTest(unittest.TestCase):
         with self.assertRaises(FontPatchError) as context:
             self._module_plan(owner_plan)
         self.assertIn("<owner>", str(context.exception))
+        clone_plan = self._plan()
+        clone_plan.name_clone = True
+        with self.assertRaises(FontPatchError) as context:
+            self._module_plan(clone_plan)
+        self.assertIn("--name-clone", str(context.exception))
         plan.source.device = None
         with self.assertRaises(FontPatchError) as context:
             self._module_plan(plan)
@@ -1242,6 +1418,10 @@ class CliDeviceTest(unittest.TestCase):
                 "--module-zip requires --from-device",
             ),
             (
+                ["--from-device", "--name-clone", "--module-zip", str(self.module_zip)],
+                "cannot be combined with --name-clone",
+            ),
+            (
                 ["--from-device", "--module-id", "foo"],
                 "require --module-zip",
             ),
@@ -1329,8 +1509,15 @@ class CliDeviceTest(unittest.TestCase):
         paths = {item["path"] for item in module["files"]}
         self.assertIn("module.prop", paths)
         self.assertIn("README.md", paths)
+        self.assertIn("customize.sh", paths)
+        self.assertIn("post-fs-data.sh", paths)
+        self.assertIn("fonts.list", paths)
+        self.assertIn("font-patch.ttc", paths)
         self.assertIn("system/product/etc/fonts_customization.xml", paths)
-        self.assertIn("system/product/fonts/GoogleSans-Regular.ttf", paths)
+        self.assertNotIn("system/product/fonts/GoogleSans-Regular.ttf", paths)
+        target_paths = {item["path"] for item in module["targets"]}
+        self.assertIn("system/product/fonts/GoogleSans-Regular.ttf", target_paths)
+        self.assertEqual(module["font"]["path"], "font-patch.ttc")
         self.assertFalse(any(path.startswith("product/") for path in paths))
         self.assertFalse(self.output.exists())
         self.assertFalse(self.module_zip.exists())
@@ -1386,13 +1573,24 @@ class CliDeviceTest(unittest.TestCase):
             self.assertEqual(names[:2], ["module.prop", "README.md"])
             self.assertEqual(set(names), set(module_files))
             self.assertIsNone(archive.testzip())
+            font_path = payload["module"]["font"]["path"]
+            root_names = {
+                "module.prop",
+                "README.md",
+                "customize.sh",
+                "post-fs-data.sh",
+                "fonts.list",
+                font_path,
+            }
             self.assertTrue(
-                all(
-                    name in ("module.prop", "README.md")
-                    or name.startswith("system/")
-                    for name in names
-                )
+                all(name in root_names or name.startswith("system/") for name in names)
             )
+            font_entries = [
+                name
+                for name in names
+                if name.lower().endswith((".ttf", ".otf", ".ttc"))
+            ]
+            self.assertEqual(font_entries, [font_path])
             prop = archive.read("module.prop").decode("utf-8")
             self.assertIn("id=fontpatch_2022\n", prop)
             self.assertIn("name=Font Patch: Porsche (I2022)\n", prop)
@@ -1407,6 +1605,11 @@ class CliDeviceTest(unittest.TestCase):
             self.assertIn("Magisk", readme)
             self.assertIn("KernelSU", readme)
             self.assertIn("/system/product", readme)
+            self.assertIn("customize.sh", readme)
+            self.assertIn("post-fs-data.sh", readme)
+            self.assertIn("fonts.list", readme)
+            self.assertIn("font.sha256", readme)
+            self.assertIn("硬链接", readme)
             self.assertNotIn("<owner>", readme)
             self.assertNotIn(serial, readme)
             self.assertIn(
@@ -1443,7 +1646,19 @@ class CliDeviceTest(unittest.TestCase):
                     item["sha256"],
                 )
             self.assertIn(
+                "system/product/fonts/GoogleSans-Regular.ttf",
+                archive.read("fonts.list").decode("utf-8").splitlines(),
+            )
+            self.assertNotIn(
                 "system/product/fonts/GoogleSans-Regular.ttf", names
+            )
+            self.assertIn(
+                'ln "$font_src" "$dest"',
+                archive.read("customize.sh").decode("utf-8"),
+            )
+            self.assertIn(
+                "post-fs-data.sh",
+                archive.read("README.md").decode("utf-8"),
             )
         # Existing module zip is only replaced with --force.
         self.module_zip.write_bytes(b"existing")

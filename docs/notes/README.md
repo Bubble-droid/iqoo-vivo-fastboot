@@ -28,3 +28,4 @@
 | [包名规范化、按功能拆 overlay 与本地密钥重建](package-naming/notes.md) | 2026-12-18 | 包名规范化、overlay 拆分与本地密钥 |
 | [原厂系统分区属性对比与 gsi-adapt 适配](system-props/notes.md) | 2026-12-19 | 原厂属性差异筛选与 WFD、数据模式、默认网络模式适配 |
 | [font-patch 设备来源与 Magisk / KernelSU 字体模块](font-device-module/notes.md) | 2026-12-19 | 从已连接设备只读生成 overrides 与 Magisk/KernelSU 字体模块 zip |
+| [font-patch 模块体积优化与字体更换](font-module-slim/notes.md) | 2026-12-19 | 单字体模块与安装时硬链接，开机按 sha256 校验重建硬链接 |

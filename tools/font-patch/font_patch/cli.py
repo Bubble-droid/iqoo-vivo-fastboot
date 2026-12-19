@@ -88,8 +88,10 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         metavar="FILE",
         help=(
-            "also write a Magisk / KernelSU font module zip; requires "
-            "--from-device"
+            "also write a compact Magisk / KernelSU font module zip (one "
+            "font copy, install-time hardlinks and boot-time sha256 relink "
+            "check); requires --from-device and cannot be combined with "
+            "--name-clone"
         ),
     )
     module.add_argument(
@@ -139,7 +141,8 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "give each target font the target's name table so GMS sees the "
-            "expected family; creates one copy per target name (large)"
+            "expected family; creates one copy per target name (large; "
+            "incompatible with --module-zip)"
         ),
     )
     parser.add_argument(
@@ -396,8 +399,17 @@ def _print_module_plan(
     for name, prefix in sorted(module_plan.prefixes.items()):
         print(f"  {name}: /{prefix}")
     print(
-        f"  files: {len(module_plan.entries) + 2} "
-        "(module.prop, README.md, fonts / configs)"
+        f"  font: {module_plan.font.path} <- {module_plan.font.logical} "
+        "(single packaged copy)"
+    )
+    print(
+        f"  targets: {len(module_plan.targets)} "
+        "(hardlinked by customize.sh at install time)"
+    )
+    print(
+        f"  files: {len(module_plan.planned_paths())} "
+        "(module.prop, README.md, customize.sh, post-fs-data.sh, "
+        f"fonts.list, 1 font, {len(module_plan.configs)} config(s))"
     )
     if dry_run:
         print("  dry-run: zip not written")
@@ -491,6 +503,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.module_zip is not None and not from_device:
             raise FontPatchError("--module-zip requires --from-device")
+        if args.module_zip is not None and args.name_clone:
+            raise FontPatchError(
+                "--module-zip cannot be combined with --name-clone: "
+                "name cloning creates a separate font per target"
+            )
         if (args.module_id is not None or args.module_author is not None) and (
             args.module_zip is None
         ):
@@ -610,6 +627,10 @@ def main(argv: list[str] | None = None) -> int:
                     print(
                         f"  sha256: {module_result.sha256}, "
                         f"{len(module_result.files)} files"
+                    )
+                    print(
+                        f"  font: {module_result.plan.font.path} "
+                        f"({len(module_result.plan.targets)} hardlink target(s))"
                     )
                     print(
                         "  install: Magisk Manager / KernelSU Manager -> "

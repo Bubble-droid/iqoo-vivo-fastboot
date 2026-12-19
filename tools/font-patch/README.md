@@ -243,23 +243,57 @@ family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映�
 
 ### 模块 zip
 
-`--module-zip FILE` 仅可与 `--from-device` 搭配：在写出 overrides 的同时，把同一批
-字体与配置按设备实际物理分区前缀打包成通用 Magisk / KernelSU 模块 zip。目标路径
-必须在 `--output` 之外；已存在时需 `--force` 才会覆盖，`--dry-run` 不写 zip。
+`--module-zip FILE` 仅可与 `--from-device` 搭配：在写出 overrides 的同时，按设备
+实际物理分区前缀打包成紧凑的通用 Magisk / KernelSU 模块 zip。目标路径必须在
+`--output` 之外；已存在时需 `--force` 才会覆盖，`--dry-run` 不写 zip。
+`--name-clone` 会为每个目标生成不同 name 表，无法共用一份字体，因此与
+`--module-zip` 互斥并在打开设备前报错。
 
 ```
 font-module.zip
 ├── module.prop
 ├── README.md
-├── system/...        # 物理 /system
-├── system/product/...  # /product -> /system/product
-└── system/system_ext/...  # /system_ext -> /system/system_ext
+├── customize.sh          # 安装时按 fonts.list 创建硬链接并记录字体 sha256
+├── post-fs-data.sh       # 开机挂载前校验字体 sha256，变化时重建硬链接
+├── fonts.list            # 要替换的模块内字体目标路径
+├── font-patch.ttf        # 唯一打包的修补后字体（有 TTC 槽位时为 .ttc）
+├── system/etc/fonts.xml
+├── system/etc/font_fallback.xml
+└── system/product/etc/fonts_customization.xml  # /product -> /system/product
 ```
 
-若设备的 `/product`、`/system_ext` 是独立顶层分区，则对应模块顶层
-`product/...`、`system_ext/...`。zip 内文件与 overrides 中写入的字体、XML 字节一
-致，包含字体 revision 与隐藏 updatable family；不含 `service.sh`、Xposed 或运行时
-hook，也不使用 `/data/fonts`。
+若设备的 `/product`、`/system_ext` 是独立顶层分区，则配置对应模块顶层
+`product/...`、`system_ext/...`。zip 不再为每个字体槽位重复打包字体，只包含一份
+修补后的字体（已设置 `head.fontRevision`、过滤 cmap；有 `.ttc` wrap 槽位时为最大
+face 数的 TTC 包装，`--ttc reference` 时为普通 sfnt）、修补后的 `*.xml` 配置、
+`fonts.list`、`customize.sh`、`post-fs-data.sh`、`module.prop` 与 `README.md`；
+不含 `service.sh`、Xposed 或运行时 hook，也不使用 `/data/fonts`。
+
+`customize.sh` 在 Magisk / KernelSU 安装模块时执行：读取 `fonts.list` 中的目标
+路径，在 `$MODPATH` 下创建目录，然后为每个目标路径创建指向唯一字体文件的硬链接，
+并把打包字体的 sha256 记录到模块目录的 `font.sha256`（不在 zip 内，安装时生成）。
+因此必须在 Magisk Manager 或 KernelSU Manager 中安装 zip，不能只手工解压；`/data`
+文件系统需支持硬链接。`fonts.list` 列出所有要替换的模块内字体路径；若单一字体为
+TTC 包装，普通 `.ttf` 目标路径也指向同一 TTC 内容（face 0），依赖 Android 按字体
+内容解析。
+
+### 简单更换字体
+
+`post-fs-data.sh` 在 Magisk / KernelSU 的 `post-fs-data` 阶段、模块文件挂载之前
+执行：比较模块目录中打包字体文件与 `font.sha256` 记录的 sha256；一致时直接退出，
+不一致或记录缺失时按 `fonts.list` 重新创建全部目标硬链接并更新记录。设备侧使用
+`sha256sum`（找不到时回退 `/system/bin/sha256sum`），没有该命令时安装阶段会警告，
+开机校验跳过，模块仍按安装时的硬链接工作。
+
+因此更换字体只需：
+
+1. 在已安装模块目录中用新字体替换打包字体文件（如 `font-patch.ttc`），保持文件名
+   不变；
+2. 重启设备，`post-fs-data.sh` 会在挂载前自动重建清单中所有目标字体的硬链接。
+
+新字体需与原字体格式兼容：生成时使用 `.ttc` 包装的模块配置里可能含 `index`，
+替换成单 face 字体可能导致多 face 槽位异常；此类情况应重新用 `font-patch` 生成
+模块。此功能不修改 `/data/fonts`，也不提供运行期 UI 或 `service.sh`。
 
 `module.prop` 由探测结果生成：
 
@@ -272,10 +306,11 @@ hook，也不使用 `/data/fonts`。
 - 可用 `--module-id ID`、`--module-author NAME` 覆盖 id / author，二者依赖
   `--module-zip`。
 
-模块 README 列出 id、版本、设备、分区路径映射、包含文件与安装/回滚步骤。安装时
-在 Magisk Manager 或 KernelSU Manager 中选择从存储安装 zip 并重启；卸载或禁用后
-重启即可回滚。zip 内条目有 CRC 与路径自检，写入过程使用同目录临时文件后原子替换。
-zip 不支持硬链接，相同字体按条目分别压缩，体积通常大于 overrides 目录。
+模块 README 列出 id、版本、设备、分区路径映射、包含文件、替换目标与安装/回滚
+步骤。安装时在 Magisk Manager 或 KernelSU Manager 中选择从存储安装 zip 并重启；
+卸载或禁用后重启即可回滚。zip 内条目有 CRC、路径与生成文件字节自检，写入过程使用
+同目录临时文件后原子替换。zip 压缩后大小主要来自一份字体，不随目标槽位数量线性
+增长。
 
 ## 参数
 
@@ -287,13 +322,13 @@ zip 不支持硬链接，相同字体按条目分别压缩，体积通常大于 
 | `--ota DIR` | 显式指定 `update-full` OTA |
 | `--gsi IMG` | 显式指定 GSI；与 `--ota` 组合时只提供 system |
 | `--from-device [SERIAL]` | 以已连接 adb 设备为只读来源；与 `--source` / `--ota` / `--gsi` 互斥 |
-| `--module-zip FILE` | 同时写出 Magisk / KernelSU 模块 zip；仅支持 `--from-device`，且必须在 `--output` 之外 |
+| `--module-zip FILE` | 同时写出紧凑的 Magisk / KernelSU 模块 zip（单字体 + 安装时硬链接 + 开机按 sha256 校验重建）；仅支持 `--from-device`，必须在 `--output` 之外，且与 `--name-clone` 互斥 |
 | `--module-id ID` | 覆盖模块 `module.prop` 的 id；依赖 `--module-zip` |
 | `--module-author NAME` | 覆盖模块 `module.prop` 的 author；依赖 `--module-zip` |
 | `--scope main\|latin\|cjk\|all` | 替换范围，默认 `main` |
 | `--face N` | `--font` 是 TTC 时选第几个 face，默认 0 |
 | `--ttc wrap\|reference` | `.ttc` 槽位填法，默认 `wrap` |
-| `--name-clone` | 复制目标字体的 name 表；默认关闭 |
+| `--name-clone` | 复制目标字体的 name 表；默认关闭，与 `--module-zip` 互斥 |
 | `--theme-fonts` | 同时替换 `fonts_customization.xml` 中的主题字体目录 |
 | `--include GLOB` | 额外纳入槽位，可重复 |
 | `--exclude GLOB` | 排除槽位，可重复 |
@@ -324,8 +359,10 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - 混合来源的 `skip_mount.cfg` 解析与 GSI 内嵌 product / system_ext 选择；
 - mock adb 的设备选择、root 探测回退、缓存树与符号链接解析、设备分区前缀映射、
   设备侧 updatable APK 字体探测；
-- `--from-device` / `--module-zip` / 模块元数据参数校验、模块 zip 路径/元数据/
-  CRC/覆盖自检、已有隐藏映射重复修补幂等性。
+- `--from-device` / `--module-zip` / 模块元数据参数校验、单字体模块 zip、
+  `fonts.list` 与 `customize.sh` 安装时硬链接模拟、`font.sha256` 记录与
+  `post-fs-data.sh` 开机校验/换字体重建硬链接模拟、模块路径/元数据/CRC/覆盖自检、
+  已有隐藏映射重复修补幂等性。
 
 真实样本验证需要本机已有解出的 GSI / OTA，或一台已连接的 adb 设备：
 
@@ -359,7 +396,9 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 
 这些项目是 Magisk / KernelSU 运行期模块；本工具只借鉴其字体配置与槽位处理思路：
 产物通常是交给 [`ota2fastboot --overrides`](../../README.md) 的构建期目录，设备来源
-下也可按设备分区布局打包成不带运行期脚本的独立模块 zip。
+下也可按设备分区布局打包成独立模块 zip：安装时运行 `customize.sh` 创建字体硬链接，
+开机挂载前由 `post-fs-data.sh` 按需校验字体 sha256 并重建硬链接，不含 `service.sh`
+或运行时 hook。
 
 ## 限制
 
@@ -381,7 +420,14 @@ python3 -m unittest discover -s tools/font-patch/tests -v
   字体资源。
 - 模块 zip 按生成时的设备物理分区布局与字体配置打包；换 ROM、重新分区或 GMS 更新
   字体后需要重新生成。模块挂载与字体生效由 Magisk / KernelSU 负责，模块内不提供
-  `service.sh` 或运行期脚本。
+  `service.sh` 或运行时 hook；安装时依赖 `/data` 文件系统硬链接支持，必须通过
+  Magisk / KernelSU Manager 安装，手工解压不会生成目标字体硬链接。
+- 开机校验依赖设备 `sha256sum` 与 `post-fs-data` 脚本执行时机；不支持
+  `post-fs-data.sh` 或缺少 `sha256sum` 的环境无法自动检测换字体。替换后的字体需
+  与模块生成时的字体格式 / TTC face 数兼容，否则应重新生成模块。
+- 单一模块字体为 TTC 包装时，普通 `.ttf` 目标路径会指向 TTC 内容（face 0），实际
+  挂载效果需在目标设备确认；不接受该做法时可用 `--ttc reference` 生成普通 sfnt。
 - TTC 包装、name 克隆和轴钳制效果需在目标设备上确认；实现与验证记录见
   [font-patch 开发记录](../../docs/notes/font-patch/notes.md) 与
-  [设备来源与模块开发记录](../../docs/notes/font-device-module/notes.md)。
+  [设备来源与模块开发记录](../../docs/notes/font-device-module/notes.md) 与
+  [模块体积优化开发记录](../../docs/notes/font-module-slim/notes.md)。
