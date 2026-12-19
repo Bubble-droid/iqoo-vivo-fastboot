@@ -7,11 +7,20 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import apply_patch, parse_config
+from .config import UpdatableFamily, apply_patch, parse_config
 from .errors import FontPatchError
 from .log import Log
 from .plan import Plan, Slot, _resolve
-from .sfnt import extract_face, filter_cmap, merge_name, parse_faces, wrap_ttc
+from .sfnt import (
+    MAX_FONT_REVISION,
+    extract_face,
+    filter_cmap,
+    merge_name,
+    parse_faces,
+    read_font_revision,
+    set_font_revision,
+    wrap_ttc,
+)
 
 _ALLOWED_PARTITIONS = {"system", "product", "system_ext"}
 
@@ -138,7 +147,6 @@ def write_overrides(
         base, report.dropped_codepoints = filter_cmap(
             plan.custom, plan.fallback_codepoints
         )
-        custom_face = parse_faces(base)[0]
         if report.dropped_codepoints:
             log.info(
                 f"  moved {report.dropped_codepoints} emoji / symbol "
@@ -146,11 +154,22 @@ def write_overrides(
             )
     else:
         base = extract_face(plan.custom)
-        custom_face = plan.custom
+    base = set_font_revision(base, MAX_FONT_REVISION)
+    custom_face = parse_faces(base)[0]
+    if custom_face.font_revision() != MAX_FONT_REVISION:
+        raise FontPatchError(
+            "failed to set the replacement font revision to "
+            f"0x{MAX_FONT_REVISION:08X}"
+        )
     ttc_cache: dict[int, bytes] = {}
 
     for slot in plan.selected:
         data = _target_font_bytes(plan, slot, base, custom_face, ttc_cache, log)
+        if read_font_revision(data) != MAX_FONT_REVISION:
+            raise FontPatchError(
+                f"{slot.logical_path}: replacement font revision is not "
+                f"0x{MAX_FONT_REVISION:08X}"
+            )
         digest = hashlib.sha256(data).hexdigest()
         target = _safe_target(
             output, f"{slot.partition}/{slot.output_rel or slot.rel}"
@@ -188,7 +207,10 @@ def write_overrides(
     for config in plan.changed_configs:
         key = config.logical_path
         decisions = plan.decisions.get(key, {})
-        text, _changed = apply_patch(config, decisions)
+        updatable = plan.updatable_family
+        if updatable is not None and updatable.config_key != key:
+            updatable = None
+        text, _changed = apply_patch(config, decisions, updatable)
         target = _safe_target(output, f"{config.partition}/{config.rel}")
         _write_file(target, text.encode("utf-8"))
         report.configs.append(key)
@@ -203,6 +225,77 @@ def write_overrides(
     report.unique_bytes = sum(seen_sizes.values())
     _verify_output(plan, output, report, log)
     return report
+
+
+def _verify_updatable_family(
+    target: Path,
+    patched,
+    updatable: UpdatableFamily,
+    output_names: dict[str, set[str]],
+    config,
+    output: Path,
+) -> None:
+    matches = [
+        element
+        for element in patched.root
+        if element.tag == "family-list"
+        and element.get("name") == updatable.family_name
+    ]
+    if len(matches) != 1:
+        raise FontPatchError(
+            f"{target}: expected one hidden family-list "
+            f"{updatable.family_name!r}, found {len(matches)}"
+        )
+    family_list = matches[0]
+    if patched.root_tag == "fonts-modification":
+        if family_list.get("customizationType") != "new-named-family":
+            raise FontPatchError(
+                f"{target}: hidden family-list is missing customizationType"
+            )
+    families = [child for child in family_list if child.tag == "family"]
+    if len(families) != len(updatable.post_script_names):
+        raise FontPatchError(
+            f"{target}: hidden family-list has {len(families)} families, "
+            f"expected {len(updatable.post_script_names)}"
+        )
+    mapped: dict[str, str] = {}
+    for family in families:
+        fonts = [child for child in family if child.tag == "font"]
+        if len(fonts) != 1:
+            raise FontPatchError(
+                f"{target}: hidden family must contain one font element"
+            )
+        font = fonts[0]
+        name = font.get("postScriptName")
+        filename = (font.text or "").strip()
+        if not name:
+            raise FontPatchError(
+                f"{target}: hidden font is missing postScriptName"
+            )
+        if name in mapped:
+            raise FontPatchError(
+                f"{target}: duplicate hidden postScriptName {name!r}"
+            )
+        if filename != updatable.font_filename:
+            raise FontPatchError(
+                f"{target}: hidden font {name!r} references {filename!r}, "
+                f"expected {updatable.font_filename!r}"
+            )
+        mapped[name] = filename
+    if set(mapped) != set(updatable.post_script_names):
+        raise FontPatchError(
+            f"{target}: hidden family postScriptName set does not match the plan"
+        )
+    if updatable.font_filename not in output_names.get(config.partition, set()):
+        raise FontPatchError(
+            f"{target}: hidden family font {updatable.font_filename!r} is not "
+            "in the output"
+        )
+    hidden_path = output / config.partition / "fonts" / updatable.font_filename
+    if not hidden_path.is_file():
+        raise FontPatchError(
+            f"{target}: hidden family font is missing: {hidden_path}"
+        )
 
 
 def _verify_output(plan: Plan, output: Path, report: WriteReport, log: Log) -> None:
@@ -237,10 +330,20 @@ def _verify_output(plan: Plan, output: Path, report: WriteReport, log: Log) -> N
             )
         except FontPatchError as error:
             raise FontPatchError(f"generated XML is invalid: {target}: {error}") from error
-        if patched.family_count != config.family_count:
+        updatable = plan.updatable_family
+        if updatable is not None and updatable.config_key != config.logical_path:
+            updatable = None
+        expected_families = config.family_count
+        if updatable is not None:
+            expected_families += len(updatable.post_script_names)
+        if patched.family_count != expected_families:
             raise FontPatchError(
                 f"{target}: family count changed from {config.family_count} "
-                f"to {patched.family_count}"
+                f"to {patched.family_count} (expected {expected_families})"
+            )
+        if updatable is not None:
+            _verify_updatable_family(
+                target, patched, updatable, output_names, config, output
             )
         decisions = plan.decisions.get(config.logical_path, {})
         replaced_names = set(decisions)

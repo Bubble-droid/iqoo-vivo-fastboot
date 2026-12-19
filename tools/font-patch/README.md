@@ -157,6 +157,30 @@ first-stage 跳过挂载 OTA 的 `product` / `system_ext`；跳过时对应分�
 让 GMS 等按字体名核对的应用认为字体未变。代价是不同目标名产生不同字节，无法
 硬链接，输出体积按槽位数量增长。
 
+### 字体 revision 与 GMS updatable fonts
+
+所有输出字体的 `head.fontRevision` 统一设为 `0x7FFFFFFF`（16.16 定点上限），
+覆盖静态字体、cmap 过滤后的字体、TTC 包装与 `--name-clone`；独立 sfnt 会重算
+表校验和与 `head.checkSumAdjustment`。
+
+工具同时探测允许更新字体的应用：
+
+- 扫描各分区 `etc/permissions` 中声明
+  `android.permission.UPDATE_FONTS` 的包；
+- 读取对应 `app/`、`priv-app/` APK 的 `assets/` 字体资源，收集 PostScript 名；
+- 对当前生效的基础配置（system 的 `etc/font_fallback.xml`，没有该文件时回退
+  `etc/fonts.xml`；product 的 `etc/fonts_customization.xml`）未覆盖的名字，在可
+  承载 named family 的生效配置末尾追加一个唯一命名的隐藏
+  `<family-list customizationType="new-named-family">`（默认
+  `font-patch-updatable`，冲突时加数字后缀）；
+- 每个缺失名字生成一个只含单个 `<font>` 的嵌套 `<family>`，用显式
+  `postScriptName` 指向同分区已生成的替换字体；目标优先选非斜体、非 `.ttc`
+  文件。这样基础配置中的预装 revision 高于 GMS 更新，已有更新会被拒绝，包含这
+  些 PostScript 名的持久 family 也不再覆盖基础字体。
+
+计划文本与 `--json` 报告包含 `updatable` 字段（探测与映射数量、所在配置、隐藏
+family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映射。
+
 ### 输出
 
 ```
@@ -213,6 +237,7 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 测试使用合成的最小 sfnt / TTC、字体配置和目录树，覆盖：
 
 - sfnt / TTC 解析、cmap format 4 / 12、`fvar` 轴、name 合并、校验和；
+- `head.fontRevision` 读写、updatable 字体 APK 探测、隐藏映射生成与输出自检；
 - 配置解析与轴 / `index` / `postScriptName` 改写；
 - 保护槽位、四种 scope、字形覆盖、include / exclude、主题字体；
 - overrides 结构、硬链接、name 克隆、`--force`、dry-run 与 JSON 报告；
@@ -248,6 +273,11 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - XML 会重新序列化：注释内容保留，空白与属性顺序可能变化，功能不受影响。
 - 只检查代表码点，不保证生僻字、扩展区 CJK 或所有 emoji 变体都有字形；
   缺字时由系统回退链处理。
-- 输出不处理字体缓存、`system/fonts` 之外的第三方应用内置字体。
+- 输出不处理字体缓存、应用内置字体；updatable 字体名仅从源内特权 APK 的字体资源
+  探测，只读不修改 APK。
+- GMS 后续升级若引入源 APK 中不存在的新 PostScript 名，构建期无法预映射，需要重新
+  运行工具构建；已有的同名字体更新仍会因 revision 上限被拒绝。
+- 隐藏 named family 会作为额外的系统 Typeface 名称存在，不被其他配置引用，也不
+  影响标准回退链。
 - TTC 包装、name 克隆和轴钳制效果需在目标设备上确认；实现与验证记录见
   [开发记录](../../docs/notes/font-patch/notes.md)。

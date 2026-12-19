@@ -55,6 +55,16 @@ class PatchDecision:
     face_count: int | None = None
 
 
+@dataclass
+class UpdatableFamily:
+    """A hidden named family that maps updatable font names to a replacement."""
+
+    config_key: str
+    family_name: str
+    font_filename: str
+    post_script_names: list[str]
+
+
 def parse_config(partition: str, rel: str, text: str) -> ConfigFile:
     parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
     try:
@@ -141,6 +151,7 @@ def _split_axes(value: str | None) -> set[str]:
 def apply_patch(
     config: ConfigFile,
     decisions: dict[str, PatchDecision],
+    updatable: UpdatableFamily | None = None,
 ) -> tuple[str, list[str]]:
     """Apply font decisions and return ``(new_text, changed_files)``."""
 
@@ -196,12 +207,68 @@ def apply_patch(
             if index >= decision.face_count:
                 element.attrib.pop("index", None)
 
-    if not changed and not _needs_serialisation(config, decisions):
+    if updatable is not None:
+        _append_updatable_family(config, updatable)
+
+    if (
+        not changed
+        and not _needs_serialisation(config, decisions)
+        and updatable is None
+    ):
         return config.text, []
 
     _indent(config.root)
     body = ET.tostring(config.root, encoding="unicode")
     return '<?xml version="1.0" encoding="utf-8"?>\n' + body + "\n", changed
+
+
+def _append_updatable_family(config: ConfigFile, updatable: UpdatableFamily) -> None:
+    if not updatable.font_filename or "/" in updatable.font_filename:
+        raise FontPatchError(
+            f"{config.logical_path}: invalid hidden family font filename"
+        )
+    if not updatable.post_script_names:
+        raise FontPatchError(
+            f"{config.logical_path}: updatable family has no font names"
+        )
+    seen: set[str] = set()
+    for name in updatable.post_script_names:
+        if not name or name in seen:
+            raise FontPatchError(
+                f"{config.logical_path}: updatable family has empty or "
+                f"duplicate font name {name!r}"
+            )
+        seen.add(name)
+    for element in config.root:
+        if element.tag in ("family", "family-list", "alias") and (
+            element.get("name") == updatable.family_name
+        ):
+            raise FontPatchError(
+                f"{config.logical_path}: named family {updatable.family_name!r} "
+                "already exists"
+            )
+    attrs: dict[str, str] = {}
+    if config.root_tag == "fonts-modification":
+        attrs["customizationType"] = "new-named-family"
+    elif config.root_tag != "familyset":
+        raise FontPatchError(
+            f"{config.logical_path}: unsupported font config root "
+            f"<{config.root_tag}>"
+        )
+    attrs["name"] = updatable.family_name
+    family_list = ET.SubElement(config.root, "family-list", attrs)
+    for name in updatable.post_script_names:
+        family = ET.SubElement(family_list, "family")
+        font = ET.SubElement(
+            family,
+            "font",
+            {
+                "weight": "400",
+                "style": "normal",
+                "postScriptName": name,
+            },
+        )
+        font.text = updatable.font_filename
 
 
 def _needs_serialisation(

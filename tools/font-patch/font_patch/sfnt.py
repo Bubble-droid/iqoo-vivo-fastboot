@@ -19,6 +19,9 @@ from .errors import FontPatchError
 
 _SFNT_VERSIONS = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1")
 _NAME_IDENTITY = {1, 2, 3, 4, 6, 16, 17, 18, 20, 21, 22}
+# The highest positive 16.16 fixed-point value accepted by Android's font
+# updater (head.fontRevision is a signed 32-bit fixed-point field).
+MAX_FONT_REVISION = 0x7FFFFFFF
 
 
 def _u16(data: bytes, offset: int) -> int:
@@ -163,6 +166,20 @@ class Face:
             return None
         preferred.sort(key=lambda item: item[0])
         return _decode_name(preferred[0][1])
+
+    def post_script_names(self) -> list[str]:
+        names = {
+            _decode_name(record)
+            for record in self.name_records()
+            if record.name_id == 6
+        }
+        return sorted(name for name in names if name)
+
+    def font_revision(self) -> int:
+        data = self.table("head")
+        if not data or len(data) < 8:
+            raise FontPatchError("font head table is missing or truncated")
+        return _u32(data, 4)
 
 
 def _decode_name(record: NameRecord) -> str:
@@ -471,6 +488,69 @@ def extract_face(face: Face) -> bytes:
             continue
         tables[tag] = data
     return build_sfnt(face.version, tables)
+
+
+def _find_head_record(
+    data: bytes, base: int
+) -> tuple[int, int, int]:
+    """Return ``(record_offset, table_offset, table_length)`` for ``head``."""
+
+    if base < 0 or base + 12 > len(data):
+        raise FontPatchError("truncated sfnt header")
+    num_tables = _u16(data, base + 4)
+    if num_tables < 1 or num_tables > 512:
+        raise FontPatchError(f"invalid sfnt table count {num_tables}")
+    end = base + 12 + num_tables * 16
+    if end > len(data):
+        raise FontPatchError("truncated sfnt table directory")
+    for index in range(num_tables):
+        record = base + 12 + index * 16
+        if data[record : record + 4] != b"head":
+            continue
+        _checksum, offset, length = struct.unpack_from(">III", data, record + 4)
+        if offset + length > len(data) or length < 12:
+            raise FontPatchError("font head table is missing or truncated")
+        return record, offset, length
+    raise FontPatchError("font has no head table")
+
+
+def read_font_revision(data: bytes) -> int:
+    """Read the raw ``head.fontRevision`` value from an sfnt or first TTC face."""
+
+    if len(data) < 12:
+        raise FontPatchError("font file is too small")
+    base = 0
+    if data[:4] == b"ttcf":
+        _version = _u32(data, 4)
+        count = _u32(data, 8)
+        if count < 1 or 12 + count * 4 > len(data):
+            raise FontPatchError("invalid TTC face count")
+        base = _u32(data, 12)
+    else:
+        if data[:4] not in _SFNT_VERSIONS:
+            raise FontPatchError("unsupported sfnt version")
+    _record, offset, _length = _find_head_record(data, base)
+    return _u32(data, offset + 4)
+
+
+def set_font_revision(data: bytes, revision: int = MAX_FONT_REVISION) -> bytes:
+    """Return an sfnt with ``head.fontRevision`` replaced and checksums fixed."""
+
+    if revision < 0 or revision > 0xFFFFFFFF:
+        raise FontPatchError(f"invalid font revision: {revision}")
+    if len(data) < 12 or data[:4] == b"ttcf" or data[:4] not in _SFNT_VERSIONS:
+        raise FontPatchError("set_font_revision requires a standalone sfnt")
+    record, offset, length = _find_head_record(data, 0)
+    font = bytearray(data)
+    struct.pack_into(">I", font, offset + 4, revision)
+    # The head table checksum covers checkSumAdjustment as zero.
+    struct.pack_into(">I", font, offset + 8, 0)
+    head_checksum = table_checksum(bytes(font[offset : offset + length]))
+    struct.pack_into(">I", font, record + 4, head_checksum)
+    total = table_checksum(bytes(font))
+    adjustment = (0xB1B0AFBA - total) & 0xFFFFFFFF
+    struct.pack_into(">I", font, offset + 8, adjustment)
+    return bytes(font)
 
 
 def iter_cmap_ranges(cmap: Cmap) -> list[tuple[int, int, int]]:

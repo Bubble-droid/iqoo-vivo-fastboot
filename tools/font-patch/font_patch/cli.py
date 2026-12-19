@@ -219,6 +219,29 @@ def _plan_dict(plan: Plan) -> dict:
         "name_clone": plan.name_clone,
         "theme_fonts": plan.theme_fonts,
         "fallback_codepoints": len(plan.fallback_codepoints),
+        "updatable": {
+            "detected": plan.updatable_names,
+            "mapped": (
+                list(plan.updatable_family.post_script_names)
+                if plan.updatable_family is not None
+                else []
+            ),
+            "config": (
+                plan.updatable_family.config_key
+                if plan.updatable_family is not None
+                else None
+            ),
+            "family": (
+                plan.updatable_family.family_name
+                if plan.updatable_family is not None
+                else None
+            ),
+            "font": (
+                plan.updatable_family.font_filename
+                if plan.updatable_family is not None
+                else None
+            ),
+        },
         "configs": [
             {
                 "path": config.logical_path,
@@ -295,6 +318,16 @@ def _print_plan(plan: Plan, json_mode: bool) -> None:
             f"  fallback codepoints kept on system fonts: "
             f"{len(plan.fallback_codepoints)}"
         )
+    if plan.updatable_names:
+        print("=== updatable fonts ===")
+        print(f"  detected: {len(plan.updatable_names)}")
+        if plan.updatable_family is not None:
+            mapping = plan.updatable_family
+            print(
+                f"  hidden family: {mapping.family_name} in "
+                f"{mapping.config_key} -> {mapping.font_filename}"
+            )
+            print(f"  mapped: {len(mapping.post_script_names)}")
 
 
 def _inside(path: Path, parent: Path) -> bool:

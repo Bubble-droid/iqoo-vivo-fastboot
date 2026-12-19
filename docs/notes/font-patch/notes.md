@@ -761,3 +761,77 @@ exec "./dev/build-gsi.sh" \
 - [x] 用包内安全流程刷入（未清数据），设备正常启动；`/system/fonts` 下
   字体哈希与 overrides 一致。
 - [x] 通知栏文本与 Fcitx5 emoji 面板均显示彩色地区旗帜，其他 emoji 正常。
+
+## 21. 后续修正：GMS updatable fonts 覆盖自定义字体（2026-12-19）
+
+### 21.1 现象与根因
+
+- 现象：构建刷入后系统界面英文、数字和半角符号显示为原字体，中文仍为自定义字体；
+  设备上 `/system/fonts`、`/system/product/fonts` 与两份字体配置均与 overrides 一致。
+- 设备 userdata 保留了旧的 GMS updatable fonts：
+  - `/data/fonts/files` 保存 6 个更新字体目录；
+  - `/data/fonts/config/config.xml` 指向 7 个 updatable family。
+- AOSP `UpdatableFontDir` 启动时按 PostScript 名在预装基础配置中查找预装 revision：
+  - 生成字体原 `head.fontRevision` 为 0，低于 GMS 更新字体的 revision；
+  - 基础配置缺少 `GoogleSans-Medium`、`GoogleSans-Bold`、`GoogleSansText-*` 等
+    PostScript 名时，预装 revision 视为 -1，任何更新都会被接受；
+  - `SystemFonts.getSystemFontConfig()` 把持久命名 family 追加到基础命名 family
+    之后，后者覆盖前者，导致 `google-sans-flex`、`variable-*` 与持久 family 均指向
+    `/data/fonts/files/...`。
+- 预装配置来源只有 `/system/etc/font_fallback.xml`（缺该文件时回退
+  `/system/etc/fonts.xml`）与 `/product/etc/fonts_customization.xml`。
+
+### 21.2 修复
+
+- `sfnt.py`：新增 `head.fontRevision` 读取 / 写入，输出统一设为 `0x7FFFFFFF`
+  （16.16 有符号上限），重算表校验和与 standalone sfnt 的 `checkSumAdjustment`；
+  覆盖静态字体、cmap 过滤后字体、TTC 包装与 `--name-clone`。
+- `updatable.py`：从 `etc/permissions` 的权限 XML 找出拥有
+  `android.permission.UPDATE_FONTS` 的包，解析二进制 AndroidManifest 包名，再扫描
+  源分区 `app/`、`priv-app/` APK 的 `assets/` 字体资源收集 PostScript 名；只读源
+  文件，不改 APK。
+- `config.py` / `plan.py`：在生效配置中追加唯一命名的隐藏
+  `<family-list customizationType="new-named-family">`（默认
+  `font-patch-updatable`，冲突加数字后缀），为每个缺失 PostScript 名生成只含一个
+  `<font postScriptName="...">` 的嵌套 family，指向同分区已生成的替换字体（优先
+  非斜体、非 `.ttc`）。现有名字判断只统计生效配置中实际存在字体的引用。
+- `patch.py`：强制 revision、写出隐藏映射，并在输出自检中检查隐藏 family 唯一、
+  映射集合与数量、引用字体存在于输出。
+- `cli.py`：计划与 JSON 报告增加 `updatable` 探测、映射、配置、family 与目标字体
+  信息。
+- `tools/font-patch/README.md`：补充 revision 与 GMS updatable fonts 行为、测试
+  覆盖与限制。
+
+### 21.3 验证
+
+- 单测 65 项通过：覆盖 revision 读写、静态 / filter cmap / TTC / name clone、缺少
+  head、非法输入、二进制 manifest 与 APK 探测、隐藏映射生成、family-list 与
+  fonts-modification 追加、名字冲突、空名称、生效配置选择、斜体 / TTC 跳过、失败
+  路径、CLI / JSON / 报告。
+- 真实 OTA + GSI 运行：
+  - 探测到 13 个 updatable PostScript 名，2 个已被生效配置覆盖，映射其余 11 个；
+  - 隐藏 family 名为 `font-patch-updatable`，位于
+    `product/etc/fonts_customization.xml`，目标 `GoogleSans-Regular.ttf`；
+  - 输出 23 个字体全部为 `head.fontRevision=0x7FFFFFFF`，standalone 全文件校验和为
+    `0xB1B0AFBA`，TTC 所有 face revision 为上限。
+- 完整构建线刷包，`verify.sh --quiet` 通过（`Package OK (53 files)`）；
+  `build/input/overrides` 字体与隐藏映射检查一致。
+- 设备刷入（经用户同意；默认安全刷入，不清 userdata、不手动修改 `/data/fonts`）：
+  - 启动后 `/data/fonts/files` 从 6 个更新目录变为空；`UpdatableFontDir` 日志对
+    7 个持久 family 的 PostScript 名报 lookup 失败，持久 family 被跳过；
+  - `dumpsys font` 中不再出现 `/data/fonts` 路径；`google-sans*`、
+    `google-sans-flex`、`variable-*` 与 `font-patch-updatable` 均指向
+    `/product/fonts/` 的替换字体；
+  - 设备上 `/product/fonts/GoogleSans-Regular.ttf`、`GoogleSansFlex-Regular.ttf`、
+    `GoogleSans-Italic.ttf` 与 `/system/fonts/Roboto-Regular.ttf` 的 SHA-256 与
+    overrides 一致；
+  - 锁屏界面英文 `CMCC`、时间数字与中文均显示自定义字体，英文 / 数字回归。
+
+### 21.4 边界
+
+- GMS 后续升级若引入源 APK 中不存在的 PostScript 名，构建期无法预映射，需要重新
+  运行工具生成 overrides 并构建。
+- 已有同名更新会因预装 revision 为 `0x7FFFFFFF` 被拒绝；旧
+  `/data/fonts/config/config.xml` 可留在 userdata 中，其 family 因字体文件被删除
+  或 lookup 失败而被跳过，不影响显示。
+- 隐藏 named family 仅用于按 PostScript 名提供预装 revision，不被其他配置引用。

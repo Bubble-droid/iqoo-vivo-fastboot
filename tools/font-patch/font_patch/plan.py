@@ -7,11 +7,18 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import ConfigFile, NotAFontConfig, PatchDecision, parse_config
+from .config import (
+    ConfigFile,
+    NotAFontConfig,
+    PatchDecision,
+    UpdatableFamily,
+    parse_config,
+)
 from .errors import FontPatchError
 from .log import Log
 from .sfnt import Face, iter_cmap_codepoints, parse_faces
 from .sources import PartitionRoot, Source
+from .updatable import discover_updatable_font_names
 
 _PROTECTED = re.compile(
     r"emoji|symbols?|math|clock|digit", re.IGNORECASE
@@ -155,6 +162,8 @@ class Plan:
     decisions: dict[str, dict[str, PatchDecision]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     fallback_codepoints: set[int] = field(default_factory=set)
+    updatable_names: list[str] = field(default_factory=list)
+    updatable_family: UpdatableFamily | None = None
 
     @property
     def selected(self) -> list[Slot]:
@@ -162,7 +171,15 @@ class Plan:
 
     @property
     def changed_configs(self) -> list[ConfigFile]:
-        return [config for config in self.configs if config.logical_path in self.decisions]
+        return [
+            config
+            for config in self.configs
+            if config.logical_path in self.decisions
+            or (
+                self.updatable_family is not None
+                and config.logical_path == self.updatable_family.config_key
+            )
+        ]
 
 
 def _config_key(config: ConfigFile) -> str:
@@ -480,6 +497,137 @@ def collect_fallback_codepoints(
     return result
 
 
+def _existing_postscript_names(
+    source: Source, configs: list[ConfigFile]
+) -> set[str]:
+    names: set[str] = set()
+    for config in configs:
+        partition = source.partitions.get(config.partition)
+        if partition is None:
+            continue
+        for ref in config.fonts:
+            filename = ref.filename.strip()
+            if not filename or "/" in filename or "\\" in filename:
+                continue
+            try:
+                if not partition.tree.is_file(partition.path(f"fonts/{filename}")):
+                    continue
+            except (OSError, KeyError, FontPatchError):
+                continue
+            if ref.post_script_name:
+                names.add(ref.post_script_name)
+            elif len(filename) > 4:
+                names.add(filename[:-4])
+    return names
+
+
+def _used_family_names(configs: list[ConfigFile]) -> set[str]:
+    used: set[str] = set()
+    for config in configs:
+        for element in config.root.iter():
+            if element.tag not in ("family", "family-list", "alias"):
+                continue
+            name = element.get("name")
+            if name:
+                used.add(name)
+    return used
+
+
+_SYSTEM_FONT_FALLBACK = "system/etc/font_fallback.xml"
+_SYSTEM_FONT_LEGACY = "system/etc/fonts.xml"
+_PRODUCT_FONT_CUSTOMIZATION = "product/etc/fonts_customization.xml"
+_ITALIC_FONT = re.compile(r"italic|oblique", re.IGNORECASE)
+
+
+def _active_font_configs(configs: list[ConfigFile]) -> list[ConfigFile]:
+    """Return the configs SystemFonts parses for the preinstalled FontConfig."""
+
+    by_key = {config.logical_path: config for config in configs}
+    active: list[ConfigFile] = []
+    product = by_key.get(_PRODUCT_FONT_CUSTOMIZATION)
+    if product is not None and product.root_tag == "fonts-modification":
+        active.append(product)
+    fallback = by_key.get(_SYSTEM_FONT_FALLBACK)
+    if fallback is not None and fallback.root_tag == "familyset":
+        active.append(fallback)
+    else:
+        legacy = by_key.get(_SYSTEM_FONT_LEGACY)
+        if legacy is not None and legacy.root_tag == "familyset":
+            active.append(legacy)
+    return active
+
+
+def _mapping_font_name(
+    decisions: dict[str, PatchDecision], names: set[str]
+) -> str:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for filename, decision in decisions.items():
+        candidate = decision.new_filename or filename
+        if candidate in names and candidate not in seen:
+            ordered.append(candidate)
+            seen.add(candidate)
+    if not ordered:
+        ordered = sorted(names)
+    regular = [name for name in ordered if not _ITALIC_FONT.search(name)]
+    pool = regular or ordered
+    standalone = [name for name in pool if not name.lower().endswith(".ttc")]
+    return (standalone or pool)[0]
+
+
+def build_updatable_family(plan: Plan, log: Log) -> UpdatableFamily | None:
+    """Create a hidden named family covering updatable font PostScript names."""
+
+    if not plan.updatable_names:
+        return None
+    active_configs = _active_font_configs(plan.configs)
+    existing = _existing_postscript_names(plan.source, active_configs)
+    missing = sorted(name for name in plan.updatable_names if name not in existing)
+    if not missing:
+        log.debug("  all updatable font names already exist in font configs")
+        return None
+
+    selected_by_partition: dict[str, set[str]] = {}
+    for slot in plan.selected:
+        name = slot.output_name or slot.basename
+        selected_by_partition.setdefault(slot.partition, set()).add(name)
+    if not selected_by_partition:
+        log.warn(
+            "cannot map updatable font names without a replaced font file"
+        )
+        return None
+
+    used_names = _used_family_names(plan.configs)
+    base_name = "font-patch-updatable"
+    family_name = base_name
+    suffix = 2
+    while family_name in used_names:
+        family_name = f"{base_name}-{suffix}"
+        suffix += 1
+
+    for config in active_configs:
+        if config.root_tag not in ("fonts-modification", "familyset"):
+            continue
+        names = selected_by_partition.get(config.partition)
+        if not names:
+            continue
+        decisions = plan.decisions.get(config.logical_path, {})
+        filename = _mapping_font_name(decisions, names)
+        mapping = UpdatableFamily(
+            config_key=config.logical_path,
+            family_name=family_name,
+            font_filename=filename,
+            post_script_names=missing,
+        )
+        log.debug(
+            f"  updatable fonts mapped in {config.logical_path}: "
+            f"{len(missing)} names -> {filename} ({family_name})"
+        )
+        return mapping
+    log.warn("cannot add hidden updatable font mapping: no suitable font config")
+    return None
+
+
 def make_plan(
     source: Source,
     custom: Face,
@@ -510,4 +658,6 @@ def make_plan(
     )
     plan.decisions = build_decisions(plan, log)
     plan.fallback_codepoints = collect_fallback_codepoints(source, slots, log)
+    plan.updatable_names = discover_updatable_font_names(source, log)
+    plan.updatable_family = build_updatable_family(plan, log)
     return plan
