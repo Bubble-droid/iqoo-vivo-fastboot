@@ -38,6 +38,7 @@
 ## 安全
 
 - 未经明确要求，不刷分区、不解锁、不清 userdata、不 `fastboot -w`、不重启到 bootloader / Recovery。
+- 所有交互式脚本默认交给用户手动执行；仅在用户明确同意或主动要求时，才可用可靠的方式（如 Python `pty`）代为执行；不用管道、`script` 等不可靠方式喂输入。
 - 不删原始 OTA、用户数据、固件；清理只限本次创建且已校验的临时物。
 - 不提交密钥、序列号、固件、生成包、构建日志。
 - 不 `rm -rf` 未知路径，不 `git reset --hard` / `git clean -fdx` / `git push --force`，不改写他人提交。
