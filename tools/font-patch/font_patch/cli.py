@@ -14,10 +14,16 @@ from ota2fastboot.errors import ToolError
 from . import __version__
 from .errors import FontPatchError
 from .log import Log
+from .module import (
+    ModulePlan,
+    check_module_target,
+    plan_module,
+    write_module,
+)
 from .patch import write_overrides
 from .plan import Plan, make_plan
 from .sfnt import describe_axes, parse_faces
-from .sources import cleanup_work, open_source
+from .sources import cleanup_work, open_device_source, open_source
 
 _DEFAULT_PARTITIONS = "system,product,system_ext"
 
@@ -64,6 +70,37 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help="GSI image or directory (system); combine with --ota for the "
         "same layout the converter builds",
+    )
+    source.add_argument(
+        "--from-device",
+        nargs="?",
+        const="",
+        metavar="SERIAL",
+        help=(
+            "read fonts, configs and updatable APK resources from a connected "
+            "adb device; omit SERIAL when exactly one device is connected "
+            "(ANDROID_SERIAL is also respected)"
+        ),
+    )
+    module = parser.add_argument_group("module")
+    module.add_argument(
+        "--module-zip",
+        type=Path,
+        metavar="FILE",
+        help=(
+            "also write a Magisk / KernelSU font module zip; requires "
+            "--from-device"
+        ),
+    )
+    module.add_argument(
+        "--module-id",
+        metavar="ID",
+        help="override the generated module.prop id (requires --module-zip)",
+    )
+    module.add_argument(
+        "--module-author",
+        metavar="NAME",
+        help="override the generated module.prop author (requires --module-zip)",
     )
     parser.add_argument(
         "--scope",
@@ -122,7 +159,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--partitions",
         default=_DEFAULT_PARTITIONS,
-        help=f"OTA partitions to extract (default: {_DEFAULT_PARTITIONS})",
+        help=(
+            "partitions to read from an OTA or device "
+            f"(default: {_DEFAULT_PARTITIONS})"
+        ),
     )
     parser.add_argument(
         "--work-dir",
@@ -140,7 +180,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="print the plan without writing the overrides directory",
+        help=(
+            "print the plan without writing the overrides directory or "
+            "module zip"
+        ),
     )
     parser.add_argument(
         "--json",
@@ -156,7 +199,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="allow writing into a non-empty --output directory",
+        help=(
+            "allow writing into a non-empty --output directory and "
+            "overwriting an existing --module-zip"
+        ),
     )
     parser.add_argument(
         "--verbose",
@@ -213,6 +259,11 @@ def _plan_dict(plan: Plan) -> dict:
             "kind": plan.source.kind,
             "partitions": sorted(plan.source.partitions),
             "notes": plan.source.notes,
+            "device": (
+                plan.source.device.as_dict()
+                if plan.source.device is not None
+                else None
+            ),
         },
         "scope": plan.scope,
         "ttc": plan.ttc_mode,
@@ -330,6 +381,28 @@ def _print_plan(plan: Plan, json_mode: bool) -> None:
             print(f"  mapped: {len(mapping.post_script_names)}")
 
 
+def _print_module_plan(
+    module_plan: ModulePlan, dry_run: bool, json_mode: bool
+) -> None:
+    if json_mode:
+        return
+    metadata = module_plan.metadata
+    print("=== module ===")
+    print(f"  id: {metadata.id}")
+    print(f"  name: {metadata.name}")
+    print(f"  version: {metadata.version} (versionCode {metadata.version_code})")
+    print(f"  author: {metadata.author}")
+    print(f"  path: {module_plan.target}")
+    for name, prefix in sorted(module_plan.prefixes.items()):
+        print(f"  {name}: /{prefix}")
+    print(
+        f"  files: {len(module_plan.entries) + 2} "
+        "(module.prop, README.md, fonts / configs)"
+    )
+    if dry_run:
+        print("  dry-run: zip not written")
+
+
 def _inside(path: Path, parent: Path) -> bool:
     try:
         path.resolve().relative_to(parent.resolve())
@@ -352,6 +425,25 @@ def _check_output_location(
             )
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    return left.resolve() == right.resolve()
+
+
+def _check_report_target(
+    report: Path | None, output: Path, module_zip: Path | None
+) -> None:
+    if report is None:
+        return
+    try:
+        report.resolve().relative_to(output.resolve())
+    except ValueError:
+        pass
+    else:
+        raise FontPatchError("--report must be outside --output")
+    if module_zip is not None and _same_path(report, module_zip):
+        raise FontPatchError("--report must not be the same file as --module-zip")
+
+
 def _write_report(path: Path, data: dict, output: Path) -> None:
     try:
         path.resolve().relative_to(output.resolve())
@@ -366,7 +458,7 @@ def _write_report(path: Path, data: dict, output: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    log = Log(verbose=args.verbose)
+    log = Log(verbose=args.verbose, stderr_info=args.json)
 
     try:
         if not args.font.is_file():
@@ -382,10 +474,35 @@ def main(argv: list[str] | None = None) -> int:
             log.warn(f"{args.font}: no font name table found")
 
         partitions = _parse_partitions(args.partitions)
+        from_device = args.from_device is not None
+        if from_device and (
+            args.source is not None
+            or args.ota is not None
+            or args.gsi is not None
+        ):
+            raise FontPatchError(
+                "--from-device cannot be combined with --source / --ota / --gsi"
+            )
         if args.source is not None and (args.ota is not None or args.gsi is not None):
             raise FontPatchError("--source cannot be combined with --ota / --gsi")
-        if args.source is None and args.ota is None and args.gsi is None:
-            raise FontPatchError("pass --source, --ota or --gsi")
+        if not from_device and args.source is None and args.ota is None and args.gsi is None:
+            raise FontPatchError(
+                "pass --source, --ota, --gsi or --from-device"
+            )
+        if args.module_zip is not None and not from_device:
+            raise FontPatchError("--module-zip requires --from-device")
+        if (args.module_id is not None or args.module_author is not None) and (
+            args.module_zip is None
+        ):
+            raise FontPatchError(
+                "--module-id / --module-author require --module-zip"
+            )
+
+        _check_report_target(args.report, args.output, args.module_zip)
+        if args.module_zip is not None:
+            check_module_target(
+                args.module_zip, args.output, args.force, args.dry_run
+            )
 
         auto_work = args.work_dir is None
         _check_output_location(
@@ -395,9 +512,14 @@ def main(argv: list[str] | None = None) -> int:
         work.mkdir(parents=True, exist_ok=True)
         source = None
         try:
-            source = open_source(
-                args.source, args.ota, args.gsi, partitions, work, log
-            )
+            if from_device:
+                source = open_device_source(
+                    args.from_device or None, partitions, log
+                )
+            else:
+                source = open_source(
+                    args.source, args.ota, args.gsi, partitions, work, log
+                )
             plan = make_plan(
                 source=source,
                 custom=custom,
@@ -410,10 +532,23 @@ def main(argv: list[str] | None = None) -> int:
                 theme_fonts=args.theme_fonts,
                 log=log,
             )
+            module_plan = None
+            if args.module_zip is not None:
+                module_plan = plan_module(
+                    plan,
+                    args.module_zip,
+                    args.module_id,
+                    args.module_author,
+                    _repo_root(),
+                )
             plan_data = _plan_dict(plan)
+            if module_plan is not None:
+                plan_data["module"] = module_plan.as_dict(dry_run=True)
 
             if args.dry_run:
                 _print_plan(plan, args.json)
+                if module_plan is not None:
+                    _print_module_plan(module_plan, True, args.json)
                 plan_data["dry_run"] = True
                 if args.json:
                     print(json.dumps(plan_data, ensure_ascii=False, indent=2))
@@ -442,6 +577,12 @@ def main(argv: list[str] | None = None) -> int:
                 "warnings": report.warnings,
                 "dropped_codepoints": report.dropped_codepoints,
             }
+            module_result = None
+            if module_plan is not None:
+                module_result = write_module(
+                    module_plan, args.output, report, args.force, log
+                )
+                plan_data["module"] = module_result.as_dict()
             if args.report:
                 _write_report(args.report, plan_data, args.output)
             if args.json:
@@ -457,6 +598,23 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 for warning in report.warnings:
                     print(f"  warning: {warning}")
+                if module_result is not None:
+                    metadata = module_result.plan.metadata
+                    print("=== module ===")
+                    print(f"  {module_result.plan.target}")
+                    print(
+                        f"  id: {metadata.id}, name: {metadata.name}, "
+                        f"version: {metadata.version}"
+                    )
+                    print(f"  author: {metadata.author}")
+                    print(
+                        f"  sha256: {module_result.sha256}, "
+                        f"{len(module_result.files)} files"
+                    )
+                    print(
+                        "  install: Magisk Manager / KernelSU Manager -> "
+                        "install from storage"
+                    )
                 print(
                     "  next: pass this directory to `ota2fastboot --overrides`"
                 )

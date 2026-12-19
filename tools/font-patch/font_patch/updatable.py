@@ -234,6 +234,51 @@ def _walk_apks(partition, root: str) -> list[str]:
     return sorted(found)
 
 
+def _discover_device_updatable_names(
+    source: Source,
+    packages: set[str],
+    tree,
+    log: Log,
+) -> list[str]:
+    names: set[str] = set()
+    for package in sorted(packages):
+        try:
+            apk_paths = tree.package_apk_paths(package)
+        except (OSError, FontPatchError) as error:
+            log.warn(f"cannot query APK path for {package}: {error}")
+            continue
+        if not apk_paths:
+            log.debug(f"  update-fonts package {package}: no APK path")
+            continue
+        for apk_path in apk_paths:
+            try:
+                members = tree.zip_entries(apk_path)
+            except (OSError, FontPatchError) as error:
+                log.warn(f"cannot list APK {apk_path}: {error}")
+                continue
+            for member in members:
+                lower = member.lower()
+                if not lower.startswith("assets/"):
+                    continue
+                if not lower.endswith(_FONT_EXTENSIONS):
+                    continue
+                try:
+                    font_data = tree.zip_member(apk_path, member)
+                    faces = parse_faces(font_data)
+                except (OSError, FontPatchError) as error:
+                    log.warn(
+                        f"cannot read font asset {apk_path}:{member}: {error}"
+                    )
+                    continue
+                for face in faces:
+                    for name in face.post_script_names():
+                        names.add(name)
+                        log.debug(
+                            f"    updatable font {name}: {apk_path}:{member}"
+                        )
+    return sorted(names)
+
+
 def discover_updatable_font_names(source: Source, log: Log) -> list[str]:
     """Return PostScript names from APKs allowed to call updateFont."""
 
@@ -241,6 +286,14 @@ def discover_updatable_font_names(source: Source, log: Log) -> list[str]:
     if not packages:
         return []
     log.debug("  update-fonts packages: " + ", ".join(sorted(packages)))
+    if source.device is not None:
+        tree = None
+        for partition in source.partitions.values():
+            if hasattr(partition.tree, "package_apk_paths"):
+                tree = partition.tree
+                break
+        if tree is not None:
+            return _discover_device_updatable_names(source, packages, tree, log)
     names: set[str] = set()
     for partition in source.partitions.values():
         for root_name in _APK_ROOTS:

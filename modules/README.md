@@ -15,3 +15,9 @@
 `modules/common/build-lib.sh` 的 `render_module_prop` 替换为 `MODULE_AUTHOR`
 （git remote owner 原名，可用 `NAMESPACE_OWNER` 覆盖）；只有包名里的
 `MODULE_NAMESPACE_OWNER` 才做小写去符号规范化。
+
+设备专用的字体替换模块不放在本目录：由
+[`tools/font-patch`](../tools/font-patch/README.md) 的
+`--from-device --module-zip` 按设备真实分区布局现场生成 Magisk / KernelSU 通用模块
+zip，包含 `module.prop`、`README.md` 与 `system/...` 文件，不含 `service.sh` 或
+Xposed 等运行期脚本，不触碰 `/data/fonts`。

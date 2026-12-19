@@ -273,6 +273,8 @@ def discover_slots(source: Source, configs: list[ConfigFile], log: Log) -> list[
     slots: dict[tuple[str, str], Slot] = {}
     for config in configs:
         for ref in config.fonts:
+            if ref.hidden_mapping:
+                continue
             filename = ref.filename.strip()
             if "/" in filename or "\\" in filename:
                 log.warn(
@@ -438,6 +440,8 @@ def build_decisions(
         config_key = _config_key(config)
         mapping: dict[str, PatchDecision] = {}
         for ref in config.fonts:
+            if ref.hidden_mapping:
+                continue
             slot = slot_by_ref.get((config_key, ref.filename))
             if slot is None or not slot.selected:
                 continue

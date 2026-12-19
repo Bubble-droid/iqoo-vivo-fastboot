@@ -2,13 +2,19 @@
 
 把一款自定义字体铺进 Android 系统的字体槽位，产出一个可直接交给
 [`ota2fastboot --overrides`](../../README.md) 的目录。工具只读分析来源、只写
-overrides，不直接修改镜像、GSI 或 OTA。
+overrides，不直接修改镜像、GSI 或 OTA。来源可以是本地 OTA / GSI / 目录树，也可以
+是已连接的 adb 设备；从设备读取时还可同时生成可直接安装的 Magisk / KernelSU 字体
+模块 zip。
 
 ## 依赖
 
 - Python 3.8+（仅标准库；sfnt / TTC 解析由工具自行实现）
 - 无第三方字体工具依赖
 - 从 `update-full` OTA 提取分区时，与转换器相同：`simg2img`、`brotli` 等按需提供
+- `--from-device` 需要 `adb`，且目标设备已授权 USB 调试并在线；设备侧使用
+  `getprop`、`pm`、`stat`、`readlink`、`zipinfo`、`unzip` 读取资源。读取受 SELinux
+  保护的配置时，若设备上的 `su -c 'id -u'` 能非交互返回 0 会自动改用 `su -c`；
+  否则只能读取 shell 可读的文件。
 
 入口脚本会自行设置 `PYTHONPATH`，可在仓库任意位置运行：
 
@@ -49,7 +55,15 @@ overrides，不直接修改镜像、GSI 或 OTA。
   --gsi path/to/gsi.img \
   --output build/input/overrides
 
-# 3. 交给转换器
+# 3. 从已连接设备读取，并生成可安装的 Magisk / KernelSU 字体模块 zip
+./tools/font-patch/font-patch \
+  --font ~/fonts/my-font.ttf \
+  --from-device \
+  --output build/input/overrides-device \
+  --module-zip build/out/modules/kernelsu/font-patch.zip \
+  --dry-run --json
+
+# 4. 交给转换器
 python3 -m ota2fastboot path/to/PD2172F-...-update-full \
   --gsi path/to/gsi.img \
   --overrides build/input/overrides \
@@ -57,7 +71,8 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
   --output ./out/PD2172F-...-with-font
 ```
 
-第一次先加 `--dry-run`，确认选中的槽位和跳过原因符合预期。
+第一次先加 `--dry-run`，确认选中的槽位和跳过原因符合预期。`--dry-run` 不写
+overrides 目录，也不写模块 zip。
 
 ## 来源
 
@@ -90,6 +105,25 @@ GSI 内 `/product`、`/system_ext` 常是指向 `/system/...` 的符号链接。
 混合来源时会读取 `system_ext/etc/init/config/skip_mount.cfg`，判断 GSI 是否在
 first-stage 跳过挂载 OTA 的 `product` / `system_ext`；跳过时对应分区取自 GSI，
 并在 plan 的 source note 中注明。
+
+### 已连接设备
+
+`--from-device [SERIAL]` 把一台在线的 adb 设备当作只读来源：
+
+- 省略 `SERIAL` 时先看 `ANDROID_SERIAL`，否则要求恰好只有一台 `device` 状态的
+  设备；多台设备需要显式传 `SERIAL`，离线或未授权设备会报告状态；
+- 默认读取 `system`、`product`、`system_ext`，可用 `--partitions` 限制；设备上不
+  存在的可选分区自动跳过，`system` 必须存在；
+- 按真实物理路径探测分区：`/product`、`/system_ext` 是符号链接时沿
+  `/system/product`、`/system/system_ext` 读取；若它们是独立挂载的顶层目录，则按
+  顶层 `/product`、`/system_ext` 读取；
+- 读取字体、配置与特权 APK 时只用只读命令：`getprop`、`cat`、目录 `stat`、
+  `readlink`、`pm path`、`zipinfo -1`、`unzip -p`；不推送、不写设备、不修改
+  `/data/fonts`，也不把设备字体整目录拉到本地；
+- updatable 字体通过 `etc/permissions` 找到声明 `UPDATE_FONTS` 的包，再用
+  `pm path` 定位活动 APK，在设备侧读取 `assets/` 字体资源并收集 PostScript 名；
+- 设备属性（model、device、name、manufacturer、brand、release、sdk、build id）用于
+  plan、报告和模块元数据；序列号只用于选择设备，不写入报告或模块。
 
 ## 替换范围
 
@@ -176,10 +210,16 @@ first-stage 跳过挂载 OTA 的 `product` / `system_ext`；跳过时对应分�
 - 每个缺失名字生成一个只含单个 `<font>` 的嵌套 `<family>`，用显式
   `postScriptName` 指向同分区已生成的替换字体；目标优先选非斜体、非 `.ttc`
   文件。这样基础配置中的预装 revision 高于 GMS 更新，已有更新会被拒绝，包含这
-  些 PostScript 名的持久 family 也不再覆盖基础字体。
+  些 PostScript 名的持久 family 也不再覆盖基础字体；
+- 已有隐藏映射（具名 `family-list` 下不带属性的 `<family>` 中的
+  `postScriptName` 字体）按隐藏映射处理，不作为普通字体槽位；重复以已修补设备为
+  来源时保留其 `postScriptName` / `weight` / `style`，仅在目标字体改名时同步文件名，
+  全部名字都已覆盖时不重复追加隐藏 family；出现新的缺失名字时才追加带数字后缀的
+  新隐藏 family。
 
 计划文本与 `--json` 报告包含 `updatable` 字段（探测与映射数量、所在配置、隐藏
-family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映射。
+family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映射。`--json` 报告还包含
+`source.device`（不含序列号）与可选的 `module` 字段，`--report` 写入同样的 JSON。
 
 ### 输出
 
@@ -201,6 +241,42 @@ family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映�
 - 只写出真正改过的 XML，未命中的配置不进入 overrides；
 - 不写 SELinux xattr，由转换器按源文件的 `file_contexts` 统一处理。
 
+### 模块 zip
+
+`--module-zip FILE` 仅可与 `--from-device` 搭配：在写出 overrides 的同时，把同一批
+字体与配置按设备实际物理分区前缀打包成通用 Magisk / KernelSU 模块 zip。目标路径
+必须在 `--output` 之外；已存在时需 `--force` 才会覆盖，`--dry-run` 不写 zip。
+
+```
+font-module.zip
+├── module.prop
+├── README.md
+├── system/...        # 物理 /system
+├── system/product/...  # /product -> /system/product
+└── system/system_ext/...  # /system_ext -> /system/system_ext
+```
+
+若设备的 `/product`、`/system_ext` 是独立顶层分区，则对应模块顶层
+`product/...`、`system_ext/...`。zip 内文件与 overrides 中写入的字体、XML 字节一
+致，包含字体 revision 与隐藏 updatable family；不含 `service.sh`、Xposed 或运行时
+hook，也不使用 `/data/fonts`。
+
+`module.prop` 由探测结果生成：
+
+- `id`：`fontpatch_` 加 `ro.product.device` 规范化结果，缺失时回退 model / name；
+  必须至少两个字符且以字母开头，仅含字母、数字、`.`、`_`、`-`；
+- `name` / `description`：包含自定义字体 family 与设备 model（可带 device）；
+- `version` / `versionCode`：取工具版本号；
+- `author`：优先取 git `remote.origin.url` 的仓库 owner，其次 git `user.name`；
+- 所有字段不会写入序列号，也不允许残留 `<owner>` 占位符；
+- 可用 `--module-id ID`、`--module-author NAME` 覆盖 id / author，二者依赖
+  `--module-zip`。
+
+模块 README 列出 id、版本、设备、分区路径映射、包含文件与安装/回滚步骤。安装时
+在 Magisk Manager 或 KernelSU Manager 中选择从存储安装 zip 并重启；卸载或禁用后
+重启即可回滚。zip 内条目有 CRC 与路径自检，写入过程使用同目录临时文件后原子替换。
+zip 不支持硬链接，相同字体按条目分别压缩，体积通常大于 overrides 目录。
+
 ## 参数
 
 | 参数 | 说明 |
@@ -210,6 +286,10 @@ family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映�
 | `--source PATH` | 自动识别 OTA / GSI / 镜像目录 / 已解出目录树 |
 | `--ota DIR` | 显式指定 `update-full` OTA |
 | `--gsi IMG` | 显式指定 GSI；与 `--ota` 组合时只提供 system |
+| `--from-device [SERIAL]` | 以已连接 adb 设备为只读来源；与 `--source` / `--ota` / `--gsi` 互斥 |
+| `--module-zip FILE` | 同时写出 Magisk / KernelSU 模块 zip；仅支持 `--from-device`，且必须在 `--output` 之外 |
+| `--module-id ID` | 覆盖模块 `module.prop` 的 id；依赖 `--module-zip` |
+| `--module-author NAME` | 覆盖模块 `module.prop` 的 author；依赖 `--module-zip` |
 | `--scope main\|latin\|cjk\|all` | 替换范围，默认 `main` |
 | `--face N` | `--font` 是 TTC 时选第几个 face，默认 0 |
 | `--ttc wrap\|reference` | `.ttc` 槽位填法，默认 `wrap` |
@@ -217,13 +297,13 @@ family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映�
 | `--theme-fonts` | 同时替换 `fonts_customization.xml` 中的主题字体目录 |
 | `--include GLOB` | 额外纳入槽位，可重复 |
 | `--exclude GLOB` | 排除槽位，可重复 |
-| `--partitions LIST` | 从 OTA 提取哪些分区，默认 `system,product,system_ext` |
+| `--partitions LIST` | 处理哪些分区，默认 `system,product,system_ext` |
 | `--work-dir DIR` | 解包临时目录；显式指定时不会自动删除 |
 | `--keep-work` | 保留解包结果 |
-| `--dry-run` | 只打印计划，不写输出 |
+| `--dry-run` | 只打印计划，不写 overrides 目录或模块 zip |
 | `--json` | stdout 输出机器可读摘要 |
-| `--report FILE` | 把摘要写到输出目录之外 |
-| `--force` | 允许写入非空输出目录 |
+| `--report FILE` | 把摘要写到输出目录之外，且不能与 `--module-zip` 为同一文件 |
+| `--force` | 允许写入非空输出目录，并覆盖已有模块 zip |
 | `--verbose` | 列出逐文件细节 |
 
 ## 测试
@@ -241,9 +321,13 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - 配置解析与轴 / `index` / `postScriptName` 改写；
 - 保护槽位、四种 scope、字形覆盖、include / exclude、主题字体；
 - overrides 结构、硬链接、name 克隆、`--force`、dry-run 与 JSON 报告；
-- 混合来源的 `skip_mount.cfg` 解析与 GSI 内嵌 product / system_ext 选择。
+- 混合来源的 `skip_mount.cfg` 解析与 GSI 内嵌 product / system_ext 选择；
+- mock adb 的设备选择、root 探测回退、缓存树与符号链接解析、设备分区前缀映射、
+  设备侧 updatable APK 字体探测；
+- `--from-device` / `--module-zip` / 模块元数据参数校验、模块 zip 路径/元数据/
+  CRC/覆盖自检、已有隐藏映射重复修补幂等性。
 
-真实样本验证需要本机已有解出的 GSI 或 OTA：
+真实样本验证需要本机已有解出的 GSI / OTA，或一台已连接的 adb 设备：
 
 ```bash
 ./tools/font-patch/font-patch \
@@ -251,7 +335,17 @@ python3 -m unittest discover -s tools/font-patch/tests -v
   --source path/to/extracted-gsi \
   --output build/input/overrides-gsi \
   --dry-run --json
+
+./tools/font-patch/font-patch \
+  --font path/to/font.ttf \
+  --from-device \
+  --output build/input/overrides-device \
+  --module-zip build/out/modules/kernelsu/font-patch.zip \
+  --dry-run --json
 ```
+
+从设备生成时，`--dry-run` 只读取设备并报告计划与模块元数据，不安装模块，也不修改
+设备。
 
 ## 参考项目
 
@@ -263,8 +357,9 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 | [ayss2188/porsche-font](https://github.com/ayss2188/porsche-font) | 按设备真实存在的字体槽替换；`slots.sh` 的槽位发现、`ttcwrap.sh` 的多 face TTC 包装、`nameclone.sh` 的 name 表克隆思路；保时捷字体样本。 |
 | [ayss2188/custom-font-switcher](https://github.com/ayss2188/custom-font-switcher) | 按字体实际字符覆盖范围决定替换范围；只替换真实存在的槽位；默认保护 emoji、符号、时钟等高风险槽位；区分可变字体与静态字体的处理。 |
 
-这些项目是 Magisk / KernelSU 运行期模块；本工具只借鉴其字体配置与槽位处理思路，
-产物是交给 [`ota2fastboot --overrides`](../../README.md) 的构建期目录。
+这些项目是 Magisk / KernelSU 运行期模块；本工具只借鉴其字体配置与槽位处理思路：
+产物通常是交给 [`ota2fastboot --overrides`](../../README.md) 的构建期目录，设备来源
+下也可按设备分区布局打包成不带运行期脚本的独立模块 zip。
 
 ## 限制
 
@@ -279,5 +374,14 @@ python3 -m unittest discover -s tools/font-patch/tests -v
   运行工具构建；已有的同名字体更新仍会因 revision 上限被拒绝。
 - 隐藏 named family 会作为额外的系统 Typeface 名称存在，不被其他配置引用，也不
   影响标准回退链。
+- `--from-device` 依赖 adb 与设备可读的 `/system`；没有可用 `su` 时，受 SELinux
+  保护的配置可能读取失败并按警告跳过，特权 APK 的 updatable 字体名也可能探测不到。
+- 设备侧 `pm path` 返回的是当前活动 APK（可能位于 `/data/app` 的更新版本），字体名
+  集合以设备当时安装的包为准；缺失 `zipinfo` / `unzip` 的旧设备无法读取 APK 内部
+  字体资源。
+- 模块 zip 按生成时的设备物理分区布局与字体配置打包；换 ROM、重新分区或 GMS 更新
+  字体后需要重新生成。模块挂载与字体生效由 Magisk / KernelSU 负责，模块内不提供
+  `service.sh` 或运行期脚本。
 - TTC 包装、name 克隆和轴钳制效果需在目标设备上确认；实现与验证记录见
-  [开发记录](../../docs/notes/font-patch/notes.md)。
+  [font-patch 开发记录](../../docs/notes/font-patch/notes.md) 与
+  [设备来源与模块开发记录](../../docs/notes/font-device-module/notes.md)。

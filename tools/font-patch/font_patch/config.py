@@ -29,6 +29,7 @@ class FontRef:
     supported_axes: str | None
     axes: list[tuple[str, str | None]]
     element: ET.Element = field(repr=False, compare=False)
+    hidden_mapping: bool = False
 
 
 @dataclass
@@ -114,6 +115,17 @@ def parse_config(partition: str, rel: str, text: str) -> ConfigFile:
             for axis in element
             if axis.tag == "axis"
         ]
+        post_script_name = element.get("postScriptName")
+        hidden_mapping = False
+        if post_script_name and family is not None and family.tag == "family":
+            if not family.attrib:
+                parent_of_family = parent.get(family)
+                if (
+                    parent_of_family is not None
+                    and parent_of_family.tag == "family-list"
+                    and parent_of_family.get("name")
+                ):
+                    hidden_mapping = True
         fonts.append(
             FontRef(
                 filename=filename,
@@ -124,10 +136,11 @@ def parse_config(partition: str, rel: str, text: str) -> ConfigFile:
                 weight=element.get("weight"),
                 style=element.get("style"),
                 index=index,
-                post_script_name=element.get("postScriptName"),
+                post_script_name=post_script_name,
                 supported_axes=element.get("supportedAxes"),
                 axes=axes,
                 element=element,
+                hidden_mapping=hidden_mapping,
             )
         )
 
@@ -162,6 +175,15 @@ def apply_patch(
             continue
         element = ref.element
         new_name = decision.new_filename or ref.filename
+        if ref.hidden_mapping:
+            # Preserve an existing updatable-font mapping's PostScript names
+            # and style attributes; only follow a renamed target font.
+            if new_name != ref.filename:
+                element.text = new_name
+                changed.append(ref.filename)
+            if decision.remove_index:
+                element.attrib.pop("index", None)
+            continue
         element.text = new_name
         if element.text != ref.filename:
             changed.append(ref.filename)

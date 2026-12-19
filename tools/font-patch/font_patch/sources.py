@@ -12,6 +12,7 @@ from ota2fastboot.constants import SPARSE_MAGIC
 from ota2fastboot.ota import parse_op_list
 from ota2fastboot.stream import extract_partition
 
+from .device import DeviceInfo, open_device
 from .errors import FontPatchError
 from .log import Log
 from .tree import Tree, image_kind, open_tree
@@ -45,6 +46,7 @@ class Source:
     partitions: dict[str, PartitionRoot]
     work: Path | None = None
     notes: list[str] = field(default_factory=list)
+    device: DeviceInfo | None = None
 
     def close(self) -> None:
         closed: set[int] = set()
@@ -56,6 +58,17 @@ class Source:
 
     def describe(self) -> list[str]:
         lines = [f"source: {self.kind}"]
+        if self.device is not None:
+            device = self.device
+            details = [device.label]
+            if device.release or device.sdk:
+                version = device.release or "?"
+                if device.sdk:
+                    version += f" (SDK {device.sdk})"
+                details.append(f"Android {version}")
+            if device.build_id:
+                details.append(device.build_id)
+            lines.append("  device: " + ", ".join(details))
         for name in DEFAULT_PARTITIONS:
             partition = self.partitions.get(name)
             if partition is None:
@@ -311,6 +324,72 @@ def detect_source(path: Path) -> str:
         "a GSI image/directory, raw system.img/product.img files, or an "
         "extracted system tree"
     )
+
+
+def open_device_source(
+    serial: str | None,
+    partitions: set[str],
+    log: Log,
+) -> Source:
+    """Open a connected device as a read-only source."""
+
+    if "system" not in partitions:
+        raise FontPatchError("device source requires `system` in --partitions")
+    log.info("  inspecting connected device")
+    tree, info = open_device(serial)
+    try:
+        if not tree.is_dir("/system"):
+            raise FontPatchError(
+                "the connected device has no readable /system partition"
+            )
+        # A real top-level directory is a separate mount (module prefix keeps
+        # /product or /system_ext); a symlink (e.g. /product -> /system/product)
+        # is overlaid through its physical /system target.
+        def is_real_dir(path: str) -> bool:
+            try:
+                return tree.is_dir(path) and tree.readlink(path) is None
+            except (OSError, KeyError, FontPatchError):
+                return False
+
+        prefixes: dict[str, str] = {"system": "system"}
+        if "product" in partitions:
+            if is_real_dir("/product"):
+                prefixes["product"] = "product"
+            elif tree.is_dir("/system/product"):
+                prefixes["product"] = "system/product"
+        if "system_ext" in partitions:
+            if is_real_dir("/system_ext"):
+                prefixes["system_ext"] = "system_ext"
+            elif tree.is_dir("/system/system_ext"):
+                prefixes["system_ext"] = "system/system_ext"
+        source = Source(
+            kind=f"connected device ({info.label})",
+            partitions={
+                name: PartitionRoot(name, tree, prefix)
+                for name, prefix in prefixes.items()
+            },
+            device=info,
+        )
+        for name in ("product", "system_ext"):
+            if name not in source.partitions:
+                if name in partitions:
+                    log.debug(f"  {name}: not present on device")
+        log.info(
+            "  device: "
+            + ", ".join(
+                f"{name}={source.partitions[name].path('')}"
+                for name in ("system", "product", "system_ext")
+                if name in source.partitions
+            )
+        )
+        log.debug(
+            "  shell: "
+            + ("root" if getattr(tree.client, "uses_root", False) else "adb shell")
+        )
+        return source
+    except Exception:
+        tree.close()
+        raise
 
 
 def open_source(
