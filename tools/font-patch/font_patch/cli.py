@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -47,9 +48,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output",
         type=Path,
-        required=True,
         metavar="DIR",
-        help="overrides directory to write; must be empty unless --force",
+        help=(
+            "overrides directory to write; must be empty unless --force; "
+            "optional when --module-zip is given"
+        ),
     )
     source = parser.add_argument_group("source")
     source.add_argument(
@@ -88,10 +91,10 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         metavar="FILE",
         help=(
-            "also write a compact Magisk / KernelSU font module zip (one "
-            "font copy, install-time hardlinks and boot-time sha256 relink "
+            "write a compact Magisk / KernelSU font module zip (one font "
+            "copy, install-time hardlinks and boot-time sha256 relink "
             "check); requires --from-device and cannot be combined with "
-            "--name-clone"
+            "--name-clone; --output may be omitted to skip writing overrides"
         ),
     )
     module.add_argument(
@@ -424,9 +427,9 @@ def _inside(path: Path, parent: Path) -> bool:
 
 
 def _check_output_location(
-    output: Path, sources: list[Path | None], dry_run: bool
+    output: Path | None, sources: list[Path | None], dry_run: bool
 ) -> None:
-    if dry_run:
+    if output is None or dry_run:
         return
     for source in sources:
         if source is None or not source.is_dir():
@@ -442,27 +445,29 @@ def _same_path(left: Path, right: Path) -> bool:
 
 
 def _check_report_target(
-    report: Path | None, output: Path, module_zip: Path | None
+    report: Path | None, output: Path | None, module_zip: Path | None
 ) -> None:
     if report is None:
         return
-    try:
-        report.resolve().relative_to(output.resolve())
-    except ValueError:
-        pass
-    else:
-        raise FontPatchError("--report must be outside --output")
+    if output is not None:
+        try:
+            report.resolve().relative_to(output.resolve())
+        except ValueError:
+            pass
+        else:
+            raise FontPatchError("--report must be outside --output")
     if module_zip is not None and _same_path(report, module_zip):
         raise FontPatchError("--report must not be the same file as --module-zip")
 
 
-def _write_report(path: Path, data: dict, output: Path) -> None:
-    try:
-        path.resolve().relative_to(output.resolve())
-    except ValueError:
-        pass
-    else:
-        raise FontPatchError("--report must be outside --output")
+def _write_report(path: Path, data: dict, output: Path | None) -> None:
+    if output is not None:
+        try:
+            path.resolve().relative_to(output.resolve())
+        except ValueError:
+            pass
+        else:
+            raise FontPatchError("--report must be outside --output")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
@@ -487,6 +492,8 @@ def main(argv: list[str] | None = None) -> int:
 
         partitions = _parse_partitions(args.partitions)
         from_device = args.from_device is not None
+        if args.output is None and args.module_zip is None:
+            raise FontPatchError("--output is required unless --module-zip is given")
         if from_device and (
             args.source is not None
             or args.ota is not None
@@ -574,72 +581,86 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             _print_plan(plan, args.json)
-            report = write_overrides(plan, args.output, args.force, log)
             plan_data["dry_run"] = False
-            plan_data["output"] = {
-                "path": str(args.output),
-                "files": [
-                    {
-                        "path": item.logical,
-                        "size": item.size,
-                        "sha256": item.sha256,
-                        "linked": item.linked,
+            temp_output: Path | None = None
+            output = args.output
+            if output is None:
+                temp_output = Path(
+                    tempfile.mkdtemp(prefix="overrides-", dir=work)
+                )
+                output = temp_output
+            try:
+                report = write_overrides(plan, output, args.force, log)
+                if args.output is not None:
+                    plan_data["output"] = {
+                        "path": str(args.output),
+                        "files": [
+                            {
+                                "path": item.logical,
+                                "size": item.size,
+                                "sha256": item.sha256,
+                                "linked": item.linked,
+                            }
+                            for item in report.files
+                        ],
+                        "configs": report.configs,
+                        "unique_bytes": report.unique_bytes,
+                        "apparent_bytes": report.apparent_bytes,
+                        "hardlinks": report.links,
+                        "warnings": report.warnings,
+                        "dropped_codepoints": report.dropped_codepoints,
                     }
-                    for item in report.files
-                ],
-                "configs": report.configs,
-                "unique_bytes": report.unique_bytes,
-                "apparent_bytes": report.apparent_bytes,
-                "hardlinks": report.links,
-                "warnings": report.warnings,
-                "dropped_codepoints": report.dropped_codepoints,
-            }
-            module_result = None
-            if module_plan is not None:
-                module_result = write_module(
-                    module_plan, args.output, report, args.force, log
-                )
-                plan_data["module"] = module_result.as_dict()
-            if args.report:
-                _write_report(args.report, plan_data, args.output)
-            if args.json:
-                print(json.dumps(plan_data, ensure_ascii=False, indent=2))
-            else:
-                print("=== output ===")
-                print(f"  {args.output}")
-                print(
-                    f"  {len(report.files)} files, "
-                    f"{fmt_size(report.unique_bytes)} unique, "
-                    f"{fmt_size(report.apparent_bytes)} apparent, "
-                    f"{report.links} hardlink(s)"
-                )
-                for warning in report.warnings:
-                    print(f"  warning: {warning}")
-                if module_result is not None:
-                    metadata = module_result.plan.metadata
-                    print("=== module ===")
-                    print(f"  {module_result.plan.target}")
-                    print(
-                        f"  id: {metadata.id}, name: {metadata.name}, "
-                        f"version: {metadata.version}"
+                module_result = None
+                if module_plan is not None:
+                    module_result = write_module(
+                        module_plan, output, report, args.force, log
                     )
-                    print(f"  author: {metadata.author}")
-                    print(
-                        f"  sha256: {module_result.sha256}, "
-                        f"{len(module_result.files)} files"
-                    )
-                    print(
-                        f"  font: {module_result.plan.font.path} "
-                        f"({len(module_result.plan.targets)} hardlink target(s))"
-                    )
-                    print(
-                        "  install: Magisk Manager / KernelSU Manager -> "
-                        "install from storage"
-                    )
-                print(
-                    "  next: pass this directory to `ota2fastboot --overrides`"
-                )
-            return 0
+                    plan_data["module"] = module_result.as_dict()
+                if args.report:
+                    _write_report(args.report, plan_data, args.output)
+                if args.json:
+                    print(json.dumps(plan_data, ensure_ascii=False, indent=2))
+                else:
+                    if args.output is not None:
+                        print("=== output ===")
+                        print(f"  {args.output}")
+                        print(
+                            f"  {len(report.files)} files, "
+                            f"{fmt_size(report.unique_bytes)} unique, "
+                            f"{fmt_size(report.apparent_bytes)} apparent, "
+                            f"{report.links} hardlink(s)"
+                        )
+                    for warning in report.warnings:
+                        print(f"  warning: {warning}")
+                    if module_result is not None:
+                        metadata = module_result.plan.metadata
+                        print("=== module ===")
+                        print(f"  {module_result.plan.target}")
+                        print(
+                            f"  id: {metadata.id}, name: {metadata.name}, "
+                            f"version: {metadata.version}"
+                        )
+                        print(f"  author: {metadata.author}")
+                        print(
+                            f"  sha256: {module_result.sha256}, "
+                            f"{len(module_result.files)} files"
+                        )
+                        print(
+                            f"  font: {module_result.plan.font.path} "
+                            f"({len(module_result.plan.targets)} hardlink target(s))"
+                        )
+                        print(
+                            "  install: Magisk Manager / KernelSU Manager -> "
+                            "install from storage"
+                        )
+                    if args.output is not None:
+                        print(
+                            "  next: pass this directory to `ota2fastboot --overrides`"
+                        )
+                return 0
+            finally:
+                if temp_output is not None:
+                    shutil.rmtree(temp_output, ignore_errors=True)
         finally:
             if source is not None:
                 source.close()

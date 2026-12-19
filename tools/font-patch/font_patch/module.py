@@ -645,13 +645,13 @@ def _is_inside(path: Path, parent: Path) -> bool:
 
 
 def check_module_target(
-    target: Path, output: Path, force: bool, dry_run: bool
+    target: Path, output: Path | None, force: bool, dry_run: bool
 ) -> None:
     if target.is_symlink():
         raise FontPatchError(f"--module-zip must not be a symbolic link: {target}")
     if target.exists() and not target.is_file():
         raise FontPatchError(f"--module-zip is not a file: {target}")
-    if _is_inside(target, output):
+    if output is not None and _is_inside(target, output):
         raise FontPatchError("--module-zip must be outside --output")
     if not dry_run and target.exists() and not force:
         raise FontPatchError(

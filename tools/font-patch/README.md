@@ -63,6 +63,12 @@ overrides，不直接修改镜像、GSI 或 OTA。来源可以是本地 OTA / GS
   --module-zip build/out/modules/kernelsu/font-patch.zip \
   --dry-run --json
 
+# 3b. 只生成模块 zip，不保留 overrides
+./tools/font-patch/font-patch \
+  --font ~/fonts/my-font.ttf \
+  --from-device \
+  --module-zip build/out/modules/kernelsu/font-patch.zip
+
 # 4. 交给转换器
 python3 -m ota2fastboot path/to/PD2172F-...-update-full \
   --gsi path/to/gsi.img \
@@ -243,11 +249,12 @@ family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映�
 
 ### 模块 zip
 
-`--module-zip FILE` 仅可与 `--from-device` 搭配：在写出 overrides 的同时，按设备
-实际物理分区前缀打包成紧凑的通用 Magisk / KernelSU 模块 zip。目标路径必须在
-`--output` 之外；已存在时需 `--force` 才会覆盖，`--dry-run` 不写 zip。
-`--name-clone` 会为每个目标生成不同 name 表，无法共用一份字体，因此与
-`--module-zip` 互斥并在打开设备前报错。
+`--module-zip FILE` 仅可与 `--from-device` 搭配：按设备实际物理分区前缀打包成紧凑
+的通用 Magisk / KernelSU 模块 zip。提供 `--output` 时同时写出 overrides；省略
+`--output` 时只生成模块 zip，overrides 写入临时目录并在完成后删除，JSON 摘要不含
+`output` 字段。模块 zip 路径必须在 `--output` 之外；已存在时需 `--force` 才会
+覆盖，`--dry-run` 不写 overrides 或 zip。`--name-clone` 会为每个目标生成不同 name
+表，无法共用一份字体，因此与 `--module-zip` 互斥并在打开设备前报错。
 
 ```
 font-module.zip
@@ -319,12 +326,12 @@ TTC 包装，普通 `.ttf` 目标路径也指向同一 TTC 内容（face 0），
 | 参数 | 说明 |
 | --- | --- |
 | `--font FILE` | 必填；TTF / OTF / TTC |
-| `--output DIR` | 必填；空目录或不存在；非空需 `--force` |
+| `--output DIR` | overrides 输出目录；未使用 `--module-zip` 时必填，空目录或不存在，非空需 `--force` |
 | `--source PATH` | 自动识别 OTA / GSI / 镜像目录 / 已解出目录树 |
 | `--ota DIR` | 显式指定 `update-full` OTA |
 | `--gsi IMG` | 显式指定 GSI；与 `--ota` 组合时只提供 system |
 | `--from-device [SERIAL]` | 以已连接 adb 设备为只读来源；与 `--source` / `--ota` / `--gsi` 互斥 |
-| `--module-zip FILE` | 同时写出紧凑的 Magisk / KernelSU 模块 zip（单字体 + 安装时硬链接 + 开机按 sha256 校验重建）；仅支持 `--from-device`，必须在 `--output` 之外，且与 `--name-clone` 互斥 |
+| `--module-zip FILE` | 写出紧凑的 Magisk / KernelSU 模块 zip（单字体 + 安装时硬链接 + 开机按 sha256 校验重建）；仅支持 `--from-device`，必须在 `--output` 之外，且与 `--name-clone` 互斥；可省略 `--output` |
 | `--module-id ID` | 覆盖模块 `module.prop` 的 id；依赖 `--module-zip` |
 | `--module-author NAME` | 覆盖模块 `module.prop` 的 author；依赖 `--module-zip` |
 | `--scope main\|latin\|cjk\|all` | 替换范围，默认 `main` |
@@ -339,7 +346,7 @@ TTC 包装，普通 `.ttf` 目标路径也指向同一 TTC 内容（face 0），
 | `--keep-work` | 保留解包结果 |
 | `--dry-run` | 只打印计划，不写 overrides 目录或模块 zip |
 | `--json` | stdout 输出机器可读摘要 |
-| `--report FILE` | 把摘要写到输出目录之外，且不能与 `--module-zip` 为同一文件 |
+| `--report FILE` | 把摘要写到输出目录之外，且不能与 `--module-zip` 为同一文件；省略 `--output` 时仅需避免与 `--module-zip` 同文件 |
 | `--force` | 允许写入非空输出目录，并覆盖已有模块 zip |
 | `--verbose` | 列出逐文件细节 |
 
@@ -362,6 +369,7 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - mock adb 的设备选择、root 探测回退、缓存树与符号链接解析、设备分区前缀映射、
   设备侧 updatable APK 字体探测；
 - `--from-device` / `--module-zip` / 模块元数据参数校验、单字体模块 zip、
+  省略 `--output` 的仅模块生成与 dry-run、临时 overrides 清理、
   `common.sh` / `customize.sh` / `post-fs-data.sh` 模板渲染、`fonts.list` 与
   `customize.sh` 安装时硬链接模拟、`font.sha256` 记录与 `post-fs-data.sh`
   开机校验/换字体重建硬链接模拟、模块路径/元数据/CRC/覆盖自检、

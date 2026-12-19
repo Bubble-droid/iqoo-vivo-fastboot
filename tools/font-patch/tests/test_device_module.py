@@ -1245,6 +1245,10 @@ class ModuleTest(unittest.TestCase):
             module_module.check_module_target(target, output, False, dry_run=False)
         self.assertIn("already exists", str(context.exception))
         module_module.check_module_target(target, output, True, dry_run=False)
+        module_module.check_module_target(target, None, True, dry_run=False)
+        with self.assertRaises(FontPatchError) as context:
+            module_module.check_module_target(target, None, False, dry_run=False)
+        self.assertIn("already exists", str(context.exception))
         with self.assertRaises(FontPatchError) as context:
             module_module.check_module_target(
                 output / "module.zip", output, False, dry_run=True
@@ -1479,6 +1483,18 @@ class CliDeviceTest(unittest.TestCase):
                     )
                 self.assertEqual(code, 2, stdout + stderr)
                 self.assertIn(expected, stderr)
+        with mock.patch.object(
+            cli,
+            "open_device_source",
+            side_effect=AssertionError("device should not be opened"),
+        ):
+            code, stdout, stderr = self.run_cli_split(
+                "--font", str(self.font), "--from-device"
+            )
+        self.assertEqual(code, 2, stdout + stderr)
+        self.assertIn(
+            "--output is required unless --module-zip is given", stderr
+        )
         self.assertFalse(self.output.exists())
         self.assertFalse(self.module_zip.exists())
 
@@ -1736,6 +1752,83 @@ class CliDeviceTest(unittest.TestCase):
         with zipfile.ZipFile(self.module_zip) as archive:
             self.assertIn("module.prop", archive.namelist())
             self.assertIsNone(archive.testzip())
+
+    def test_device_module_without_output(self) -> None:
+        import hashlib
+
+        calls: list[dict] = []
+        with mock.patch.object(
+            cli,
+            "open_device_source",
+            side_effect=self._fake_open_device(calls),
+        ):
+            code, stdout, stderr = self.run_cli_split(
+                "--font",
+                str(self.font),
+                "--work-dir",
+                str(self.work),
+                "--from-device",
+                "--module-zip",
+                str(self.module_zip),
+                "--module-author",
+                "Test Author",
+                "--report",
+                str(self.report),
+            )
+        self.assertEqual(code, 0, stdout + stderr)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("=== module ===", stdout)
+        self.assertNotIn("=== output ===", stdout)
+        self.assertNotIn("ota2fastboot --overrides", stdout)
+        self.assertFalse(self.output.exists())
+        self.assertTrue(self.module_zip.is_file())
+        payload = json.loads(self.report.read_text())
+        self.assertFalse(payload["dry_run"])
+        self.assertNotIn("output", payload)
+        self.assertEqual(payload["module"]["id"], "fontpatch_2022")
+        self.assertEqual(payload["module"]["author"], "Test Author")
+        self.assertEqual(
+            payload["module"]["sha256"],
+            hashlib.sha256(self.module_zip.read_bytes()).hexdigest(),
+        )
+        with zipfile.ZipFile(self.module_zip) as archive:
+            self.assertIn("module.prop", archive.namelist())
+            self.assertIn("font-patch.ttc", archive.namelist())
+            self.assertIsNone(archive.testzip())
+        self.assertEqual(list(self.work.glob("overrides-*")), [])
+
+    def test_device_module_without_output_dry_run(self) -> None:
+        calls: list[dict] = []
+        with mock.patch.object(
+            cli,
+            "open_device_source",
+            side_effect=self._fake_open_device(calls),
+        ):
+            code, stdout, stderr = self.run_cli_split(
+                "--font",
+                str(self.font),
+                "--work-dir",
+                str(self.work),
+                "--from-device",
+                "--dry-run",
+                "--json",
+                "--module-zip",
+                str(self.module_zip),
+                "--module-author",
+                "Test Author",
+                "--report",
+                str(self.report),
+            )
+        self.assertEqual(code, 0, stdout + stderr)
+        self.assertEqual(len(calls), 1)
+        payload = json.loads(stdout)
+        self.assertTrue(payload["dry_run"])
+        self.assertNotIn("output", payload)
+        self.assertTrue(payload["module"]["dry_run"])
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.module_zip.exists())
+        self.assertEqual(json.loads(self.report.read_text()), payload)
+        self.assertEqual(list(self.work.glob("overrides-*")), [])
 
     def test_device_module_rejects_invalid_metadata_before_writing(self) -> None:
         cases = [
