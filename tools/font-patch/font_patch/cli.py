@@ -408,8 +408,8 @@ def _print_module_plan(
     )
     print(
         f"  files: {len(module_plan.planned_paths())} "
-        "(module.prop, README.md, customize.sh, post-fs-data.sh, "
-        f"fonts.list, 1 font, {len(module_plan.configs)} config(s))"
+        "(module.prop, README.md, common.sh, customize.sh, "
+        f"post-fs-data.sh, fonts.list, 1 font, {len(module_plan.configs)} config(s))"
     )
     if dry_run:
         print("  dry-run: zip not written")

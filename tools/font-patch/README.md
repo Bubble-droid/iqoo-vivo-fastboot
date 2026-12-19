@@ -253,6 +253,7 @@ family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映�
 font-module.zip
 ├── module.prop
 ├── README.md
+├── common.sh             # 脚本共享的 sha256 与硬链接函数
 ├── customize.sh          # 安装时按 fonts.list 创建硬链接并记录字体 sha256
 ├── post-fs-data.sh       # 开机挂载前校验字体 sha256，变化时重建硬链接
 ├── fonts.list            # 要替换的模块内字体目标路径
@@ -266,8 +267,9 @@ font-module.zip
 `product/...`、`system_ext/...`。zip 不再为每个字体槽位重复打包字体，只包含一份
 修补后的字体（已设置 `head.fontRevision`、过滤 cmap；有 `.ttc` wrap 槽位时为最大
 face 数的 TTC 包装，`--ttc reference` 时为普通 sfnt）、修补后的 `*.xml` 配置、
-`fonts.list`、`customize.sh`、`post-fs-data.sh`、`module.prop` 与 `README.md`；
-不含 `service.sh`、Xposed 或运行时 hook，也不使用 `/data/fonts`。
+`fonts.list`、`common.sh`、`customize.sh`、`post-fs-data.sh`、`module.prop` 与
+`README.md`；脚本由 `tools/font-patch/templates/` 下的模板渲染，共享函数在
+`common.sh`；不含 `service.sh`、Xposed 或运行时 hook，也不使用 `/data/fonts`。
 
 `customize.sh` 在 Magisk / KernelSU 安装模块时执行：读取 `fonts.list` 中的目标
 路径，在 `$MODPATH` 下创建目录，然后为每个目标路径创建指向唯一字体文件的硬链接，
@@ -360,8 +362,9 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - mock adb 的设备选择、root 探测回退、缓存树与符号链接解析、设备分区前缀映射、
   设备侧 updatable APK 字体探测；
 - `--from-device` / `--module-zip` / 模块元数据参数校验、单字体模块 zip、
-  `fonts.list` 与 `customize.sh` 安装时硬链接模拟、`font.sha256` 记录与
-  `post-fs-data.sh` 开机校验/换字体重建硬链接模拟、模块路径/元数据/CRC/覆盖自检、
+  `common.sh` / `customize.sh` / `post-fs-data.sh` 模板渲染、`fonts.list` 与
+  `customize.sh` 安装时硬链接模拟、`font.sha256` 记录与 `post-fs-data.sh`
+  开机校验/换字体重建硬链接模拟、模块路径/元数据/CRC/覆盖自检、
   已有隐藏映射重复修补幂等性。
 
 真实样本验证需要本机已有解出的 GSI / OTA，或一台已连接的 adb 设备：
@@ -429,5 +432,4 @@ python3 -m unittest discover -s tools/font-patch/tests -v
   挂载效果需在目标设备确认；不接受该做法时可用 `--ttc reference` 生成普通 sfnt。
 - TTC 包装、name 克隆和轴钳制效果需在目标设备上确认；实现与验证记录见
   [font-patch 开发记录](../../docs/notes/font-patch/notes.md) 与
-  [设备来源与模块开发记录](../../docs/notes/font-device-module/notes.md) 与
-  [模块体积优化开发记录](../../docs/notes/font-module-slim/notes.md)。
+  [设备来源与模块开发记录](../../docs/notes/font-module/notes.md)。

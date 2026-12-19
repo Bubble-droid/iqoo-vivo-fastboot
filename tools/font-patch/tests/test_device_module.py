@@ -956,8 +956,21 @@ class ModuleTest(unittest.TestCase):
             sorted(target.path for target in module_plan.targets),
         )
         self.assertIn(
-            'ln "$font_src" "$dest"',
+            'ln "$_fp_font_src" "$_fp_dest"',
+            module_plan.common_script.decode(),
+        )
+        self.assertIn("sha256_file", module_plan.common_script.decode())
+        self.assertIn(
+            'COMMON_SCRIPT=common.sh',
             module_plan.installer.decode(),
+        )
+        self.assertIn(
+            '. "$MODPATH/$COMMON_SCRIPT"',
+            module_plan.installer.decode(),
+        )
+        self.assertIn(
+            '. "$MODDIR/$COMMON_SCRIPT"',
+            module_plan.boot_script.decode(),
         )
         self.assertIn(
             "sha256_file",
@@ -978,6 +991,7 @@ class ModuleTest(unittest.TestCase):
         self.assertIn("Magisk", readme)
         self.assertIn("KernelSU", readme)
         self.assertIn("/system/product", readme)
+        self.assertIn("common.sh", readme)
         self.assertIn("customize.sh", readme)
         self.assertIn("post-fs-data.sh", readme)
         self.assertIn("fonts.list", readme)
@@ -1001,6 +1015,7 @@ class ModuleTest(unittest.TestCase):
         self.assertEqual(planned, set(module_plan.planned_paths()))
         self.assertIn("module.prop", planned)
         self.assertIn("README.md", planned)
+        self.assertIn("common.sh", planned)
         self.assertIn("customize.sh", planned)
         self.assertIn("post-fs-data.sh", planned)
         self.assertIn("fonts.list", planned)
@@ -1033,12 +1048,15 @@ class ModuleTest(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             self.assertEqual(archive.read("module.prop"), module_plan.module_prop)
             self.assertEqual(archive.read("README.md"), module_plan.readme)
+            self.assertEqual(
+                archive.read("common.sh"), module_plan.common_script
+            )
             self.assertEqual(archive.read("customize.sh"), module_plan.installer)
             self.assertEqual(
                 archive.read("post-fs-data.sh"), module_plan.boot_script
             )
             self.assertEqual(archive.read("fonts.list"), module_plan.font_list)
-            for script_name in ("customize.sh", "post-fs-data.sh"):
+            for script_name in ("common.sh", "customize.sh", "post-fs-data.sh"):
                 self.assertEqual(
                     (archive.getinfo(script_name).external_attr >> 16) & 0o777,
                     0o755,
@@ -1077,6 +1095,7 @@ class ModuleTest(unittest.TestCase):
         install_dir.mkdir()
         with zipfile.ZipFile(target) as archive:
             for name in (
+                "common.sh",
                 "customize.sh",
                 "post-fs-data.sh",
                 "fonts.list",
@@ -1509,6 +1528,7 @@ class CliDeviceTest(unittest.TestCase):
         paths = {item["path"] for item in module["files"]}
         self.assertIn("module.prop", paths)
         self.assertIn("README.md", paths)
+        self.assertIn("common.sh", paths)
         self.assertIn("customize.sh", paths)
         self.assertIn("post-fs-data.sh", paths)
         self.assertIn("fonts.list", paths)
@@ -1577,6 +1597,7 @@ class CliDeviceTest(unittest.TestCase):
             root_names = {
                 "module.prop",
                 "README.md",
+                "common.sh",
                 "customize.sh",
                 "post-fs-data.sh",
                 "fonts.list",
@@ -1605,6 +1626,7 @@ class CliDeviceTest(unittest.TestCase):
             self.assertIn("Magisk", readme)
             self.assertIn("KernelSU", readme)
             self.assertIn("/system/product", readme)
+            self.assertIn("common.sh", readme)
             self.assertIn("customize.sh", readme)
             self.assertIn("post-fs-data.sh", readme)
             self.assertIn("fonts.list", readme)
@@ -1653,7 +1675,11 @@ class CliDeviceTest(unittest.TestCase):
                 "system/product/fonts/GoogleSans-Regular.ttf", names
             )
             self.assertIn(
-                'ln "$font_src" "$dest"',
+                'ln "$_fp_font_src" "$_fp_dest"',
+                archive.read("common.sh").decode("utf-8"),
+            )
+            self.assertIn(
+                '. "$MODPATH/$COMMON_SCRIPT"',
                 archive.read("customize.sh").decode("utf-8"),
             )
             self.assertIn(
