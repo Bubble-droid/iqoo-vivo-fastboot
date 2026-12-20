@@ -104,19 +104,55 @@ def read_restore(
     return result
 
 
+def _format_init_arg(value: str) -> str:
+    """Format *value* as a single argument of an init ``.rc`` command.
+
+    init's tokenizer splits unquoted whitespace and treats a leading ``#`` as
+    a comment.  Inside double quotes backslashes are literal, so quote plain
+    whitespace values and fall back to backslash escapes when quotes or tabs
+    are present.
+    """
+
+    if not value:
+        return '""'
+    needs_quoting = any(char.isspace() for char in value) or value.startswith(
+        "#"
+    )
+    has_unsafe = any(char in '"\\\t' for char in value)
+    if needs_quoting and not has_unsafe:
+        return f'"{value}"'
+    if not needs_quoting and not has_unsafe:
+        return value
+    escaped: list[str] = []
+    for index, char in enumerate(value):
+        if char == "\\":
+            escaped.append("\\\\")
+        elif char == '"':
+            escaped.append('\\"')
+        elif char == " ":
+            escaped.append("\\ ")
+        elif char == "\t":
+            escaped.append("\\t")
+        elif char == "#" and index == 0:
+            escaped.append("\\#")
+        else:
+            escaped.append(char)
+    return "".join(escaped)
+
+
 def render_init_rc(
     section: dict[str, Any], header: str, label: str
 ) -> str:
     lines = [header.rstrip(), "on load_persist_props_action"]
     props = read_properties(section, label)
     for key, value in props.items():
-        lines.append(f"    setprop {key} {value}")
+        lines.append(f"    setprop {key} {_format_init_arg(value)}")
     for key, value in read_restore(section, label):
         lines.extend(
             [
                 "",
                 f"on property:{key}={value}",
-                f"    setprop {key} {props[key]}",
+                f"    setprop {key} {_format_init_arg(props[key])}",
             ]
         )
     return "\n".join(lines) + "\n"

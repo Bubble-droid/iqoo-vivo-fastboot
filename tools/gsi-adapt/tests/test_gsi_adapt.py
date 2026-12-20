@@ -406,6 +406,27 @@ class ProfileTest(unittest.TestCase):
             props["properties"],
             {
                 "ro.vivo.os.version": "6.0",
+                "ro.product.model.bbk": "PD2172F_EX",
+                "ro.product.customize.bbk": "IN",
+                "ro.product.country.region": "IN",
+                "ro.product.customize.comercial": "BMW",
+                "ro.vivo.product.model": "PD2172F_EX",
+                "ro.vivo.product.platform": "SM8450",
+                "ro.vivo.product.solution": "QCOM",
+                "ro.vivo.product.overseas": "yes",
+                "ro.vivo.product.series": "IQOO",
+                "ro.vivo.product.release.name": "iQOO 9 Pro",
+                "ro.vivo.hardware.version": "PD2172F_EXMA",
+                "ro.vivo.system.product.model": "PD2172F_EX",
+                "ro.vivo.system.product.version": "PD2172F_EX_A_15.3.19.0.W30",
+                "ro.vivo.system.hardware.version": "PD2172F_EXMA",
+                "ro.vivo.system.region.version": "W30",
+                "ro.vivo.oem.name": "PD2172F_EX_IN_NULL_BMW",
+                "ro.vivo.camera.watermark": "iQOO 9 Pro",
+                "ro.vivo.os.name": "vos",
+                "ro.vivo.device.type": "phone",
+                "ro.vivo.net.entry": "no",
+                "ro.vivo.board.version": "MA",
                 "persist.sys.phh.include_all_cameras": "true",
                 "persist.debug.wfd.enable": "1",
                 "persist.vendor.data.mode": "concurrent",
@@ -567,6 +588,32 @@ class PropsTest(unittest.TestCase):
             {"properties": {"ro.vivo.os.version": "6.0"}}
         )
         self.assertNotIn("on property:", text)
+
+    def test_render_rc_quotes_and_escapes_values(self) -> None:
+        text = render_props_rc(
+            {
+                "properties": {
+                    "ro.vivo.camera.watermark": "iQOO 9 Pro",
+                    "ro.test.empty": "",
+                    "ro.test.special": 'a"b\\c d',
+                    "ro.test.tab": "a\tb",
+                    "ro.test.hash": "#tag",
+                },
+                "restore": {"ro.vivo.camera.watermark": ["none"]},
+            }
+        )
+        self.assertIn(
+            '    setprop ro.vivo.camera.watermark "iQOO 9 Pro"', text
+        )
+        self.assertIn('    setprop ro.test.empty ""', text)
+        self.assertIn('    setprop ro.test.special a\\"b\\\\c\\ d', text)
+        self.assertIn("    setprop ro.test.tab a\\tb", text)
+        self.assertIn('    setprop ro.test.hash "#tag"', text)
+        self.assertIn(
+            "on property:ro.vivo.camera.watermark=none\n"
+            '    setprop ro.vivo.camera.watermark "iQOO 9 Pro"\n',
+            text,
+        )
 
     def test_restore_rejects_bad_entries(self) -> None:
         base = {
@@ -791,6 +838,12 @@ class CliTest(unittest.TestCase):
             self.assertIn("setprop persist.vendor.data.mode concurrent", text)
             self.assertIn("setprop ro.telephony.default_network 33,33", text)
             self.assertIn(
+                'setprop ro.vivo.product.release.name "iQOO 9 Pro"', text
+            )
+            self.assertIn(
+                'setprop ro.vivo.camera.watermark "iQOO 9 Pro"', text
+            )
+            self.assertIn(
                 "on property:persist.sys.phh.include_all_cameras=false",
                 text,
             )
@@ -834,6 +887,27 @@ class CliTest(unittest.TestCase):
                 {change["key"] for change in result["props"]["changes"]},
                 {
                     "ro.vivo.os.version",
+                    "ro.product.model.bbk",
+                    "ro.product.customize.bbk",
+                    "ro.product.country.region",
+                    "ro.product.customize.comercial",
+                    "ro.vivo.product.model",
+                    "ro.vivo.product.platform",
+                    "ro.vivo.product.solution",
+                    "ro.vivo.product.overseas",
+                    "ro.vivo.product.series",
+                    "ro.vivo.product.release.name",
+                    "ro.vivo.hardware.version",
+                    "ro.vivo.system.product.model",
+                    "ro.vivo.system.product.version",
+                    "ro.vivo.system.hardware.version",
+                    "ro.vivo.system.region.version",
+                    "ro.vivo.oem.name",
+                    "ro.vivo.camera.watermark",
+                    "ro.vivo.os.name",
+                    "ro.vivo.device.type",
+                    "ro.vivo.net.entry",
+                    "ro.vivo.board.version",
                     "persist.sys.phh.include_all_cameras",
                     "persist.debug.wfd.enable",
                     "persist.vendor.data.mode",
