@@ -24,6 +24,9 @@ from .changes import Change
 from .errors import GsiAdaptError
 
 INIT_RC_DIR = "product/etc/init"
+# bionic/libc and init store each property value in a 92-byte buffer,
+# including the trailing NUL, so init's setprop rejects values of 92+ bytes.
+PROP_VALUE_MAX = 92
 
 
 def init_rc_path(name: str) -> str:
@@ -52,6 +55,11 @@ def _validate_property(
     if "\n" in text or "\r" in text:
         raise GsiAdaptError(
             f"invalid {label} property value for {name!r}"
+        )
+    if len(text.encode("utf-8")) >= PROP_VALUE_MAX:
+        raise GsiAdaptError(
+            f"{label} property {name!r} value exceeds "
+            f"{PROP_VALUE_MAX - 1} bytes"
         )
     return name, text
 

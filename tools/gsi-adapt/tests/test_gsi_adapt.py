@@ -785,18 +785,15 @@ class ProfileTest(unittest.TestCase):
                 "ro.vivo.ozo_camera_enable": "true",
                 "vendor.camera.aux.packagelist": (
                     "org.codeaurora.snapcam,com.android.camera,"
-                    "org.lineageos.aperture,com.vivo.bsptest,"
-                    "com.iqoo.engineermode"
+                    "org.lineageos.aperture,com.vivo.bsptest"
                 ),
                 "vendor.camera.fullsize.extrapackagelist": (
                     "com.finalwire.aida64,org.lineageos.aperture,"
                     "org.codeaurora.snapcam,com.android.camera"
                 ),
                 "vendor.camera.fullsize.packagelist": (
-                    "com.antutu.ABenchMark,com.ludashi.benchmark,"
-                    "com.feisu.cpujkds,com.xsoftstudio.androtics,"
-                    "org.lineageos.aperture,org.codeaurora.snapcam,"
-                    "com.android.camera"
+                    "com.antutu.ABenchMark,org.lineageos.aperture,"
+                    "org.codeaurora.snapcam,com.android.camera"
                 ),
             },
         )
@@ -1159,6 +1156,12 @@ class PropsTest(unittest.TestCase):
                 render_props_rc({"properties": {name: "1"}})
         with self.assertRaises(GsiAdaptError):
             render_props_rc({"properties": {"ro.a": "1\n2"}})
+        with self.assertRaises(GsiAdaptError):
+            render_props_rc({"properties": {"ro.a": "x" * 92}})
+        self.assertIn(
+            "    setprop ro.a " + "x" * 91 + "\n",
+            render_props_rc({"properties": {"ro.a": "x" * 91}}),
+        )
         with self.assertRaises(GsiAdaptError):
             render_props_rc({"properties": {}})
 

@@ -29,7 +29,7 @@
   "ro.vivo.system.product.model": "PD2172F_EX",
   "ro.vivo.system.product.version": "PD2172F_EX_A_15.3.19.0.W30",
   "ro.vivo.system.region.version": "W30",
-  "vendor.camera.aux.packagelist": "org.codeaurora.snapcam,com.android.camera,org.lineageos.aperture,com.vivo.bsptest,com.iqoo.engineermode",
+  "vendor.camera.aux.packagelist": "org.codeaurora.snapcam,com.android.camera,org.lineageos.aperture,com.vivo.bsptest",
   "vendor.camera.fullsize.extrapackagelist": "com.finalwire.aida64,org.lineageos.aperture,org.codeaurora.snapcam,com.android.camera",
-  "vendor.camera.fullsize.packagelist": "com.antutu.ABenchMark,com.ludashi.benchmark,com.feisu.cpujkds,com.xsoftstudio.androtics,org.lineageos.aperture,org.codeaurora.snapcam,com.android.camera"
+  "vendor.camera.fullsize.packagelist": "com.antutu.ABenchMark,org.lineageos.aperture,org.codeaurora.snapcam,com.android.camera"
 }

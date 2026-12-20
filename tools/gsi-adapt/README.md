@@ -241,9 +241,10 @@ profiles/pd2172f-a16-crdroid/
   overrides 目录内。
 - `props` 组件名动态决定 init rc 落点：`product/etc/init/gsi-adapt-<name>.rc`，无需在
   profile 里硬编码；旧 profile 显式写的 `init_rc` 仍作为覆盖项兼容。
-- 同一 `(type, name)` 重复、未知 `type`、空分类、分类内嵌套对象、跨分类重复属性或重复
-  rc 都会报错；同名不同类别允许（内置 profile 的 `props.ims` 与 `apk.ims` 即如此），
-  `--domain ims` 会同时选中它们。
+- 同一 `(type, name)` 重复、未知 `type`、空分类、分类内嵌套对象、跨分类重复属性、重复
+  rc、属性值超过 91 字节（`init` 的 `setprop` 限制，含 NUL 共 92 字节）都会报错；
+  同名不同类别允许（内置 profile 的 `props.ims` 与 `apk.ims` 即如此），`--domain ims`
+  会同时选中它们。
 
 旧布局继续兼容：顶层 domain 段、`overlay.resources` / `static` 包装、扁平 `props` 段
 （顶层 `init_rc` + `properties` + `restore`，只生成单个 rc）、内联属性映射以及
