@@ -18,15 +18,16 @@ for path in (str(TOOL_DIR), str(REPO_ROOT)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from gsi_adapt import apk  # noqa: E402
 from gsi_adapt import cli  # noqa: E402
-from gsi_adapt import ims  # noqa: E402
 from gsi_adapt.errors import GsiAdaptError  # noqa: E402
 from gsi_adapt.fod import diff as diff_fod  # noqa: E402
 from gsi_adapt.fod import validate as validate_fod  # noqa: E402
-from gsi_adapt.ims import diff as diff_ims  # noqa: E402
-from gsi_adapt.ims import plan, properties, render_rc  # noqa: E402
+from gsi_adapt.apk import plan as plan_apk  # noqa: E402
 from gsi_adapt.props import diff as diff_props  # noqa: E402
+from gsi_adapt.props import diff_component as diff_props_component  # noqa: E402
 from gsi_adapt.props import plan as plan_props  # noqa: E402
+from gsi_adapt.props import plan_component as plan_props_component  # noqa: E402
 from gsi_adapt.props import render_rc as render_props_rc  # noqa: E402
 from gsi_adapt.patch import write_bytes, write_overrides  # noqa: E402
 from gsi_adapt.power import (  # noqa: E402
@@ -314,6 +315,13 @@ class FodTest(unittest.TestCase):
         self.assertTrue(any("radius must be positive" in item for item in problems))
 
 
+def component(profile: dict, kind: str, name: str) -> dict:
+    for item in profile.get("components", []):
+        if item["type"] == kind and item["name"] == name:
+            return item
+    raise AssertionError(f"missing {kind} component {name!r}")
+
+
 class ProfileTest(unittest.TestCase):
     def test_builtin_profile_is_listed(self) -> None:
         self.assertIn("pd2172f-a16-crdroid", list_profiles())
@@ -322,34 +330,69 @@ class ProfileTest(unittest.TestCase):
         profile, directory = load_profile("pd2172f-a16-crdroid")
         self.assertEqual(profile["name"], "pd2172f-a16-crdroid")
         self.assertTrue((directory / "profile.json").is_file())
-        self.assertIn("battery.capacity", profile["power_profile"]["values"])
+        power = component(profile, "overlay", "power")
+        self.assertIn("battery.capacity", power["data"]["values"])
 
     def test_builtin_profile_has_shared_priority(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
-        self.assertEqual(profile["overlay"]["priority"], 500)
-        self.assertNotIn("package", profile["overlay"])
-        for section in ("power_profile", "display", "fod"):
-            self.assertNotIn("package", profile[section])
-            self.assertNotIn("priority", profile[section])
+        overlays = [
+            item for item in profile["components"] if item["type"] == "overlay"
+        ]
+        self.assertEqual([item["name"] for item in overlays], ["power", "display", "fod"])
+        for item in overlays:
+            self.assertEqual(item["priority"], 500)
+            self.assertIsNone(item["package"])
+            self.assertEqual(item["format"], item["name"])
 
-    def test_builtin_profile_groups_overlay_and_static(self) -> None:
-        profile, _ = load_profile("pd2172f-a16-crdroid")
-        self.assertIn("overlay", profile)
-        self.assertIn("static", profile)
-        self.assertIn("power_profile", profile["overlay"]["resources"])
-        self.assertIn("fod", profile["overlay"]["resources"])
-        self.assertIn("ims", profile["static"])
-        self.assertIn("props", profile["static"])
-        # Flattened view stays available for the rest of the tool.
-        self.assertIn("battery.capacity", profile["power_profile"]["values"])
-        self.assertIn(
-            "ro.vivo.os.version", profile["props"]["properties"]["camera"]
+    def test_builtin_profile_uses_typed_components(self) -> None:
+        profile, directory = load_profile("pd2172f-a16-crdroid")
+        raw = json.loads(
+            (directory / "profile.json").read_text(encoding="utf-8")
         )
+        self.assertIn("components", raw)
+        for key in ("overlay", "power_profile", "display", "fod", "ims", "props", "static"):
+            self.assertNotIn(key, raw)
+        self.assertEqual(
+            [(item["type"], item["name"]) for item in raw["components"]],
+            [
+                ("overlay", "power"),
+                ("overlay", "display"),
+                ("overlay", "fod"),
+                ("props", "ims"),
+                ("props", "camera"),
+                ("props", "stock"),
+                ("apk", "ims"),
+            ],
+        )
+        for item in raw["components"]:
+            self.assertIn("source", item)
+            self.assertNotIn("init_rc", item)
+        self.assertEqual(
+            component(profile, "overlay", "power")["source"], "overlay/power.json"
+        )
+        for relative in (
+            "overlay/power.json",
+            "overlay/display.json",
+            "overlay/fod.json",
+            "props/ims.json",
+            "props/camera.json",
+            "props/stock.json",
+        ):
+            self.assertTrue((directory / relative).is_file(), relative)
+        self.assertFalse((directory / "overlay" / "power_profile.json").exists())
+        self.assertFalse((directory / "ims").exists())
+        self.assertIn("battery.capacity", component(profile, "overlay", "power")["data"]["values"])
+        self.assertEqual(
+            component(profile, "props", "camera")["properties"]["ro.vivo.os.version"],
+            "6.0",
+        )
+        ims_apk = component(profile, "apk", "ims")
+        self.assertEqual(
+            ims_apk["source"], "build/input/gsi-adapt/org.codeaurora.ims.apk"
+        )
+        self.assertEqual(ims_apk["target"], "product/app")
 
     def test_flat_profile_still_loads(self) -> None:
-        import tempfile
-        from pathlib import Path
-
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "profile.json"
             p.write_text(
@@ -357,36 +400,145 @@ class ProfileTest(unittest.TestCase):
                     {
                         "name": "legacy-a15",
                         "power_profile": {"values": {"battery.capacity": 4000}},
-                        "ims": {},
+                        "ims": {"properties": {"persist.dbg.volta_avail_ovr": "1"}},
                     }
                 ),
                 encoding="utf-8",
             )
             legacy, _ = load_profile(str(Path(tmp)))
-        self.assertIn("battery.capacity", legacy["power_profile"]["values"])
-        self.assertIn("ims", legacy)
+        self.assertEqual(
+            component(legacy, "overlay", "power")["data"]["values"]["battery.capacity"],
+            4000,
+        )
+        self.assertEqual(
+            component(legacy, "props", "ims")["properties"]["persist.dbg.volta_avail_ovr"],
+            "1",
+        )
+        self.assertEqual(component(legacy, "apk", "ims")["target"], "product/app")
+
+    def test_legacy_grouped_profile_still_loads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "props").mkdir()
+            (root / "props" / "camera.json").write_text(
+                json.dumps({"ro.a": "1"}), encoding="utf-8"
+            )
+            (root / "profile.json").write_text(
+                json.dumps(
+                    {
+                        "name": "legacy-grouped",
+                        "overlay": {
+                            "priority": 500,
+                            "resources": {
+                                "fod": {
+                                    "arrays": {
+                                        "config_udfps_sensor_props": [1, 2, 3]
+                                    }
+                                }
+                            },
+                        },
+                        "static": {
+                            "props": {
+                                "init_rc": "product/etc/init/gsi-adapt-props.rc",
+                                "properties": {
+                                    "camera": {"path": "props/camera.json"}
+                                },
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            legacy, _ = load_profile(root)
+        self.assertEqual(
+            component(legacy, "overlay", "fod")["data"]["arrays"][
+                "config_udfps_sensor_props"
+            ],
+            [1, 2, 3],
+        )
+        legacy_props = component(legacy, "props", "props")
+        self.assertEqual(legacy_props["properties"], {"ro.a": "1"})
+        self.assertEqual(
+            legacy_props["init_rc"], "product/etc/init/gsi-adapt-props.rc"
+        )
+
+    def test_legacy_categorized_props_still_loads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "props").mkdir()
+            (root / "overlay").mkdir()
+            (root / "overlay" / "power.json").write_text(
+                json.dumps({"values": {"battery.capacity": 4700}}),
+                encoding="utf-8",
+            )
+            (root / "props" / "camera.json").write_text(
+                json.dumps({"ro.camera": "1"}), encoding="utf-8"
+            )
+            (root / "props" / "stock.json").write_text(
+                json.dumps({"ro.stock": "2"}), encoding="utf-8"
+            )
+            (root / "profile.json").write_text(
+                json.dumps(
+                    {
+                        "name": "legacy-categorized",
+                        "overlay": {"priority": 500},
+                        "power_profile": {"path": "overlay/power.json"},
+                        "props": {
+                            "camera": {
+                                "properties": {"path": "props/camera.json"},
+                                "restore": {"ro.camera": ["0"]},
+                            },
+                            "stock": {
+                                "properties": {"path": "props/stock.json"}
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            legacy, _ = load_profile(root)
+        self.assertEqual(
+            component(legacy, "overlay", "power")["priority"], 500
+        )
+        camera = component(legacy, "props", "camera")
+        stock = component(legacy, "props", "stock")
+        self.assertEqual(camera["properties"], {"ro.camera": "1"})
+        self.assertEqual(camera["restore"], {"ro.camera": ["0"]})
+        self.assertEqual(stock["properties"], {"ro.stock": "2"})
+        self.assertEqual(
+            camera["init_rc"], "product/etc/init/gsi-adapt-camera.rc"
+        )
+        self.assertEqual(
+            stock["init_rc"], "product/etc/init/gsi-adapt-stock.rc"
+        )
 
     def test_builtin_profile_references_property_files(self) -> None:
         profile, directory = load_profile("pd2172f-a16-crdroid")
         raw = json.loads(
             (directory / "profile.json").read_text(encoding="utf-8")
         )
+        sources = {
+            item["name"]: item["source"]
+            for item in raw["components"]
+            if item["type"] == "props"
+        }
         self.assertEqual(
-            raw["static"]["ims"]["properties"],
-            {"path": "props/ims.json"},
-        )
-        self.assertEqual(
-            raw["static"]["props"]["properties"],
+            sources,
             {
-                "camera": {"path": "props/camera.json"},
-                "stock": {"path": "props/stock.json"},
+                "ims": "props/ims.json",
+                "camera": "props/camera.json",
+                "stock": "props/stock.json",
             },
         )
-        for name in ("ims.json", "camera.json", "stock.json"):
-            self.assertTrue((directory / "props" / name).is_file())
-        self.assertEqual(len(profile["ims"]["properties"]), 3)
-        self.assertEqual(len(profile["props"]["properties"]["camera"]), 33)
-        self.assertEqual(len(profile["props"]["properties"]["stock"]), 334)
+        self.assertEqual(
+            len(component(profile, "props", "ims")["properties"]), 3
+        )
+        self.assertEqual(
+            len(component(profile, "props", "camera")["properties"]), 33
+        )
+        self.assertEqual(
+            len(component(profile, "props", "stock")["properties"]), 334
+        )
 
     def test_profile_resolves_relative_property_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -399,46 +551,158 @@ class ProfileTest(unittest.TestCase):
                 json.dumps(
                     {
                         "name": "path-ref",
-                        "props": {
-                            "properties": {
-                                "camera": {"path": "props/camera.json"}
+                        "components": [
+                            {
+                                "type": "props",
+                                "name": "camera",
+                                "source": "props/camera.json",
                             }
-                        },
+                        ],
                     }
                 ),
                 encoding="utf-8",
             )
             profile, _ = load_profile(root)
         self.assertEqual(
-            profile["props"]["properties"], {"camera": {"ro.a": "1"}}
+            component(profile, "props", "camera")["properties"], {"ro.a": "1"}
+        )
+
+    def test_profile_resolves_resource_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "overlay").mkdir()
+            (root / "overlay" / "fod.json").write_text(
+                json.dumps(
+                    {"arrays": {"config_udfps_sensor_props": [1, 2, 3]}}
+                ),
+                encoding="utf-8",
+            )
+            (root / "profile.json").write_text(
+                json.dumps(
+                    {
+                        "name": "resource-ref",
+                        "components": [
+                            {
+                                "type": "overlay",
+                                "name": "fod",
+                                "format": "fod",
+                                "source": "overlay/fod.json",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            profile, _ = load_profile(root)
+        self.assertEqual(
+            component(profile, "overlay", "fod")["data"]["arrays"][
+                "config_udfps_sensor_props"
+            ],
+            [1, 2, 3],
         )
 
     def test_profile_rejects_bad_property_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cases = [
-                {"path": "props/missing.json"},
-                {"path": "../outside.json"},
-                {"path": "/etc/passwd"},
+                "props/missing.json",
+                "../outside.json",
+                "/etc/passwd",
             ]
-            for index, properties in enumerate(cases):
+            for index, source in enumerate(cases):
                 case = root / f"case{index}"
                 case.mkdir()
                 (case / "profile.json").write_text(
                     json.dumps(
                         {
                             "name": "bad-path",
-                            "props": {"properties": properties},
+                            "components": [
+                                {
+                                    "type": "props",
+                                    "name": "camera",
+                                    "source": source,
+                                }
+                            ],
                         }
                     ),
                     encoding="utf-8",
                 )
-                with self.assertRaises(GsiAdaptError, msg=repr(properties)):
+                with self.assertRaises(GsiAdaptError, msg=repr(source)):
+                    load_profile(case)
+
+    def test_profile_rejects_bad_resource_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cases = [
+                "overlay/missing.json",
+                "../outside.json",
+                "/etc/passwd",
+            ]
+            for index, source in enumerate(cases):
+                case = root / f"case{index}"
+                case.mkdir()
+                (case / "profile.json").write_text(
+                    json.dumps(
+                        {
+                            "name": "bad-path",
+                            "components": [
+                                {
+                                    "type": "overlay",
+                                    "name": "fod",
+                                    "format": "fod",
+                                    "source": source,
+                                }
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(GsiAdaptError, msg=repr(source)):
+                    load_profile(case)
+
+    def test_profile_rejects_bad_components(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "props.json").write_text(
+                json.dumps({"ro.a": "1"}), encoding="utf-8"
+            )
+            bad_components = [
+                [{"type": "unknown", "name": "x"}],
+                [
+                    {"type": "props", "name": "a", "source": "props.json"},
+                    {"type": "props", "name": "a", "source": "props.json"},
+                ],
+                [{"type": "apk", "name": "ims", "source": "x.apk"}],
+                [
+                    {
+                        "type": "apk",
+                        "name": "ims",
+                        "source": "x.apk",
+                        "target": "../outside",
+                    }
+                ],
+                [{"type": "props", "name": "bad name", "source": "props.json"}],
+                [
+                    {"type": "props", "name": "a", "source": "props.json"},
+                    {"type": "props", "name": "b", "source": "props.json"},
+                ],
+            ]
+            for index, components in enumerate(bad_components):
+                case = root / f"case{index}"
+                case.mkdir()
+                (case / "props.json").write_text(
+                    json.dumps({"ro.a": "1"}), encoding="utf-8"
+                )
+                (case / "profile.json").write_text(
+                    json.dumps({"name": "bad", "components": components}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(GsiAdaptError, msg=repr(components)):
                     load_profile(case)
 
     def test_builtin_display_profile_floor(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
-        display = profile["display"]
+        display = component(profile, "overlay", "display")["data"]
         minimum = display["values"]["config_screenBrightnessSettingMinimum"]
         mapping = display["arrays"]["config_screenBrightnessBacklight"]
         self.assertGreaterEqual(minimum, 1)
@@ -470,15 +734,14 @@ class ProfileTest(unittest.TestCase):
 
     def test_profile_has_categorized_properties(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
-        props = profile["props"]
-        self.assertEqual(
-            props["init_rc"], "product/etc/init/gsi-adapt-props.rc"
-        )
-        self.assertEqual(
-            set(props["properties"]), {"camera", "stock"}
-        )
-        camera = props["properties"]["camera"]
-        stock = props["properties"]["stock"]
+        props = {
+            item["name"]: item
+            for item in profile["components"]
+            if item["type"] == "props"
+        }
+        self.assertEqual(set(props), {"ims", "camera", "stock"})
+        camera = props["camera"]["properties"]
+        stock = props["stock"]["properties"]
         self.assertEqual(len(camera), 33)
         self.assertEqual(len(stock), 334)
         self.assertEqual(
@@ -551,7 +814,7 @@ class ProfileTest(unittest.TestCase):
             self.assertNotIn(key, camera)
             self.assertNotIn(key, stock)
         self.assertEqual(
-            set(profile["ims"]["properties"]),
+            set(props["ims"]["properties"]),
             {
                 "persist.dbg.volte_avail_ovr",
                 "persist.dbg.wfc_avail_ovr",
@@ -559,9 +822,10 @@ class ProfileTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            props["restore"],
+            props["camera"]["restore"],
             {"persist.sys.phh.include_all_cameras": ["false"]},
         )
+        self.assertEqual(props["stock"]["restore"], {})
 
     def test_profile_rejects_other_gsi(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
@@ -627,56 +891,72 @@ class OverridesTest(unittest.TestCase):
             write_bytes(b"other\n", relative, output, force=True)
 
 
-class ImsTest(unittest.TestCase):
-    SECTION = {
-        "apk_dir": "product/app",
-        "init_rc": "product/etc/init/gsi-adapt-ims.rc",
-        "properties": {
-            "persist.dbg.volte_avail_ovr": "1",
-            "persist.dbg.wfc_avail_ovr": "1",
-        },
+class ApkTest(unittest.TestCase):
+    COMPONENT = {
+        "type": "apk",
+        "name": "ims",
+        "source": "build/input/gsi-adapt/org.codeaurora.ims.apk",
+        "target": "product/app",
     }
 
-    def test_render_rc_runs_after_persist_props(self) -> None:
-        text = render_rc(self.SECTION)
-        self.assertIn("on load_persist_props_action", text)
-        self.assertIn("    setprop persist.dbg.volte_avail_ovr 1", text)
-        self.assertNotIn("vendor_init", text.split("on load_persist_props_action")[1])
-
-    def test_properties_reject_unsafe_names(self) -> None:
-        for name in ("bad name", "with=equals", ""):
-            with self.assertRaises(GsiAdaptError):
-                properties({"properties": {name: "1"}})
-        with self.assertRaises(GsiAdaptError):
-            properties({"properties": {}})
-        with self.assertRaises(GsiAdaptError):
-            properties({"properties": {"persist.a": "1\n2"}})
-
-    def test_plan_without_apk_warns_but_writes_rc(self) -> None:
-        result = plan(self.SECTION, None, {})
-        self.assertEqual(len(result["outputs"]), 1)
-        self.assertEqual(result["outputs"][0]["relative"], self.SECTION["init_rc"])
-        self.assertIsNone(result["outputs"][0]["path"])
+    def test_plan_without_source_warns(self) -> None:
+        result = plan_apk(self.COMPONENT, None)
+        self.assertEqual(result["outputs"], [])
         self.assertEqual(len(result["warnings"]), 1)
         self.assertIn("--ims-apk", result["warnings"][0])
 
     def test_plan_with_apk_uses_its_package_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            apk = Path(tmp) / "ims.apk"
-            apk.write_bytes(b"apk")
-            with mock.patch.object(ims, "read_package_name", return_value="org.codeaurora.ims"):
-                result = plan(self.SECTION, apk, {})
+            apk_path = Path(tmp) / "ims.apk"
+            apk_path.write_bytes(b"apk")
+            with mock.patch.object(
+                apk, "read_package_name", return_value="org.codeaurora.ims"
+            ):
+                result = plan_apk(self.COMPONENT, apk_path)
         relative = [item["relative"] for item in result["outputs"]]
-        self.assertIn("product/app/org.codeaurora.ims/org.codeaurora.ims.apk", relative)
-        self.assertIn("product/etc/init/gsi-adapt-ims.rc", relative)
+        self.assertEqual(
+            relative, ["product/app/org.codeaurora.ims/org.codeaurora.ims.apk"]
+        )
         self.assertEqual(result["changes"][0].kind, "apk")
+        self.assertEqual(result["warnings"], [])
 
-    def test_diff_reports_only_changed_properties(self) -> None:
-        props = {"persist.dbg.volte_avail_ovr": "1"}
-        changes = diff_ims(props, self.SECTION)
-        keys = {change.key for change in changes}
-        self.assertNotIn("persist.dbg.volte_avail_ovr", keys)
-        self.assertIn("persist.dbg.wfc_avail_ovr", keys)
+    def test_plan_uses_target_directory(self) -> None:
+        component = dict(self.COMPONENT, target="product/priv-app")
+        with tempfile.TemporaryDirectory() as tmp:
+            apk_path = Path(tmp) / "ims.apk"
+            apk_path.write_bytes(b"apk")
+            with mock.patch.object(
+                apk, "read_package_name", return_value="org.codeaurora.ims"
+            ):
+                result = plan_apk(component, apk_path)
+        self.assertEqual(
+            result["outputs"][0]["relative"],
+            "product/priv-app/org.codeaurora.ims/org.codeaurora.ims.apk",
+        )
+
+    def test_plan_missing_profile_source_warns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "missing.apk"
+            result = plan_apk(self.COMPONENT, source)
+        self.assertEqual(result["outputs"], [])
+        self.assertIn("source not found", result["warnings"][0])
+
+    def test_plan_missing_explicit_source_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "missing.apk"
+            with self.assertRaises(GsiAdaptError):
+                plan_apk(self.COMPONENT, source, explicit=True)
+
+    def test_resolve_source_uses_repo_root_and_override(self) -> None:
+        path, explicit = apk.resolve_source(self.COMPONENT)
+        self.assertFalse(explicit)
+        self.assertEqual(
+            path, REPO_ROOT / "build/input/gsi-adapt/org.codeaurora.ims.apk"
+        )
+        override = Path("/tmp/override.apk")
+        path, explicit = apk.resolve_source(self.COMPONENT, override)
+        self.assertTrue(explicit)
+        self.assertEqual(path, override)
 
 
 class PropsTest(unittest.TestCase):
@@ -837,6 +1117,78 @@ class PropsTest(unittest.TestCase):
         )
         self.assertEqual(result["changes"], [])
 
+    def test_plan_emits_one_rc_per_category(self) -> None:
+        section = {
+            "camera": {
+                "init_rc": "product/etc/init/gsi-adapt-camera.rc",
+                "properties": {
+                    "persist.sys.phh.include_all_cameras": "true",
+                },
+                "restore": {
+                    "persist.sys.phh.include_all_cameras": ["false"],
+                },
+            },
+            "stock": {
+                "init_rc": "product/etc/init/gsi-adapt-stock.rc",
+                "properties": {"persist.debug.wfd.enable": "1"},
+            },
+        }
+        result = plan_props(section, {})
+        by_relative = {
+            item["relative"]: item["text"] for item in result["outputs"]
+        }
+        self.assertEqual(
+            set(by_relative),
+            {
+                "product/etc/init/gsi-adapt-camera.rc",
+                "product/etc/init/gsi-adapt-stock.rc",
+            },
+        )
+        camera = by_relative["product/etc/init/gsi-adapt-camera.rc"]
+        stock = by_relative["product/etc/init/gsi-adapt-stock.rc"]
+        self.assertIn(
+            "    setprop persist.sys.phh.include_all_cameras true", camera
+        )
+        self.assertIn(
+            "on property:persist.sys.phh.include_all_cameras=false", camera
+        )
+        self.assertNotIn("persist.debug.wfd.enable", camera)
+        self.assertIn("    setprop persist.debug.wfd.enable 1", stock)
+        self.assertNotIn("on property:", stock)
+        self.assertEqual(
+            [change.key for change in result["changes"]],
+            ["persist.sys.phh.include_all_cameras", "persist.debug.wfd.enable"],
+        )
+
+    def test_category_plan_uses_default_init_rc(self) -> None:
+        section = {"camera": {"properties": {"ro.vivo.os.version": "6.0"}}}
+        result = plan_props(section, {})
+        self.assertEqual(
+            [item["relative"] for item in result["outputs"]],
+            ["product/etc/init/gsi-adapt-camera.rc"],
+        )
+
+    def test_category_plan_rejects_bad_sections(self) -> None:
+        bad_sections = [
+            {},
+            {"camera": {}},
+            {"camera": {"properties": {}}},
+            {"bad name": {"properties": {"ro.a": "1"}}},
+            {
+                "camera": {
+                    "init_rc": "product/etc/init/same.rc",
+                    "properties": {"ro.a": "1"},
+                },
+                "stock": {
+                    "init_rc": "product/etc/init/same.rc",
+                    "properties": {"ro.b": "1"},
+                },
+            },
+        ]
+        for section in bad_sections:
+            with self.assertRaises(GsiAdaptError, msg=repr(section)):
+                plan_props(section, {})
+
     def test_diff_reports_only_changed_properties(self) -> None:
         props = {"ro.vivo.os.version": "6.0"}
         changes = diff_props(props, self.SECTION)
@@ -846,12 +1198,52 @@ class PropsTest(unittest.TestCase):
         )
 
 
+    def test_plan_component_uses_dynamic_init_rc(self) -> None:
+        component = {
+            "type": "props",
+            "name": "camera",
+            "properties": {
+                "ro.vivo.os.version": "6.0",
+                "persist.sys.phh.include_all_cameras": "true",
+            },
+            "restore": {"persist.sys.phh.include_all_cameras": ["false"]},
+        }
+        result = plan_props_component(component, {})
+        self.assertEqual(
+            result["outputs"][0]["relative"],
+            "product/etc/init/gsi-adapt-camera.rc",
+        )
+        text = result["outputs"][0]["text"]
+        self.assertIn("setprop ro.vivo.os.version 6.0", text)
+        self.assertIn(
+            "on property:persist.sys.phh.include_all_cameras=false", text
+        )
+        self.assertEqual(
+            {change.key for change in result["changes"]},
+            {"ro.vivo.os.version", "persist.sys.phh.include_all_cameras"},
+        )
+
+    def test_diff_component_reports_only_changed_properties(self) -> None:
+        component = {
+            "type": "props",
+            "name": "stock",
+            "properties": {"ro.a": "1", "ro.b": "2"},
+        }
+        changes = diff_props_component({"ro.a": "1"}, component)
+        self.assertEqual([change.key for change in changes], ["ro.b"])
+
+
 class OverlayPlanTest(unittest.TestCase):
     NS = cli.detect_namespace(repo=TOOL_DIR.parents[1])
 
     def _plan(
-        self, profile: dict, args: argparse.Namespace, features: tuple[str, ...]
+        self, profile: dict, args: argparse.Namespace, names: tuple[str, ...]
     ) -> list[dict]:
+        by_name = {
+            item["name"]: item
+            for item in profile["components"]
+            if item["type"] == "overlay"
+        }
         with mock.patch.object(
             cli, "read_power_profile", return_value=parse_aapt2_xmltree(XMLTREE)
         ):
@@ -861,7 +1253,10 @@ class OverlayPlanTest(unittest.TestCase):
                 with mock.patch.object(
                     cli, "read_fod_current", return_value=FOD_CURRENT
                 ):
-                    return cli._plan_overlays(profile, args, self.NS, features)
+                    return [
+                        cli._plan_component(by_name[name], args, self.NS, {})
+                        for name in names
+                    ]
 
     def _args(self, root: Path) -> argparse.Namespace:
         return argparse.Namespace(
@@ -887,16 +1282,48 @@ class OverlayPlanTest(unittest.TestCase):
 
     def test_single_domain_builds_only_that_apk(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
-        for domain in ("power", "display", "overlay"):
+        for selector in ("power", "display", "overlay"):
             with tempfile.TemporaryDirectory() as tmp:
                 args = self._args(Path(tmp))
-                features = ("power", "display", "fod") if domain == "overlay" else (domain,)
-                plans = self._plan(profile, args, features)
+                selected = cli._select_components(profile, selector)
+                with mock.patch.object(
+                    cli,
+                    "read_power_profile",
+                    return_value=parse_aapt2_xmltree(XMLTREE),
+                ):
+                    with mock.patch.object(
+                        cli,
+                        "read_display_current",
+                        return_value=DISPLAY_CURRENT,
+                    ):
+                        with mock.patch.object(
+                            cli, "read_fod_current", return_value=FOD_CURRENT
+                        ):
+                            plans = [
+                                cli._plan_component(item, args, self.NS, {})
+                                for item in selected
+                            ]
             names = [p["domain"] for p in plans]
-            if domain == "overlay":
+            if selector == "overlay":
                 self.assertEqual(names, ["power", "display", "fod"])
             else:
-                self.assertEqual(names, [domain])
+                self.assertEqual(names, [selector])
+
+    def test_select_components_by_type_and_shared_name(self) -> None:
+        profile, _ = load_profile("pd2172f-a16-crdroid")
+        overlays = cli._select_components(profile, "overlay")
+        self.assertEqual(
+            [item["name"] for item in overlays], ["power", "display", "fod"]
+        )
+        props = cli._select_components(profile, "props")
+        self.assertEqual([item["name"] for item in props], ["ims", "camera", "stock"])
+        ims = cli._select_components(profile, "ims")
+        self.assertEqual(
+            [(item["type"], item["name"]) for item in ims],
+            [("props", "ims"), ("apk", "ims")],
+        )
+        with self.assertRaises(GsiAdaptError):
+            cli._select_components(profile, "missing")
 
     def test_runtime_suffix_on_each_apk(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
@@ -916,7 +1343,12 @@ class OverlayPlanTest(unittest.TestCase):
     def test_explicit_package_override(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
         profile = dict(profile)
-        profile["overlay"] = dict(profile["overlay"], package="dev.gsiadapt.override")
+        profile["components"] = [
+            dict(item, package="dev.gsiadapt.override")
+            if item["type"] == "overlay" and item["name"] == "power"
+            else item
+            for item in profile["components"]
+        ]
         with tempfile.TemporaryDirectory() as tmp:
             plans = self._plan(profile, self._args(Path(tmp)), ("power",))
         self.assertEqual(plans[0]["package"], "dev.gsiadapt.override")
@@ -941,6 +1373,30 @@ class OverlayPlanTest(unittest.TestCase):
             ["dev.gsiadapt.pd2172f.apk", "dev.gsiadapt.pd2172f.power.apk"],
         )
 
+    def test_stale_init_scripts_are_reported(self) -> None:
+        profile, _ = load_profile("pd2172f-a16-crdroid")
+        expected = cli._profile_init_rcs(profile)
+        self.assertEqual(
+            expected,
+            {
+                "product/etc/init/gsi-adapt-ims.rc",
+                "product/etc/init/gsi-adapt-camera.rc",
+                "product/etc/init/gsi-adapt-stock.rc",
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "overrides"
+            init = output / "product" / "etc" / "init"
+            init.mkdir(parents=True)
+            for name in (
+                "gsi-adapt-ims.rc",
+                "gsi-adapt-camera.rc",
+                "gsi-adapt-props.rc",
+            ):
+                (init / name).write_text("on boot\n", encoding="utf-8")
+            stale = cli._stale_init_scripts(output, expected)
+        self.assertEqual([Path(item).name for item in stale], ["gsi-adapt-props.rc"])
+
 
 class CliTest(unittest.TestCase):
     def test_dry_run_prints_plan_without_writing(self) -> None:
@@ -960,21 +1416,25 @@ class CliTest(unittest.TestCase):
                     with mock.patch.object(
                         cli, "read_fod_current", return_value=FOD_CURRENT
                     ):
-                        with contextlib.redirect_stdout(buffer):
-                            code = cli.main(
-                                [
-                                    "build",
-                                    "--profile",
-                                    "pd2172f-a16-crdroid",
-                                    "--device-props",
-                                    str(props),
-                                    "--framework-res",
-                                    str(framework),
-                                    "--output",
-                                    str(output),
-                                    "--dry-run",
-                                ]
-                            )
+                        with mock.patch(
+                            "gsi_adapt.apk.read_package_name",
+                            return_value="org.codeaurora.ims",
+                        ):
+                            with contextlib.redirect_stdout(buffer):
+                                code = cli.main(
+                                    [
+                                        "build",
+                                        "--profile",
+                                        "pd2172f-a16-crdroid",
+                                        "--device-props",
+                                        str(props),
+                                        "--framework-res",
+                                        str(framework),
+                                        "--output",
+                                        str(output),
+                                        "--dry-run",
+                                    ]
+                                )
             self.assertEqual(code, 0)
             self.assertFalse(output.exists())
             self.assertIn("battery.capacity", buffer.getvalue())
@@ -999,25 +1459,82 @@ class CliTest(unittest.TestCase):
                 ]
             )
             self.assertEqual(code, 0)
-            rc = output / "product/etc/init/gsi-adapt-props.rc"
-            self.assertTrue(rc.is_file())
-            text = rc.read_text(encoding="utf-8")
-            self.assertIn("setprop ro.vivo.os.version 6.0", text)
-            self.assertIn(
-                "setprop persist.sys.phh.include_all_cameras true", text
+            camera_rc = output / "product/etc/init/gsi-adapt-camera.rc"
+            stock_rc = output / "product/etc/init/gsi-adapt-stock.rc"
+            ims_rc = output / "product/etc/init/gsi-adapt-ims.rc"
+            self.assertTrue(camera_rc.is_file())
+            self.assertTrue(stock_rc.is_file())
+            self.assertTrue(ims_rc.is_file())
+            self.assertFalse(
+                (output / "product/etc/init/gsi-adapt-props.rc").exists()
             )
-            self.assertIn("setprop persist.debug.wfd.enable 1", text)
-            self.assertIn("setprop persist.vendor.data.mode concurrent", text)
-            self.assertIn("setprop ro.telephony.default_network 33,33", text)
+            camera = camera_rc.read_text(encoding="utf-8")
+            stock = stock_rc.read_text(encoding="utf-8")
+            ims = ims_rc.read_text(encoding="utf-8")
+            self.assertIn("setprop persist.dbg.volte_avail_ovr 1", ims)
+            self.assertIn("setprop persist.dbg.allow_ims_off 1", ims)
+            self.assertNotIn("persist.debug.wfd.enable", ims)
+            self.assertIn("setprop ro.vivo.os.version 6.0", camera)
             self.assertIn(
-                'setprop ro.vivo.product.release.name "iQOO 9 Pro"', text
+                "setprop persist.sys.phh.include_all_cameras true", camera
             )
             self.assertIn(
-                'setprop ro.vivo.camera.watermark "iQOO 9 Pro"', text
+                'setprop ro.vivo.camera.watermark "iQOO 9 Pro"', camera
+            )
+            self.assertIn(
+                'setprop ro.vivo.product.release.name "iQOO 9 Pro"', camera
             )
             self.assertIn(
                 "on property:persist.sys.phh.include_all_cameras=false",
-                text,
+                camera,
+            )
+            self.assertNotIn("persist.debug.wfd.enable", camera)
+            self.assertIn("setprop persist.debug.wfd.enable 1", stock)
+            self.assertIn("setprop persist.vendor.data.mode concurrent", stock)
+            self.assertIn("setprop ro.telephony.default_network 33,33", stock)
+            self.assertNotIn("on property:", stock)
+            self.assertFalse((output / "product/overlay").exists())
+            self.assertFalse((output / "product/app").exists())
+
+    def test_ims_domain_builds_props_and_apk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            props = root / "props.txt"
+            props.write_text(PROPS, encoding="utf-8")
+            apk_path = root / "ims.apk"
+            apk_path.write_bytes(b"apk")
+            output = root / "overrides"
+            with mock.patch(
+                "gsi_adapt.apk.read_package_name",
+                return_value="org.codeaurora.ims",
+            ):
+                code = cli.main(
+                    [
+                        "build",
+                        "--profile",
+                        "pd2172f-a16-crdroid",
+                        "--device-props",
+                        str(props),
+                        "--domain",
+                        "ims",
+                        "--ims-apk",
+                        str(apk_path),
+                        "--output",
+                        str(output),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertTrue(
+                (output / "product/etc/init/gsi-adapt-ims.rc").is_file()
+            )
+            self.assertTrue(
+                (
+                    output
+                    / "product/app/org.codeaurora.ims/org.codeaurora.ims.apk"
+                ).is_file()
+            )
+            self.assertFalse(
+                (output / "product/etc/init/gsi-adapt-camera.rc").exists()
             )
             self.assertFalse((output / "product/overlay").exists())
 
@@ -1055,11 +1572,18 @@ class CliTest(unittest.TestCase):
                             )
             self.assertEqual(code, 0)
             result = json.loads(buffer.getvalue())
+            self.assertEqual(
+                set(result["overlays"]), {"power", "display", "fod"}
+            )
+            self.assertEqual(
+                set(result["props"]), {"ims", "camera", "stock"}
+            )
             changes = {
                 change["key"]: change["target"]
-                for change in result["props"]["changes"]
+                for item in result["props"].values()
+                for change in item["changes"]
             }
-            self.assertEqual(len(changes), 367)
+            self.assertEqual(len(changes), 370)
             self.assertEqual(changes["ro.vivo.os.version"], "6.0")
             self.assertEqual(
                 changes["persist.sys.phh.include_all_cameras"], "true"
@@ -1070,15 +1594,20 @@ class CliTest(unittest.TestCase):
             )
             self.assertEqual(changes["persist.operator.sv.number"], "80")
             self.assertEqual(changes["ro.vivo.ozo_camera_enable"], "true")
+            self.assertEqual(changes["persist.dbg.volte_avail_ovr"], "1")
             self.assertNotIn("persist.sys.force_sw_gles", changes)
             self.assertNotIn("ro.bluetooth.library_name", changes)
 
-    def test_props_domain_rejects_missing_section(self) -> None:
+    def test_props_domain_rejects_missing_components(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
         profile = dict(profile)
-        profile.pop("props")
+        profile["components"] = [
+            item
+            for item in profile["components"]
+            if item["type"] != "props"
+        ]
         with self.assertRaises(GsiAdaptError):
-            cli._selected_parts("props", profile)
+            cli._select_components(profile, "props")
 
     def test_mismatch_fails_without_allow_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

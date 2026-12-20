@@ -33,269 +33,53 @@
       "13."
     ]
   },
-  "overlay": {
-    "priority": 500,
-    "resources": {
-      "power_profile": {
-        "values": {
-          "battery.capacity": 4700,
-          "screen.on.display0": 50,
-          "screen.full.display0": 134,
-          "cpu.idle": 9.66,
-          "cpu.cluster_power.cluster0": 0.1,
-          "cpu.cluster_power.cluster1": 0.1,
-          "cpu.cluster_power.cluster2": 0.1,
-          "radio.active": 155,
-          "radio.scanning": 10,
-          "wifi.on": 0.1,
-          "wifi.active": 92,
-          "wifi.scan": 10,
-          "wifi.controller.idle": 5,
-          "wifi.controller.rx": 60,
-          "wifi.controller.tx": 60,
-          "wifi.controller.voltage": 0,
-          "bluetooth.on": 0.3,
-          "bluetooth.active": 66,
-          "gps.on": 2,
-          "camera.flashlight": 77,
-          "camera.avg": 826,
-          "modem.controller.idle": 3,
-          "modem.controller.rx": 80,
-          "modem.controller.tx": 80,
-          "modem.controller.voltage": 4000,
-          "audio": 30,
-          "video": 296
-        },
-        "arrays": {
-          "cpu.clusters.cores": [
-            4,
-            3,
-            1
-          ],
-          "cpu.core_speeds.cluster0": [
-            307200,
-            403200,
-            518400,
-            614400,
-            729600,
-            844800,
-            960000,
-            1075200,
-            1171200,
-            1267200,
-            1363200,
-            1478400,
-            1574400,
-            1689600,
-            1785600
-          ],
-          "cpu.core_power.cluster0": [
-            16,
-            17.5,
-            19,
-            20.5,
-            22.5,
-            25,
-            27,
-            30.5,
-            33,
-            35.5,
-            37.5,
-            42.5,
-            47.5,
-            52.5,
-            59
-          ],
-          "cpu.core_speeds.cluster1": [
-            633600,
-            768000,
-            883200,
-            998400,
-            1113600,
-            1209600,
-            1324800,
-            1440000,
-            1555200,
-            1651200,
-            1766400,
-            1881600,
-            1996800,
-            2112000,
-            2227200,
-            2342400,
-            2419200
-          ],
-          "cpu.core_power.cluster1": [
-            22,
-            23.33,
-            27,
-            28.67,
-            30.67,
-            33.33,
-            36.67,
-            41.33,
-            46,
-            52,
-            58,
-            67,
-            78.33,
-            90,
-            101,
-            117,
-            132.67
-          ],
-          "cpu.core_speeds.cluster2": [
-            806400,
-            940800,
-            1056000,
-            1171200,
-            1286400,
-            1401600,
-            1497600,
-            1612800,
-            1728000,
-            1843200,
-            1958400,
-            2054400,
-            2169600,
-            2284800,
-            2400000,
-            2515200,
-            2630400,
-            2726400,
-            2822400,
-            2841600
-          ],
-          "cpu.core_power.cluster2": [
-            118,
-            125,
-            134,
-            145,
-            156,
-            168,
-            176,
-            188,
-            198,
-            206,
-            219,
-            244,
-            256,
-            267,
-            276,
-            287,
-            298,
-            312,
-            330,
-            373
-          ],
-          "radio.on": [
-            5,
-            4.5,
-            4,
-            3.5,
-            3,
-            2.5
-          ],
-          "memory.bandwidths": [
-            22.7
-          ]
-        },
-        "remove": [
-          "cpu.speeds.cluster0",
-          "cpu.active.cluster0",
-          "cpu.active"
-        ]
-      },
-      "display": {
-        "values": {
-          "config_autoBrightnessShortTermModelTimeout": 0,
-          "config_automatic_brightness_available": true,
-          "config_brightness_ramp_rate_slow": 150,
-          "config_screenBrightnessSettingMinimum": 4
-        },
-        "fractions": {
-          "config_autoBrightnessAdjustmentMaxGamma": "100%"
-        },
-        "arrays": {
-          "config_autoBrightnessLevels": [
-            16,
-            32,
-            50,
-            100,
-            140,
-            180,
-            240,
-            300,
-            600,
-            1000,
-            2000,
-            3000,
-            4000,
-            8000,
-            10000
-          ],
-          "config_autoBrightnessLcdBacklightValues": [
-            4,
-            40,
-            50,
-            60,
-            70,
-            80,
-            89,
-            100,
-            109,
-            135,
-            154,
-            180,
-            200,
-            210,
-            230,
-            255
-          ],
-          "config_screenBrightnessBacklight": [
-            4,
-            255
-          ],
-          "config_screenBrightnessNits": [
-            2.0,
-            800.0
-          ]
-        }
-      },
-      "fod": {
-        "arrays": {
-          "config_udfps_sensor_props": [
-            720,
-            2500,
-            127
-          ]
-        }
-      }
-    }
-  },
-  "static": {
-    "ims": {
-      "apk_dir": "product/app",
-      "init_rc": "product/etc/init/gsi-adapt-ims.rc",
-      "properties": {
-        "path": "props/ims.json"
-      }
+  "components": [
+    {
+      "type": "overlay",
+      "name": "power",
+      "format": "power",
+      "source": "overlay/power.json",
+      "priority": 500
     },
-    "props": {
-      "init_rc": "product/etc/init/gsi-adapt-props.rc",
-      "properties": {
-        "camera": {
-          "path": "props/camera.json"
-        },
-        "stock": {
-          "path": "props/stock.json"
-        }
-      },
+    {
+      "type": "overlay",
+      "name": "display",
+      "format": "display",
+      "source": "overlay/display.json",
+      "priority": 500
+    },
+    {
+      "type": "overlay",
+      "name": "fod",
+      "format": "fod",
+      "source": "overlay/fod.json",
+      "priority": 500
+    },
+    {
+      "type": "props",
+      "name": "ims",
+      "source": "props/ims.json"
+    },
+    {
+      "type": "props",
+      "name": "camera",
+      "source": "props/camera.json",
       "restore": {
         "persist.sys.phh.include_all_cameras": [
           "false"
         ]
       }
+    },
+    {
+      "type": "props",
+      "name": "stock",
+      "source": "props/stock.json"
+    },
+    {
+      "type": "apk",
+      "name": "ims",
+      "source": "build/input/gsi-adapt/org.codeaurora.ims.apk",
+      "target": "product/app"
     }
-  }
+  ]
 }

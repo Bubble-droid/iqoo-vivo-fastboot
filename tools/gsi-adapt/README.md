@@ -4,25 +4,31 @@
 [`ota2fastboot --overrides`](../../README.md) 的目录。工具只读分析 GSI 与设备快照、
 只写 overrides，不直接修改镜像、GSI 或 OTA。
 
-当前有五类内容：前三类资源各生成一个独立的 overlay APK，后两类是文件与静态属性。
+当前按组件类别组织：`overlay`、`props`、`apk`。同一个功能可以同时出现在不同类别中，
+例如 `ims` 既有 `props` 组件（写 `gsi-adapt-ims.rc`），也有 `apk` 组件（把 IMS APK
+释放到 `product/app`）。
 
-- `power_profile`：`framework-res` 的 `res/xml/power_profile.xml`。GSI 的该文件基本是
-  AOSP 占位值，会让耗电统计、mAh 换算和“预计可用时间”严重失真。
-- `display`：`framework-res` 的自动亮度曲线与亮度→背光映射。GSI 的曲线为空，
-  自动亮度不可用；亮度映射为空，亮度条拉到最低时背光为 0，屏幕全黑。
-- `fod`：`framework-res` 的 `config_udfps_sensor_props`。GSI 的该数组为空，framework
-  把 HIDL 指纹识别成后置传感器，SystemUI 因此不显示屏下指纹图标、不注册 UDFPS 触摸。
-- `ims`：把高通 IMS 栈（`org.codeaurora.ims`）装进 `product`，并用一个 init 脚本
-  预设 `persist.dbg.*`，让“4G Calling / VoLTE”开关一开机就在。APK 由
-  `--ims-apk` 提供；仓库只通过 release `build-inputs` 分发，不提交进 git。
-- `props`：在 `product` 写一个 init 脚本，开机预设任意静态属性（如原厂
-  `ro.vivo.os.version=6.0` 与 PHH 多摄开关），供 vendor HAL 在初始化时读取。
+- `overlay`：改 `framework-res` 资源，按功能各生成一个独立 overlay APK：
+  - `power`：`res/xml/power_profile.xml`。GSI 的该文件基本是 AOSP 占位值，会让耗电
+    统计、mAh 换算和“预计可用时间”严重失真。
+  - `display`：自动亮度曲线与亮度→背光映射。GSI 的曲线为空，自动亮度不可用；亮度映射
+    为空，亮度条拉到最低时背光为 0，屏幕全黑。
+  - `fod`：`config_udfps_sensor_props`。GSI 的该数组为空，framework 把 HIDL 指纹
+    识别成后置传感器，SystemUI 因此不显示屏下指纹图标、不注册 UDFPS 触摸。
+- `props`：在 `product/etc/init` 按分类各写一个 init 脚本，开机预设任意静态属性
+  （如原厂 `ro.vivo.os.version=6.0`、IMS 的 `persist.dbg.*` 与 PHH 多摄开关），
+  供 vendor HAL 在初始化时读取。
+- `apk`：把指定来源的 APK 释放到 overrides 的指定目录。当前 `ims` 组件把高通 IMS 栈
+  （`org.codeaurora.ims`）装进 `product/app`，并用 `props.ims` 预设 `persist.dbg.*`，
+  让“4G Calling / VoLTE”开关一开机就在。APK 来源路径写在 profile 里，默认指向
+  `build/input/gsi-adapt/org.codeaurora.ims.apk`（仓库只通过 release `build-inputs`
+  分发，不提交进 git），可用 `--ims-apk` 覆盖。
 
-`power_profile`、`display` 与 `fod` 改的都是 `framework-res` 资源，按功能各生成一个 overlay APK，包名格式为
+三个 overlay 改的都是 `framework-res` 资源，按功能各生成一个 overlay APK，包名格式为
 `io.github.<owner>.<project>.overlay.<feature>.<model>`。owner 与 project 从
 git remote 动态推导（无 remote 时用通用回退值），model 从 profile 名动态推导，均可用
-`--namespace-owner` / `--namespace-project` / `--model` 覆盖；profile 顶层的
-`overlay.package` 仍可显式固定包名。按功能分开后可以单独启用或禁用某一类覆盖。
+`--namespace-owner` / `--namespace-project` / `--model` 覆盖；profile 的 overlay
+组件可写 `package` 显式固定包名。按功能分开后可以单独启用或禁用某一类覆盖。
 
 ## 依赖
 
@@ -99,12 +105,11 @@ build/input/gsi-adapt/
   --output ./overrides \
   --dry-run
 
-# 3. 真正构建
+# 3. 真正构建（IMS APK 来源已写在 profile 的 apk 组件里；--ims-apk 可覆盖）
 ./tools/gsi-adapt/gsi-adapt build \
   --profile pd2172f-a16-crdroid \
   --device-props build/input/gsi-adapt/props-pd2172f-a17.txt \
   --framework-res build/input/gsi-adapt/framework-res.apk \
-  --ims-apk build/input/gsi-adapt/org.codeaurora.ims.apk \
   --output ./overrides \
   --report ./overrides-report.md
 
@@ -121,7 +126,8 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
 
 `--framework-res` 必须是**该 GSI** 的 `framework-res.apk`：它同时作为
 `aapt2 link -I` 的 framework，用来保证 overlay 里的资源 ID 与目标一致。
-只构建 `--domain ims` 或 `--domain props` 时不需要它。
+只构建 `--domain props` 或 `--domain apk`（或 `--domain ims` 这类不含 overlay 的
+组件）时不需要它。
 
 ## 输出
 
@@ -134,29 +140,47 @@ overrides/
 ├── product/app/org.codeaurora.ims/
 │   └── org.codeaurora.ims.apk
 ├── product/etc/init/gsi-adapt-ims.rc
-└── product/etc/init/gsi-adapt-props.rc
+├── product/etc/init/gsi-adapt-camera.rc
+└── product/etc/init/gsi-adapt-stock.rc
 ```
+
+`product/etc/init` 下的脚本跟随 profile 的 `props` 组件分类：内置 profile 的 IMS、
+相机、通用原厂属性各生成一个 rc 文件，互不混写。
 
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
 包名由 git 推导的 `<owner>.<project>` 与机型、功能段组成（可用
-`--namespace-owner` / `--namespace-project` / `--model` 覆盖），优先级由 profile
-顶层的 `overlay` 段决定。
+`--namespace-owner` / `--namespace-project` / `--model` 覆盖），优先级由对应
+overlay 组件的 `priority` 决定。
 
-`build --domain` 的语义：`power` / `display` / `fod` 只构建对应功能的 overlay APK，
-`overlay` 构建全部三个，`ims` 只构建 IMS 文件，`props` 只构建静态属性 init 脚本；
-`all`（默认）构建 profile 里存在的全部内容。
+`build --domain` 的语义：按组件类别或组件名筛选。`overlay` / `props` / `apk` 分别构建
+该类别全部组件；`power` / `display` / `fod` 只构建对应 overlay；`ims` 同时选中
+`props.ims` 与 `apk.ims`；`all`（默认）构建 profile 里的全部组件。
 
 `--report FILE` 写一份 Markdown 报告（改了哪些键、当前值、目标值、警告）；
 `--json` 让 `probe` / `build --dry-run` 输出机器可读结果。
 
 ## profile
 
-内置 profile 在 `profiles/<名称>/profile.json`，结构与
-[`recovery-patch`](../recovery-patch/profiles) 的 profile 同构：
+内置 profile 在 `profiles/<名称>/` 下。`profile.json` 只保留元数据、校验规则和
+`components` 列表，组件数据拆到独立文件：
+
+```
+profiles/pd2172f-a16-crdroid/
+├── profile.json
+├── overlay/
+│   ├── power.json
+│   ├── display.json
+│   └── fod.json
+└── props/
+    ├── ims.json
+    ├── camera.json
+    └── stock.json
+```
 
 ```jsonc
 {
   "name": "pd2172f-a16-crdroid",
+  "description": "...",
   "device": {                 // 机型校验
     "platforms": ["taro", "sm8450"],        // ro.board.platform
     "vndk": "32",                           // ro.vndk.version
@@ -169,67 +193,76 @@ overrides/
     "crdroid_versions": ["16.", "17."],
     "crdroid_build_versions": ["12.", "13."]
   },
-  "overlay": {                // overlay APK：公共配置 + 按功能分组的资源
-    "priority": 500,
-    "package": "...",         // 可选：显式固定包名（默认从 git + 机型 + 功能推导）
-    "resources": {
-      "power_profile": {
-        "values":  { "battery.capacity": 4700 },   // <item>，单位 mAh / mA
-        "arrays":  { "radio.on": [5, 4.5] },        // <array><value>
-        "remove":  ["cpu.speeds.cluster0"]          // 从 GSI 基线里删掉的过期键
-      },
-      "display": {
-        "values":  { "config_automatic_brightness_available": true },  // <bool>/<integer>
-        "arrays":  { "config_autoBrightnessLevels": [16, 32, 50] }     // <integer-array>/<array>
-      },
-      "fod": {
-        // [传感器中心 x, 中心 y, 半径]，物理分辨率坐标；必须来自原厂固件
-        "arrays": { "config_udfps_sensor_props": [720, 2500, 127] }
-      }
-    }
-  },
-  "static": {                 // 不生成 overlay，只有文件与静态属性
-    "ims": {
-      "apk_dir": "product/app",                                  // APK 落点
-      "init_rc": "product/etc/init/gsi-adapt-ims.rc",            // 属性脚本落点
-      "properties": { "path": "props/ims.json" }                  // 属性对象文件（相对 profile 目录）
+  "components": [             // 按顺序处理；每项用 type 分类、name 标识
+    {
+      "type": "overlay",      // overlay / props / apk
+      "name": "power",        // 同名可出现在不同类别，例如 ims
+      "format": "power",      // overlay 渲染格式：power / display / fod
+      "source": "overlay/power.json", // 相对 profile 目录的资源文件
+      "priority": 500,        // 可选，默认 500
+      "package": "..."        // 可选：显式固定包名（默认从 git + 机型 + 名称推导）
     },
-    "props": {
-      "init_rc": "product/etc/init/gsi-adapt-props.rc",
-      "properties": {            // 分类 -> 属性对象文件；也可直接内联或使用扁平映射
-        "camera": { "path": "props/camera.json" },
-        "stock": { "path": "props/stock.json" }
-      },
-      "restore": {               // 属性被写成这些值时，用 on property 触发器改回目标值
+    {
+      "type": "props",
+      "name": "ims",          // 输出 product/etc/init/gsi-adapt-ims.rc
+      "source": "props/ims.json" // 扁平 `键: 值` JSON 对象
+    },
+    {
+      "type": "props",
+      "name": "camera",
+      "source": "props/camera.json",
+      "restore": {            // 可选：属性被写成这些值时，用 on property 触发器改回目标值
         "persist.sys.phh.include_all_cameras": ["false"]
       }
+    },
+    {
+      "type": "apk",
+      "name": "ims",
+      "source": "build/input/gsi-adapt/org.codeaurora.ims.apk", // 相对仓库根或绝对路径
+      "target": "product/app" // overrides 内释放目录；落到 target/<package>/<package>.apk
     }
-  }
+  ]
 }
 ```
 
-`properties` 既可为扁平的 `键: 值` 映射，也可按分类对象嵌套（如 `camera` / `stock`）。
-属性较多的 profile 可把分类对象放到 profile 目录下的 `props/` 子目录，再用
-`{"path": "props/<文件名>.json"}` 引用；路径必须相对 profile 目录且不能越出该目录，
-文件内容必须是 JSON 对象。分类名不进入属性名，构建时展平；同一属性在多个分类重复
-定义会报错。旧 profile 的扁平写法和内联分类写法继续兼容。
+各 overlay 资源文件的字段：
 
-旧 profile 把 `package` / `priority` 写在 `power_profile` 与 `display` 里，工具仍兼容：
-没有顶层 `overlay` 段时，取第一个资源段的 `priority`；`package` 仍优先用 profile 显式值，
-否则全部由 git 命名空间 + 机型 + 功能段推导。
+- `overlay/power.json`：`values`（`<item>`，单位 mAh / mA）、`arrays`
+  （`<array><value>`）、`remove`（从 GSI 基线删掉的过期键）。
+- `overlay/display.json`：`values`（`<bool>` / `<integer>`）、`fractions`
+  （`<fraction>`）、`arrays`（`<integer-array>` / `<array>`）。
+- `overlay/fod.json`：`arrays.config_udfps_sensor_props` 为
+  `[传感器中心 x, 中心 y, 半径]`，物理分辨率坐标，必须来自原厂固件。
 
-`probe` 把三类 overlay 资源合并成一组 change 打印，并另外列出 `ims` 与 `props`
-的属性变化；`--json` 里保留 `power_profile` / `display` / `fod` / `ims` / `props` 键，
-方便按来源筛选。
+路径与校验规则：
+
+- `overlay` / `props` 的 `source` 必须相对 profile 目录且不能越出该目录，目标文件必须
+  是 JSON 对象；`apk` 的 `source` 相对仓库根（绝对路径也可），`target` 必须留在
+  overrides 目录内。
+- `props` 组件名动态决定 init rc 落点：`product/etc/init/gsi-adapt-<name>.rc`，无需在
+  profile 里硬编码；旧 profile 显式写的 `init_rc` 仍作为覆盖项兼容。
+- 同一 `(type, name)` 重复、未知 `type`、空分类、分类内嵌套对象、跨分类重复属性或重复
+  rc 都会报错；同名不同类别允许（内置 profile 的 `props.ims` 与 `apk.ims` 即如此），
+  `--domain ims` 会同时选中它们。
+
+旧布局继续兼容：顶层 domain 段、`overlay.resources` / `static` 包装、扁平 `props` 段
+（顶层 `init_rc` + `properties` + `restore`，只生成单个 rc）、内联属性映射以及
+`properties` 内按分类嵌套的写法，加载时都会归一化成同一份 `components`。旧 profile
+把 `package` / `priority` 写在 `power_profile` 与 `display` 里时，没有顶层 `overlay`
+段就取第一个资源段的 `priority`；`package` 仍优先用 profile 显式值，否则由 git
+命名空间 + 机型 + 功能段推导。
+
+`probe` 把 overlay 资源合并成一组 change 打印，并另外列出 props 各类别的属性变化；
+`--json` 里的 `overlays` / `props` 是按组件名索引的对象，方便按来源筛选。
 
 合并规则：以 `--framework-res` 里的 `power_profile.xml` 为基线，先 `remove`，
 再写 `values` / `arrays`，最后整体重新生成 XML。GSI 独有的键会保留，不认识的
 键不会丢。
 
-新增机型时复制一个 profile 目录，改 `device` / `gsi` 与数据即可；`--profile`
-也可以直接指向任意 profile 目录。
+新增机型时复制一个 profile 目录，改 `device` / `gsi` 与 `components` 数据即可；
+`--profile` 也可以直接指向任意 profile 目录。
 
-## power_profile 的取值依据
+## power 的取值依据
 
 数据来自国行原厂固件 `PD2171_A_12.0.20.11`（OriginOS 13）的
 `framework-res.apk`。同一机型的 A15 固件（`PD2171_A_15.3.19.0` 与
@@ -337,8 +370,9 @@ AOSP 在用户于自动亮度模式下拖动亮度条时，会把“该 lux 下�
 ## ims 的取值依据
 
 GSI 不自带高通 IMS 栈。TrebleApp 的做法是运行时从 `treble.phh.me` 下载
-`ims-caf-s.apk`（Qualcomm S+ vendor）装成普通应用；`--ims-apk` 只是把这一步提前到
-构建期，产物落在 `product/app/<包名>/<包名>.apk`，首开即已安装。
+`ims-caf-s.apk`（Qualcomm S+ vendor）装成普通应用；profile 的 `apk.ims` 组件把这一步
+提前到构建期，`source` 声明来源 APK、`target: product/app` 声明释放目录（产物落在
+`product/app/<包名>/<包名>.apk`），首开即已安装；`--ims-apk` 可临时覆盖来源路径。
 
 `org.codeaurora.ims.apk` 无法从 OTA 或 GSI 提取，也不适合提交进 git，所以发在
 release `build-inputs` 里，由 `dev/prepare-inputs.sh` 下载并校验。它由 TrebleApp
@@ -348,7 +382,7 @@ release `build-inputs` 里，由 `dev/prepare-inputs.sh` 下载并校验。它�
 `services.jar` 里 `PackageManagerServiceUtils.doesSignatureMatchPHH()` 把
 TrebleDroid / Langsdorff 签名当作平台签名，于是该包拿到
 `PRIVATE_FLAG_PRIVILEGED`，并与 `android.uid.phone` 共享用户。换用没有这段补丁的
-GSI 时，装到 `product/priv-app` 会更稳（改 profile 的 `apk_dir` 即可）。
+GSI 时，装到 `product/priv-app` 会更稳（改 profile `apk.ims` 的 `target` 即可）。
 
 三个 `persist.dbg.*` 就是 TrebleApp “Force the presence of 4G Calling setting”
 写的那三个：
@@ -387,12 +421,12 @@ TrebleApp 的 “Request IMS network” **没有预设**：它是 SharedPreferen
 系统 init 尚未执行 `on boot` 的 `class_start hal`，因此相机 provider 等 HAL 启动时
 已能读到目标值；`init` 直接写属性、不落回 `/data/property`，每次开机重新下发。
 
-当前 profile 将静态属性按用途分类：早期 IMS 属性位于 `static.ims`，相机专用属性位于
-`static.props.properties.camera`，其余通用原厂补充属性位于
-`static.props.properties.stock`；属性对象分别存放在 profile 目录下的
-`props/ims.json`、`props/camera.json` 与 `props/stock.json`，由 profile 引用路径。
-下表列出关键属性及其作用，完整列表见属性文件与
-[system-props 开发记录](../../docs/notes/system-props/notes.md)。
+当前 profile 将静态属性按用途分类：早期 IMS 属性是 `props.ims`，相机专用属性是
+`props.camera`，其余通用原厂补充属性是 `props.stock`；属性对象分别存放在 profile
+目录下的 `props/ims.json`、`props/camera.json` 与 `props/stock.json`，由对应组件的
+`source` 引用。构建时按分类分别生成 `product/etc/init/gsi-adapt-ims.rc`、
+`gsi-adapt-camera.rc` 与 `gsi-adapt-stock.rc`。下表列出关键属性及其作用，完整列表见
+属性文件与 [system-props 开发记录](../../docs/notes/system-props/notes.md)。
 
 | 属性 | 值 | 作用 |
 | --- | --- | --- |
@@ -407,7 +441,7 @@ PHH TrebleApp 启动时会按自己的 SharedPreferences 把
 生成 `on property:persist.sys.phh.include_all_cameras=false` 触发器，属性一被改写
 就立即 `setprop` 回 `true`；目标值本身不会触发，不构成循环。
 
-回滚：从 profile 删除 `props` 段或对应分类下的属性，重新构建 overrides。
+回滚：从 profile 删除对应 `props` 组件或属性，重新构建 overrides。
 详细调研与验证记录见 [camera-aux 开发记录](../../docs/notes/camera-aux/notes.md) 与
 [system-props 开发记录](../../docs/notes/system-props/notes.md)。
 
@@ -427,8 +461,10 @@ adb shell cmd overlay list | grep io.github
 adb shell cmd overlay dump io.github.<owner>.<project>.overlay.power.<model> | sed -n '/Mapping/,$p'
 ```
 
-`Mapping` 里应出现 `xml/power_profile` 映射，说明 power overlay 生效；display 与 fod
-分别在自己的包里生效。
+`Mapping` 里出现 `xml/power_profile` 只说明 idmap 存在；同 target 可能有其他 overlay
+也映射同一资源（例如 vendor 的 `android.overlay.vrro` 也映射 `xml/power_profile`）。
+实际生效以 `cmd overlay lookup --verbose` 的最终来源和
+`dumpsys batterystats --power-profile` 的值为准。display 与 fod 同理。
 
 `display` 刷入后检查：
 
@@ -498,8 +534,8 @@ adb shell cmd overlay lookup --verbose --user 0 android \
 ```
 
 `cmd overlay dump` / `dumpsys overlay` 里的 `mPriority` 是按扫描顺序重新编的序号
-（本机 gsi-adapt 为 80，manifest 声明的 500 不会出现在这里），不是
-`android:priority`，不能用来比较两个 overlay 的胜负。
+（manifest 声明的 500 不会出现在这里），不是 `android:priority`，不能用来比较两个
+overlay 的胜负。
 
 设备上若另装了 PHH 的 `me.phh.treble.overlay.misc.minimal_brightness`，
 它的 manifest 带 `android:requiredSystemPropertyName` /

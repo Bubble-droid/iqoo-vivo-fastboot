@@ -10,11 +10,11 @@ from .changes import Change
 from .display import diff as diff_display
 from .display import read_current as read_display_current
 from .display import validate as validate_display
+from .errors import GsiAdaptError
 from .fod import diff as diff_fod
 from .fod import read_current as read_fod_current
-from .ims import diff as diff_ims
 from .power import PowerProfile, format_value, read_power_profile
-from .props import diff as diff_props
+from .props import diff_component as diff_props_component
 
 
 def diff_power_profile(
@@ -98,35 +98,51 @@ def probe(
     warnings = list(warnings or [])
     errors = list(errors or [])
 
-    power_section = profile.get("power_profile", {})
-    power_base = read_power_profile(framework_res)
-    power_changes = diff_power_profile(
-        power_base,
-        power_section.get("values", {}),
-        power_section.get("arrays", {}),
-        power_section.get("remove", []),
-    )
-
-    display_section = profile.get("display", {})
-    display_values = display_section.get("values", {})
-    display_arrays = display_section.get("arrays", {})
-    display_fractions = display_section.get("fractions", {})
-    display_changes: list[Change] = []
-    if display_section:
-        display_current = read_display_current(
-            framework_res, display_values, display_arrays, display_fractions
-        )
-        display_changes = diff_display(
-            display_current, display_values, display_arrays, display_fractions
-        )
-        errors.extend(validate_display(display_values, display_arrays, display_current))
-
-    fod_section = profile.get("fod", {})
-    fod_arrays = fod_section.get("arrays", {})
-    fod_changes: list[Change] = []
-    if fod_section:
-        fod_current = read_fod_current(framework_res, fod_arrays)
-        fod_changes = diff_fod(fod_current, fod_arrays)
+    overlays: dict[str, dict[str, Any]] = {}
+    props_report: dict[str, dict[str, Any]] = {}
+    power_base: PowerProfile | None = None
+    for component in profile.get("components", []):
+        kind = component["type"]
+        name = component["name"]
+        if kind == "overlay":
+            fmt = component["format"]
+            data = component["data"]
+            changes: list[Change] = []
+            if fmt == "power":
+                if power_base is None:
+                    power_base = read_power_profile(framework_res)
+                changes = diff_power_profile(
+                    power_base,
+                    data.get("values", {}),
+                    data.get("arrays", {}),
+                    data.get("remove", []),
+                )
+            elif fmt == "display":
+                values = data.get("values", {})
+                arrays = data.get("arrays", {})
+                fractions = data.get("fractions", {})
+                current = read_display_current(
+                    framework_res, values, arrays, fractions
+                )
+                changes = diff_display(current, values, arrays, fractions)
+                errors.extend(validate_display(values, arrays, current))
+            elif fmt == "fod":
+                arrays = data.get("arrays", {})
+                current = read_fod_current(framework_res, arrays)
+                changes = diff_fod(current, arrays)
+            else:
+                raise GsiAdaptError(
+                    f"unknown overlay format {fmt!r} for component {name!r}"
+                )
+            overlays[name] = {
+                "framework_res": str(framework_res),
+                "changes": [asdict(change) for change in changes],
+            }
+        elif kind == "props":
+            changes = diff_props_component(props, component)
+            props_report[name] = {
+                "changes": [asdict(change) for change in changes]
+            }
 
     battery = battery_report(battery_uevent)
     if battery and battery.get("charge_full_ratio") is not None:
@@ -138,14 +154,6 @@ def probe(
                 "this comes from the kernel/fuel gauge and cannot be changed by "
                 "an overlay"
             )
-    ims_section = profile.get("ims", {})
-    ims_changes: list[Change] = []
-    if ims_section:
-        ims_changes = diff_ims(props, ims_section)
-    props_section = profile.get("props", {})
-    props_changes: list[Change] = []
-    if props_section:
-        props_changes = diff_props(props, props_section)
     return {
         "profile": profile.get("name"),
         "device": {
@@ -159,24 +167,8 @@ def probe(
             "sdk": props.get("ro.build.version.sdk"),
             "crdroid": props.get("ro.crdroid.build.version"),
         },
-        "power_profile": {
-            "framework_res": str(framework_res),
-            "changes": [asdict(change) for change in power_changes],
-        },
-        "display": {
-            "framework_res": str(framework_res),
-            "changes": [asdict(change) for change in display_changes],
-        },
-        "fod": {
-            "framework_res": str(framework_res),
-            "changes": [asdict(change) for change in fod_changes],
-        },
-        "ims": {
-            "changes": [asdict(change) for change in ims_changes],
-        },
-        "props": {
-            "changes": [asdict(change) for change in props_changes],
-        },
+        "overlays": overlays,
+        "props": props_report,
         "battery": battery,
         "warnings": warnings,
         "errors": errors,

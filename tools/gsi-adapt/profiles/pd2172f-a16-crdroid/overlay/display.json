@@ -1,0 +1,56 @@
+{
+  "values": {
+    "config_autoBrightnessShortTermModelTimeout": 0,
+    "config_automatic_brightness_available": true,
+    "config_brightness_ramp_rate_slow": 150,
+    "config_screenBrightnessSettingMinimum": 4
+  },
+  "fractions": {
+    "config_autoBrightnessAdjustmentMaxGamma": "100%"
+  },
+  "arrays": {
+    "config_autoBrightnessLevels": [
+      16,
+      32,
+      50,
+      100,
+      140,
+      180,
+      240,
+      300,
+      600,
+      1000,
+      2000,
+      3000,
+      4000,
+      8000,
+      10000
+    ],
+    "config_autoBrightnessLcdBacklightValues": [
+      4,
+      40,
+      50,
+      60,
+      70,
+      80,
+      89,
+      100,
+      109,
+      135,
+      154,
+      180,
+      200,
+      210,
+      230,
+      255
+    ],
+    "config_screenBrightnessBacklight": [
+      4,
+      255
+    ],
+    "config_screenBrightnessNits": [
+      2.0,
+      800.0
+    ]
+  }
+}
