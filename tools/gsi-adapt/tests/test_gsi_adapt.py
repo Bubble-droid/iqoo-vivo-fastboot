@@ -531,13 +531,13 @@ class ProfileTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            len(component(profile, "props", "ims")["properties"]), 3
+            len(component(profile, "props", "ims")["properties"]), 12
         )
         self.assertEqual(
             len(component(profile, "props", "camera")["properties"]), 33
         )
         self.assertEqual(
-            len(component(profile, "props", "stock")["properties"]), 334
+            len(component(profile, "props", "stock")["properties"]), 304
         )
 
     def test_profile_resolves_relative_property_paths(self) -> None:
@@ -743,7 +743,7 @@ class ProfileTest(unittest.TestCase):
         camera = props["camera"]["properties"]
         stock = props["stock"]["properties"]
         self.assertEqual(len(camera), 33)
-        self.assertEqual(len(stock), 334)
+        self.assertEqual(len(stock), 304)
         self.assertEqual(
             camera,
             {
@@ -771,9 +771,13 @@ class ProfileTest(unittest.TestCase):
                 "ro.vivo.system.product.version": "PD2172F_EX_A_15.3.19.0.W30",
                 "ro.vivo.system.region.version": "W30",
                 "persist.camera.privapp.list": (
-                    "org.codeaurora.snapcam,com.android.camera"
+                    "org.codeaurora.snapcam,com.android.camera,"
+                    "org.lineageos.aperture"
                 ),
-                "persist.vendor.camera.privapp.list": "org.codeaurora.snapcam",
+                "persist.vendor.camera.privapp.list": (
+                    "org.codeaurora.snapcam,com.android.camera,"
+                    "org.lineageos.aperture"
+                ),
                 "persist.vendor.camera.vivop3.support": "1",
                 "persist.vendor.engcam.dumpenable": "false",
                 "ro.vivo.camera.livephoto.support": "1",
@@ -781,12 +785,18 @@ class ProfileTest(unittest.TestCase):
                 "ro.vivo.ozo_camera_enable": "true",
                 "vendor.camera.aux.packagelist": (
                     "org.codeaurora.snapcam,com.android.camera,"
-                    "com.vivo.bsptest,com.iqoo.engineermode"
+                    "org.lineageos.aperture,com.vivo.bsptest,"
+                    "com.iqoo.engineermode"
                 ),
-                "vendor.camera.fullsize.extrapackagelist": "com.finalwire.aida64",
+                "vendor.camera.fullsize.extrapackagelist": (
+                    "com.finalwire.aida64,org.lineageos.aperture,"
+                    "org.codeaurora.snapcam,com.android.camera"
+                ),
                 "vendor.camera.fullsize.packagelist": (
                     "com.antutu.ABenchMark,com.ludashi.benchmark,"
-                    "com.feisu.cpujkds,com.xsoftstudio.androtics"
+                    "com.feisu.cpujkds,com.xsoftstudio.androtics,"
+                    "org.lineageos.aperture,org.codeaurora.snapcam,"
+                    "com.android.camera"
                 ),
             },
         )
@@ -796,9 +806,48 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(stock["ro.vivo.os.build.display.id"], "Funtouch OS 15")
         self.assertEqual(stock["ro.build.oem.projects"], "PD2172F_EX PD2172BF_EX")
         self.assertEqual(stock["persist.operator.sv.number"], "80")
-        self.assertEqual(stock["persist.vivo.charge.version"], "1")
+        self.assertEqual(stock["persist.vivo.charge.version"], "3")
+        self.assertEqual(stock["persist.sys.vivo.support.double.lra"], "1")
         self.assertEqual(stock["ro.vivo.fist.os.version"], "3.0")
         self.assertEqual(stock["persist.vendor.vivo.nfc.function"], "11010000")
+        self.assertEqual(stock["persist.vivo.charging_power_max"], "120")
+        self.assertEqual(stock["persist.vivo.enable_equalizing_charge"], "1")
+        self.assertEqual(stock["persist.vivo.hdr.full_gamut"], "true")
+        self.assertEqual(stock["persist.vivo.panel.calibration"], "4")
+        self.assertEqual(stock["persist.vendor.qcom.bluetooth.enable.swb"], "true")
+        self.assertEqual(stock["persist.vendor.qcom.bluetooth.enable.swbpm"], "true")
+        self.assertEqual(stock["bluetooth.profile.avrcp.controller.enabled"], "true")
+        self.assertEqual(stock["bluetooth.profile.pbap.sim.enabled"], "true")
+        self.assertEqual(stock["ro.media.recorder-max-base-layer-fps"], "120")
+        self.assertEqual(stock["arm64.memtag.process.system_server"], "off")
+        for key in (
+            "persist.vendor.vivo.ssr.enable_ramdumps",
+            "persist.vendor.vivo.qmi.fw.log",
+            "persist.vendor.sensors.logger.enabled",
+            "persist.debug.coresight.config",
+            "persist.vendor.bluetooth.haltest",
+            "persist.vivo.usbdbgd",
+            "ro.product.dmtklog",
+            "perist.vivo.gamecube.kpl.support",
+            "log.tag.ModernMediaScanner",
+            "log.tag.SQLiteQueryBuilder",
+            "persist.log.ratelimit",
+            "persist.log.tag.QMI_FW",
+            "ro.logd.size.main",
+            "ro.logd.size.radio",
+            "ro.logd.size.system",
+            "persist.bluetooth.hwerr.code",
+            "persist.bluetooth.hwerr.occur",
+            "persist.bluetooth.hwerr.state",
+            "persist.bluetooth.name",
+            "persist.vivo.bluetooth.turnon_by",
+            "persist.vivo.bluetooth.turnon_package",
+            "persist.cellbroadcast.roaming_plmn_supported",
+            "debug.hwui.skia_atrace_enabled",
+            "debug.stability.layerLeak",
+            "debug.stability.offScreenLayerLeak",
+        ):
+            self.assertNotIn(key, stock)
         for key in (
             "DEVICE_PROVISIONED",
             "persist.sys.force_sw_gles",
@@ -819,8 +868,26 @@ class ProfileTest(unittest.TestCase):
                 "persist.dbg.volte_avail_ovr",
                 "persist.dbg.wfc_avail_ovr",
                 "persist.dbg.allow_ims_off",
+                "persist.vendor.ims.disableADBLogs",
+                "persist.vendor.ims.disableDebugLogs",
+                "persist.vendor.ims.disableIMSLogs",
+                "persist.vendor.ims.disableQXDMLogs",
+                "persist.vendor.ims.dropset_feature",
+                "persist.vendor.ims.playout_delay",
+                "persist.radio.vivo.support.ims_expire",
+                "persist.vendor.vivo.wfc.delay_wifi",
+                "ro.vivo.lte.voice.type",
             },
         )
+        for key in (
+            "persist.vendor.ims.disableADBLogs",
+            "persist.vendor.ims.dropset_feature",
+            "persist.vendor.ims.playout_delay",
+            "persist.radio.vivo.support.ims_expire",
+            "persist.vendor.vivo.wfc.delay_wifi",
+            "ro.vivo.lte.voice.type",
+        ):
+            self.assertNotIn(key, stock)
         self.assertEqual(
             props["camera"]["restore"],
             {"persist.sys.phh.include_all_cameras": ["false"]},
@@ -1583,7 +1650,7 @@ class CliTest(unittest.TestCase):
                 for item in result["props"].values()
                 for change in item["changes"]
             }
-            self.assertEqual(len(changes), 370)
+            self.assertEqual(len(changes), 349)
             self.assertEqual(changes["ro.vivo.os.version"], "6.0")
             self.assertEqual(
                 changes["persist.sys.phh.include_all_cameras"], "true"
