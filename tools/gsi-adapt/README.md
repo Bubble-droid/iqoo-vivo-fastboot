@@ -192,16 +192,13 @@ overrides/
     "ims": {
       "apk_dir": "product/app",                                  // APK 落点
       "init_rc": "product/etc/init/gsi-adapt-ims.rc",            // 属性脚本落点
-      "properties": { "persist.dbg.volte_avail_ovr": "1" }        // 开机 setprop
+      "properties": { "path": "props/ims.json" }                  // 属性对象文件（相对 profile 目录）
     },
     "props": {
       "init_rc": "product/etc/init/gsi-adapt-props.rc",
-      "properties": {
-        "ro.vivo.os.version": "6.0",
-        "persist.sys.phh.include_all_cameras": "true",
-        "persist.debug.wfd.enable": "1",
-        "persist.vendor.data.mode": "concurrent",
-        "ro.telephony.default_network": "33,33"
+      "properties": {            // 分类 -> 属性对象文件；也可直接内联或使用扁平映射
+        "camera": { "path": "props/camera.json" },
+        "stock": { "path": "props/stock.json" }
       },
       "restore": {               // 属性被写成这些值时，用 on property 触发器改回目标值
         "persist.sys.phh.include_all_cameras": ["false"]
@@ -210,6 +207,12 @@ overrides/
   }
 }
 ```
+
+`properties` 既可为扁平的 `键: 值` 映射，也可按分类对象嵌套（如 `camera` / `stock`）。
+属性较多的 profile 可把分类对象放到 profile 目录下的 `props/` 子目录，再用
+`{"path": "props/<文件名>.json"}` 引用；路径必须相对 profile 目录且不能越出该目录，
+文件内容必须是 JSON 对象。分类名不进入属性名，构建时展平；同一属性在多个分类重复
+定义会报错。旧 profile 的扁平写法和内联分类写法继续兼容。
 
 旧 profile 把 `package` / `priority` 写在 `power_profile` 与 `display` 里，工具仍兼容：
 没有顶层 `overlay` 段时，取第一个资源段的 `priority`；`package` 仍优先用 profile 显式值，
@@ -384,7 +387,12 @@ TrebleApp 的 “Request IMS network” **没有预设**：它是 SharedPreferen
 系统 init 尚未执行 `on boot` 的 `class_start hal`，因此相机 provider 等 HAL 启动时
 已能读到目标值；`init` 直接写属性、不落回 `/data/property`，每次开机重新下发。
 
-当前 profile 预设相机、无线显示与数据/电话栈所需的原厂静态属性：
+当前 profile 将静态属性按用途分类：早期 IMS 属性位于 `static.ims`，相机专用属性位于
+`static.props.properties.camera`，其余通用原厂补充属性位于
+`static.props.properties.stock`；属性对象分别存放在 profile 目录下的
+`props/ims.json`、`props/camera.json` 与 `props/stock.json`，由 profile 引用路径。
+下表列出关键属性及其作用，完整列表见属性文件与
+[system-props 开发记录](../../docs/notes/system-props/notes.md)。
 
 | 属性 | 值 | 作用 |
 | --- | --- | --- |
@@ -399,7 +407,7 @@ PHH TrebleApp 启动时会按自己的 SharedPreferences 把
 生成 `on property:persist.sys.phh.include_all_cameras=false` 触发器，属性一被改写
 就立即 `setprop` 回 `true`；目标值本身不会触发，不构成循环。
 
-回滚：从 profile 删除 `props` 段或对应属性，重新构建 overrides。
+回滚：从 profile 删除 `props` 段或对应分类下的属性，重新构建 overrides。
 详细调研与验证记录见 [camera-aux 开发记录](../../docs/notes/camera-aux/notes.md) 与
 [system-props 开发记录](../../docs/notes/system-props/notes.md)。
 

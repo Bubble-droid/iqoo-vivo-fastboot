@@ -38,17 +38,90 @@ def load_profile(name_or_path: str | Path) -> tuple[dict[str, Any], Path]:
     except (OSError, json.JSONDecodeError) as exc:
         raise GsiAdaptError(f"cannot read profile {manifest}: {exc}") from exc
     profile["_dir"] = str(candidate)
-    _normalize_layout(profile)
+    _normalize_layout(profile, candidate)
     return profile, candidate
 
 
-def _normalize_layout(profile: dict[str, Any]) -> None:
+def _load_property_object(
+    profile_dir: Path, reference: Any, label: str
+) -> dict[str, Any]:
+    """Load a property object referenced relative to the profile directory."""
+
+    if not isinstance(reference, str) or not reference.strip():
+        raise GsiAdaptError(f"{label} property path must be a non-empty string")
+    relative = Path(reference)
+    if relative.is_absolute():
+        raise GsiAdaptError(
+            f"{label} property path must be relative: {reference!r}"
+        )
+    base = profile_dir.resolve()
+    path = (base / relative).resolve()
+    try:
+        path.relative_to(base)
+    except ValueError as exc:
+        raise GsiAdaptError(
+            f"{label} property path escapes profile directory: {reference!r}"
+        ) from exc
+    if not path.is_file():
+        raise GsiAdaptError(
+            f"{label} property file not found: {reference!r}"
+        )
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise GsiAdaptError(
+            f"cannot read {label} property file {reference!r}: {exc}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise GsiAdaptError(
+            f"{label} property file {reference!r} must contain a JSON object"
+        )
+    return data
+
+
+def _is_property_path_ref(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and set(value) == {"path"}
+        and isinstance(value["path"], str)
+    )
+
+
+def _resolve_properties(
+    section: dict[str, Any], profile_dir: Path, label: str
+) -> None:
+    """Replace ``{"path": ...}`` property references with loaded objects."""
+
+    if "properties" not in section:
+        return
+    values = section["properties"]
+    if isinstance(values, str):
+        section["properties"] = _load_property_object(
+            profile_dir, values, label
+        )
+        return
+    if not isinstance(values, dict):
+        return
+    if _is_property_path_ref(values):
+        section["properties"] = _load_property_object(
+            profile_dir, values["path"], label
+        )
+        return
+    for category, value in list(values.items()):
+        if _is_property_path_ref(value):
+            values[category] = _load_property_object(
+                profile_dir, value["path"], f"{label}.{category}"
+            )
+
+
+def _normalize_layout(profile: dict[str, Any], profile_dir: Path) -> None:
     """Flatten the grouped layout into the legacy flat view.
 
     New profiles group resource overlays under ``overlay.resources`` and
     static-property outputs under ``static``.  The rest of the tool reads the
     flat keys, so copy them up in place.  Explicit flat keys always win, which
-    keeps old profiles working unchanged.
+    keeps old profiles working unchanged.  Property files referenced from the
+    profile are loaded before the sections are copied.
     """
 
     overlay = profile.get("overlay")
@@ -62,7 +135,13 @@ def _normalize_layout(profile: dict[str, Any]) -> None:
     if isinstance(static, dict):
         for key, value in static.items():
             if key in ("ims", "props"):
+                if isinstance(value, dict):
+                    _resolve_properties(value, profile_dir, f"static.{key}")
                 profile.setdefault(key, value)
+    for key in ("ims", "props"):
+        section = profile.get(key)
+        if isinstance(section, dict):
+            _resolve_properties(section, profile_dir, key)
 
 
 _PROP_LINE = re.compile(r"^\[(?P<key>[^\]]+)\]:\s*\[(?P<value>.*)\]\s*$")

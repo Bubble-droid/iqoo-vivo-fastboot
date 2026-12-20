@@ -33,25 +33,83 @@ _RC_HEADER = """\
 """
 
 
-def read_properties(section: dict[str, Any], label: str) -> dict[str, str]:
-    """Validate and return the ``properties`` object of *section*."""
+def _validate_property(
+    raw_name: Any, value: Any, label: str
+) -> tuple[str, str]:
+    name = str(raw_name)
+    if not name or any(char.isspace() for char in name) or "=" in name:
+        raise GsiAdaptError(f"invalid {label} property name {name!r}")
+    text = str(value)
+    if "\n" in text or "\r" in text:
+        raise GsiAdaptError(
+            f"invalid {label} property value for {name!r}"
+        )
+    return name, text
+
+
+def read_property_groups(
+    section: dict[str, Any], label: str
+) -> list[tuple[str | None, dict[str, str]]]:
+    """Validate ``properties`` and return ``(category, values)`` groups.
+
+    A flat mapping yields one group with category ``None``.  Categorized
+    mappings keep their category names and insertion order.  Category names
+    are not part of the generated property names.
+    """
 
     values = section.get("properties", {})
     if not isinstance(values, dict) or not values:
         raise GsiAdaptError(
             f"{label} profile needs a non-empty `properties` object"
         )
-    result: dict[str, str] = {}
+    groups: list[tuple[str | None, dict[str, str]]] = []
+    seen: set[str] = set()
+    flat: dict[str, str] | None = None
     for key, value in values.items():
-        name = str(key)
-        if not name or any(char.isspace() for char in name) or "=" in name:
-            raise GsiAdaptError(f"invalid {label} property name {name!r}")
-        text = str(value)
-        if "\n" in text or "\r" in text:
+        if not isinstance(value, dict):
+            name, text = _validate_property(key, value, label)
+            if name in seen:
+                raise GsiAdaptError(f"duplicate {label} property {name!r}")
+            seen.add(name)
+            if flat is None:
+                flat = {}
+                groups.append((None, flat))
+            flat[name] = text
+            continue
+        category = str(key)
+        if (
+            not category
+            or any(char.isspace() for char in category)
+            or "=" in category
+        ):
             raise GsiAdaptError(
-                f"invalid {label} property value for {name!r}"
+                f"invalid {label} property category {category!r}"
             )
-        result[name] = text
+        if not value:
+            raise GsiAdaptError(
+                f"{label} property category {category!r} is empty"
+            )
+        group: dict[str, str] = {}
+        for raw_name, item in value.items():
+            if isinstance(item, dict):
+                raise GsiAdaptError(
+                    f"{label} property {raw_name!r} must be a value, not an object"
+                )
+            name, text = _validate_property(raw_name, item, label)
+            if name in seen:
+                raise GsiAdaptError(f"duplicate {label} property {name!r}")
+            seen.add(name)
+            group[name] = text
+        groups.append((category, group))
+    return groups
+
+
+def read_properties(section: dict[str, Any], label: str) -> dict[str, str]:
+    """Validate and return the flattened ``properties`` of *section*."""
+
+    result: dict[str, str] = {}
+    for _, group in read_property_groups(section, label):
+        result.update(group)
     return result
 
 

@@ -342,7 +342,9 @@ class ProfileTest(unittest.TestCase):
         self.assertIn("props", profile["static"])
         # Flattened view stays available for the rest of the tool.
         self.assertIn("battery.capacity", profile["power_profile"]["values"])
-        self.assertIn("ro.vivo.os.version", profile["props"]["properties"])
+        self.assertIn(
+            "ro.vivo.os.version", profile["props"]["properties"]["camera"]
+        )
 
     def test_flat_profile_still_loads(self) -> None:
         import tempfile
@@ -363,6 +365,76 @@ class ProfileTest(unittest.TestCase):
             legacy, _ = load_profile(str(Path(tmp)))
         self.assertIn("battery.capacity", legacy["power_profile"]["values"])
         self.assertIn("ims", legacy)
+
+    def test_builtin_profile_references_property_files(self) -> None:
+        profile, directory = load_profile("pd2172f-a16-crdroid")
+        raw = json.loads(
+            (directory / "profile.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            raw["static"]["ims"]["properties"],
+            {"path": "props/ims.json"},
+        )
+        self.assertEqual(
+            raw["static"]["props"]["properties"],
+            {
+                "camera": {"path": "props/camera.json"},
+                "stock": {"path": "props/stock.json"},
+            },
+        )
+        for name in ("ims.json", "camera.json", "stock.json"):
+            self.assertTrue((directory / "props" / name).is_file())
+        self.assertEqual(len(profile["ims"]["properties"]), 3)
+        self.assertEqual(len(profile["props"]["properties"]["camera"]), 33)
+        self.assertEqual(len(profile["props"]["properties"]["stock"]), 334)
+
+    def test_profile_resolves_relative_property_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "props").mkdir()
+            (root / "props" / "camera.json").write_text(
+                json.dumps({"ro.a": "1"}), encoding="utf-8"
+            )
+            (root / "profile.json").write_text(
+                json.dumps(
+                    {
+                        "name": "path-ref",
+                        "props": {
+                            "properties": {
+                                "camera": {"path": "props/camera.json"}
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            profile, _ = load_profile(root)
+        self.assertEqual(
+            profile["props"]["properties"], {"camera": {"ro.a": "1"}}
+        )
+
+    def test_profile_rejects_bad_property_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cases = [
+                {"path": "props/missing.json"},
+                {"path": "../outside.json"},
+                {"path": "/etc/passwd"},
+            ]
+            for index, properties in enumerate(cases):
+                case = root / f"case{index}"
+                case.mkdir()
+                (case / "profile.json").write_text(
+                    json.dumps(
+                        {
+                            "name": "bad-path",
+                            "props": {"properties": properties},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(GsiAdaptError, msg=repr(properties)):
+                    load_profile(case)
 
     def test_builtin_display_profile_floor(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
@@ -396,41 +468,94 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual(len(errors), 2)
 
-    def test_profile_has_camera_aux_properties(self) -> None:
+    def test_profile_has_categorized_properties(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
         props = profile["props"]
         self.assertEqual(
             props["init_rc"], "product/etc/init/gsi-adapt-props.rc"
         )
         self.assertEqual(
-            props["properties"],
+            set(props["properties"]), {"camera", "stock"}
+        )
+        camera = props["properties"]["camera"]
+        stock = props["properties"]["stock"]
+        self.assertEqual(len(camera), 33)
+        self.assertEqual(len(stock), 334)
+        self.assertEqual(
+            camera,
             {
-                "ro.vivo.os.version": "6.0",
-                "ro.product.model.bbk": "PD2172F_EX",
-                "ro.product.customize.bbk": "IN",
+                "persist.sys.phh.include_all_cameras": "true",
                 "ro.product.country.region": "IN",
+                "ro.product.customize.bbk": "IN",
                 "ro.product.customize.comercial": "BMW",
-                "ro.vivo.product.model": "PD2172F_EX",
-                "ro.vivo.product.platform": "SM8450",
-                "ro.vivo.product.solution": "QCOM",
-                "ro.vivo.product.overseas": "yes",
-                "ro.vivo.product.series": "IQOO",
-                "ro.vivo.product.release.name": "iQOO 9 Pro",
+                "ro.product.model.bbk": "PD2172F_EX",
+                "ro.vivo.board.version": "MA",
+                "ro.vivo.camera.watermark": "iQOO 9 Pro",
+                "ro.vivo.device.type": "phone",
                 "ro.vivo.hardware.version": "PD2172F_EXMA",
+                "ro.vivo.net.entry": "no",
+                "ro.vivo.oem.name": "PD2172F_EX_IN_NULL_BMW",
+                "ro.vivo.os.name": "vos",
+                "ro.vivo.os.version": "6.0",
+                "ro.vivo.product.model": "PD2172F_EX",
+                "ro.vivo.product.overseas": "yes",
+                "ro.vivo.product.platform": "SM8450",
+                "ro.vivo.product.release.name": "iQOO 9 Pro",
+                "ro.vivo.product.series": "IQOO",
+                "ro.vivo.product.solution": "QCOM",
+                "ro.vivo.system.hardware.version": "PD2172F_EXMA",
                 "ro.vivo.system.product.model": "PD2172F_EX",
                 "ro.vivo.system.product.version": "PD2172F_EX_A_15.3.19.0.W30",
-                "ro.vivo.system.hardware.version": "PD2172F_EXMA",
                 "ro.vivo.system.region.version": "W30",
-                "ro.vivo.oem.name": "PD2172F_EX_IN_NULL_BMW",
-                "ro.vivo.camera.watermark": "iQOO 9 Pro",
-                "ro.vivo.os.name": "vos",
-                "ro.vivo.device.type": "phone",
-                "ro.vivo.net.entry": "no",
-                "ro.vivo.board.version": "MA",
-                "persist.sys.phh.include_all_cameras": "true",
-                "persist.debug.wfd.enable": "1",
-                "persist.vendor.data.mode": "concurrent",
-                "ro.telephony.default_network": "33,33",
+                "persist.camera.privapp.list": (
+                    "org.codeaurora.snapcam,com.android.camera"
+                ),
+                "persist.vendor.camera.privapp.list": "org.codeaurora.snapcam",
+                "persist.vendor.camera.vivop3.support": "1",
+                "persist.vendor.engcam.dumpenable": "false",
+                "ro.vivo.camera.livephoto.support": "1",
+                "ro.vivo.camera.support_third_app_beauty": "1",
+                "ro.vivo.ozo_camera_enable": "true",
+                "vendor.camera.aux.packagelist": (
+                    "org.codeaurora.snapcam,com.android.camera,"
+                    "com.vivo.bsptest,com.iqoo.engineermode"
+                ),
+                "vendor.camera.fullsize.extrapackagelist": "com.finalwire.aida64",
+                "vendor.camera.fullsize.packagelist": (
+                    "com.antutu.ABenchMark,com.ludashi.benchmark,"
+                    "com.feisu.cpujkds,com.xsoftstudio.androtics"
+                ),
+            },
+        )
+        self.assertEqual(stock["persist.debug.wfd.enable"], "1")
+        self.assertEqual(stock["persist.vendor.data.mode"], "concurrent")
+        self.assertEqual(stock["ro.telephony.default_network"], "33,33")
+        self.assertEqual(stock["ro.vivo.os.build.display.id"], "Funtouch OS 15")
+        self.assertEqual(stock["ro.build.oem.projects"], "PD2172F_EX PD2172BF_EX")
+        self.assertEqual(stock["persist.operator.sv.number"], "80")
+        self.assertEqual(stock["persist.vivo.charge.version"], "1")
+        self.assertEqual(stock["ro.vivo.fist.os.version"], "3.0")
+        self.assertEqual(stock["persist.vendor.vivo.nfc.function"], "11010000")
+        for key in (
+            "DEVICE_PROVISIONED",
+            "persist.sys.force_sw_gles",
+            "media.settings.xml",
+            "rild.libpath",
+            "ro.audio.ihaladaptervendorextension_enabled",
+            "ro.bluetooth.library_name",
+            "ro.build.use_legacy_signer",
+            "ro.product.property_source_order",
+            "ro.vendor.qti.va_aosp.support",
+            "ro.com.google.clientidbase.ms",
+        ):
+            self.assertNotIn(key, camera)
+            self.assertNotIn(key, stock)
+        self.assertEqual(
+            set(profile["ims"]["properties"]),
+            {
+                "persist.dbg.volte_avail_ovr",
+                "persist.dbg.wfc_avail_ovr",
+                "persist.dbg.allow_ims_off",
             },
         )
         self.assertEqual(
@@ -614,6 +739,53 @@ class PropsTest(unittest.TestCase):
             '    setprop ro.vivo.camera.watermark "iQOO 9 Pro"\n',
             text,
         )
+
+    def test_render_rc_flattens_property_categories(self) -> None:
+        text = render_props_rc(
+            {
+                "properties": {
+                    "camera": {
+                        "ro.vivo.os.version": "6.0",
+                        "persist.sys.phh.include_all_cameras": "true",
+                    },
+                    "stock": {
+                        "ro.vivo.os.name": "vos",
+                        "ro.vivo.camera.watermark": "iQOO 9 Pro",
+                    },
+                },
+                "restore": {
+                    "persist.sys.phh.include_all_cameras": ["false"],
+                },
+            }
+        )
+        self.assertIn("    setprop ro.vivo.os.version 6.0", text)
+        self.assertIn(
+            "    setprop persist.sys.phh.include_all_cameras true", text
+        )
+        self.assertIn("    setprop ro.vivo.os.name vos", text)
+        self.assertIn(
+            '    setprop ro.vivo.camera.watermark "iQOO 9 Pro"', text
+        )
+        self.assertIn(
+            "on property:persist.sys.phh.include_all_cameras=false", text
+        )
+        self.assertNotIn("setprop camera.", text)
+        self.assertNotIn("setprop stock.", text)
+
+    def test_properties_reject_duplicate_across_categories(self) -> None:
+        with self.assertRaises(GsiAdaptError):
+            render_props_rc(
+                {
+                    "properties": {
+                        "camera": {"ro.vivo.os.version": "6.0"},
+                        "stock": {"ro.vivo.os.version": "6.0"},
+                    }
+                }
+            )
+
+    def test_properties_reject_empty_category(self) -> None:
+        with self.assertRaises(GsiAdaptError):
+            render_props_rc({"properties": {"camera": {}}})
 
     def test_restore_rejects_bad_entries(self) -> None:
         base = {
@@ -883,37 +1055,23 @@ class CliTest(unittest.TestCase):
                             )
             self.assertEqual(code, 0)
             result = json.loads(buffer.getvalue())
+            changes = {
+                change["key"]: change["target"]
+                for change in result["props"]["changes"]
+            }
+            self.assertEqual(len(changes), 367)
+            self.assertEqual(changes["ro.vivo.os.version"], "6.0")
             self.assertEqual(
-                {change["key"] for change in result["props"]["changes"]},
-                {
-                    "ro.vivo.os.version",
-                    "ro.product.model.bbk",
-                    "ro.product.customize.bbk",
-                    "ro.product.country.region",
-                    "ro.product.customize.comercial",
-                    "ro.vivo.product.model",
-                    "ro.vivo.product.platform",
-                    "ro.vivo.product.solution",
-                    "ro.vivo.product.overseas",
-                    "ro.vivo.product.series",
-                    "ro.vivo.product.release.name",
-                    "ro.vivo.hardware.version",
-                    "ro.vivo.system.product.model",
-                    "ro.vivo.system.product.version",
-                    "ro.vivo.system.hardware.version",
-                    "ro.vivo.system.region.version",
-                    "ro.vivo.oem.name",
-                    "ro.vivo.camera.watermark",
-                    "ro.vivo.os.name",
-                    "ro.vivo.device.type",
-                    "ro.vivo.net.entry",
-                    "ro.vivo.board.version",
-                    "persist.sys.phh.include_all_cameras",
-                    "persist.debug.wfd.enable",
-                    "persist.vendor.data.mode",
-                    "ro.telephony.default_network",
-                },
+                changes["persist.sys.phh.include_all_cameras"], "true"
             )
+            self.assertEqual(changes["persist.debug.wfd.enable"], "1")
+            self.assertEqual(
+                changes["ro.build.oem.projects"], "PD2172F_EX PD2172BF_EX"
+            )
+            self.assertEqual(changes["persist.operator.sv.number"], "80")
+            self.assertEqual(changes["ro.vivo.ozo_camera_enable"], "true")
+            self.assertNotIn("persist.sys.force_sw_gles", changes)
+            self.assertNotIn("ro.bluetooth.library_name", changes)
 
     def test_props_domain_rejects_missing_section(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
