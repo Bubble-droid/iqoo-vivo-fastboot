@@ -58,6 +58,9 @@ ANDROID_SERIAL=343183322000105 ./tools/ota-sync/ota-sync
 | 分段数 | `--segments` → `downloads.download_type` → 下载库默认 5（小于 1 MiB 时为 1） |
 | 服务器 MD5 | `--md5` → HTTP `x-kss-meta-md5` → `downloads.check_sum`（新版本可能为空） |
 | 服务器 SHA-256 | `--sha256` → `update_info.xml` 的 `sha256`（新版本通常只有这一项） |
+| 下载链接 | `--url` → `downloads.uri` → `remote.xml` 的 `downloadUrl` |
+
+当前下载中升级包的下载链接记录在 `downloads.db` 最新一行的 `uri` 列，可直接从数据库取得；数据库没有记录时才回退到 `remote.xml` 的 `downloadUrl`。
 
 分段边界复刻下载库 `com.vivo.ic.dm` 的算法（`download_type` 即并行线程数）：
 
