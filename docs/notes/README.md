@@ -28,3 +28,4 @@
 | [包名规范化、按功能拆 overlay 与本地密钥重建](package-naming/notes.md) | 2026-12-18 | 包名规范化、overlay 拆分与本地密钥 |
 | [原厂系统分区属性对比与 gsi-adapt 适配](system-props/notes.md) | 2026-12-19 | 原厂属性差异筛选与 WFD、数据模式、默认网络模式适配 |
 | [font-patch 设备来源、紧凑模块与字体更换](font-module/notes.md) | 2026-12-19 | 设备只读生成 overrides 与单字体模块，安装硬链接，开机按 sha256 校验重建 |
+| [PD2172F GSI 原厂相机移植（放弃）](stock-camera/notes.md) | 2026-12-23 | 多轮移植原厂相机后放弃，清理移植产物并保留 AGC 三摄基线 |
