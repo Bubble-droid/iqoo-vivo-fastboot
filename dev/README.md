@@ -34,8 +34,11 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 
 1. `dev/prepare-inputs.sh` 备齐输入（`--dry-run` 时改为 `--check`）
 2. 构建 KernelSU 模块（UDFPS、显示颜色）和 Xposed 模块（自动亮度、双电芯电池、熄屏指纹与 AOD）
-3. 依次运行 `font-patch` → `gsi-adapt` → `recovery-patch` → `boot-patch`
+3. 依次运行 `gsi-adapt` → `recovery-patch` → `boot-patch`
 4. 交给 `dev/build-gsi.sh` 调用 `ota2fastboot`
+
+`font-patch` 不再由本脚本自动执行；需要字体修补时单独运行
+`tools/font-patch/font-patch` 并写入 `build/input/overrides/`。
 
 模块产物在 `build/out/modules/`，需刷机后手动安装，不进 OTA。缺少
 `javac` / `d8` / `aapt2` / `apksigner` 时模块步骤会警告并跳过，不阻断主构建。
@@ -43,17 +46,17 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 ```sh
 ./dev/build-device.sh
 ./dev/build-device.sh --dry-run
-./dev/build-device.sh --skip font-patch,gsi-adapt
+./dev/build-device.sh --skip gsi-adapt,recovery-patch
 ./dev/build-device.sh --skip prepare-inputs --skip battery-module
 ```
 
 `--skip` 可重复或逗号分隔，也可用环境变量 `SKIP_STEPS`。可跳过的步骤：
 `prepare-inputs`、`udfps-module`、`display-color-module`、`brightness-module`、
-`battery-module`、`doze-module`、`font-patch`、`gsi-adapt`、`recovery-patch`、`boot-patch`。
+`battery-module`、`doze-module`、`gsi-adapt`、`recovery-patch`、`boot-patch`。
 跳过某工具时，它本应产出的镜像也不会传给 `ota2fastboot`。
 
 主要环境变量：`PACKAGE_NAME`、`OTA_PACKAGE`、`GSI_IMAGE`、`AVB_KEY`、
-`OUTPUT_DIR`、`FONT_PATH`、`RECOVERY_*`、`BOOT_IMAGE`、`GSI_ADAPT_*`、
+`OUTPUT_DIR`、`RECOVERY_*`、`BOOT_IMAGE`、`GSI_ADAPT_*`、
 `INPUT_DIR`、`OVERRIDES_DIR`，以及各模块构建脚本覆盖项。命令行参数原样
 转发给 `ota2fastboot`，同名选项以命令行为准；`--help` 转发其帮助。
 完整默认值与说明见脚本头部注释。

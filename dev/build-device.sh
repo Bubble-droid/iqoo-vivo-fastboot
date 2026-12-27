@@ -6,7 +6,7 @@
 # one device and firmware combination, prepares the tool inputs, and runs the
 # full chain:
 #
-#   prepare-inputs -> font-patch -> gsi-adapt -> recovery-patch -> boot-patch
+#   prepare-inputs -> gsi-adapt -> recovery-patch -> boot-patch
 #   -> ota2fastboot
 #
 # The KernelSU modules (UDFPS fix and display color mode fix) and the Xposed
@@ -21,13 +21,13 @@
 #   ./dev/build-device.sh                 # full build
 #   ./dev/build-device.sh --dry-run       # preview, write nothing
 #   ./dev/build-device.sh --help          # ota2fastboot help
-#   ./dev/build-device.sh --skip font-patch,gsi-adapt
+#   ./dev/build-device.sh --skip gsi-adapt,recovery-patch
 #   ./dev/build-device.sh --skip prepare-inputs --skip battery-module
 #
 # --skip names a step to leave out this run. Repeat it or use a comma-separated
 # list. Available steps: prepare-inputs, udfps-module, display-color-module,
-# brightness-module, battery-module, doze-module, font-patch, gsi-adapt,
-# recovery-patch, boot-patch. When a tool is skipped, the artifact it would
+# brightness-module, battery-module, doze-module, gsi-adapt, recovery-patch,
+# boot-patch. When a tool is skipped, the artifact it would
 # produce is not passed to ota2fastboot (e.g. skipping recovery-patch drops
 # --recovery).
 # SKIP_STEPS provides the same list from the environment.
@@ -62,9 +62,9 @@ INPUT_DIR="${INPUT_DIR:-${RESOURCES_DIR:-build/input}}"
 ADAPT_DIR="$INPUT_DIR/gsi-adapt"
 RECOVERY_DIR="$INPUT_DIR/recovery-patch"
 BOOT_DIR="$INPUT_DIR/boot-patch"
-# font-patch and gsi-adapt both write overrides here; ota2fastboot reads the
-# combined tree via --overrides. It is an input to the final build, not a
-# user-facing deliverable.
+# gsi-adapt writes overrides here; ota2fastboot reads the tree via
+# --overrides. Standalone font-patch can also target this directory. It is an
+# input to the final build, not a user-facing deliverable.
 OVERRIDES_DIR="${OVERRIDES_DIR:-$INPUT_DIR/overrides}"
 
 OTA_PACKAGE="${OTA_PACKAGE:-$OTA_DIR/$PACKAGE_NAME-update-full}"
@@ -75,8 +75,6 @@ RECOVERY_OUTPUT_DIR="${RECOVERY_OUTPUT_DIR:-./build/out/patches/recovery-patch}"
 BOOT_OUTPUT_DIR="${BOOT_OUTPUT_DIR:-./build/out/patches/boot-patch}"
 
 # --- inputs written by dev/prepare-inputs.sh --------------------------------
-
-FONT_PATH="${FONT_PATH:-$INPUT_DIR/font-patch/porsche-none.ttf}"
 
 RECOVERY_IMAGE="${RECOVERY_IMAGE:-$RECOVERY_OUTPUT_DIR/recovery-pd2172-twrp-3.7.1.img}"
 RECOVERY_DONOR="${RECOVERY_DONOR:-$RECOVERY_DIR/recovery-taro-20260906.img}"
@@ -167,10 +165,13 @@ SKIPPABLE_STEPS=(
   brightness-module
   battery-module
   doze-module
-  font-patch
   gsi-adapt
   recovery-patch
   boot-patch
+)
+# Removed steps remain accepted so existing --skip lists keep working.
+LEGACY_SKIP_STEPS=(
+  font-patch
 )
 declare -A SKIP=()
 if [[ -n "$SKIP_LIST" ]]; then
@@ -182,8 +183,19 @@ if [[ -n "$SKIP_LIST" ]]; then
     for step in "${SKIPPABLE_STEPS[@]}"; do
       [[ "$name" == "$step" ]] && { valid=1; break; }
     done
-    ((valid)) || die "unknown --skip step '$name' (available: ${SKIPPABLE_STEPS[*]})"
-    SKIP["$name"]=1
+    if ((valid)); then
+      SKIP["$name"]=1
+      continue
+    fi
+    legacy=0
+    for step in "${LEGACY_SKIP_STEPS[@]}"; do
+      [[ "$name" == "$step" ]] && { legacy=1; break; }
+    done
+    if ((legacy)); then
+      say "build-device: ignoring removed step '$name' (font-patch runs separately via tools/font-patch/font-patch)"
+      continue
+    fi
+    die "unknown --skip step '$name' (available: ${SKIPPABLE_STEPS[*]})"
   done
 fi
 skipped() { [[ -n "${SKIP[$1]:-}" ]]; }
@@ -369,18 +381,6 @@ elif [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]] || [[ -f "$BOOT_IMAGE" ]]; 
   ARGS+=(--boot "$BOOT_IMAGE")
 else
   say "build-device: $BOOT_IMAGE not built yet; preview without --boot"
-fi
-
-if ! skipped font-patch; then
-  ARGS+=(
-    --tool "$(tool_string font-patch \
-      --font "$FONT_PATH" \
-      --ota "$OTA_PACKAGE" \
-      --gsi "$GSI_IMAGE" \
-      --output "$OVERRIDES_DIR" \
-      --force \
-      "${TOOL_EXTRA[@]}")"
-  )
 fi
 
 if ! skipped gsi-adapt; then
