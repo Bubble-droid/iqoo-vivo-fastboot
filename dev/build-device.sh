@@ -10,9 +10,9 @@
 #   -> ota2fastboot
 #
 # The KernelSU modules (UDFPS fix and display color mode fix) and the Xposed
-# modules (auto-brightness and dual-cell battery info) are built as separate
-# steps once resources are ready (all are installed after flashing, not baked
-# into the OTA).
+# modules (auto-brightness, dual-cell battery info and screen-off UDFPS/AOD
+# doze fix) are built as separate steps once resources are ready (all are
+# installed after flashing, not baked into the OTA).
 #
 # Copy it, or keep your own variant outside the repository, when your device,
 # OTA, GSI or font differ. Every value can be overridden from the environment;
@@ -26,9 +26,10 @@
 #
 # --skip names a step to leave out this run. Repeat it or use a comma-separated
 # list. Available steps: prepare-inputs, udfps-module, display-color-module,
-# brightness-module, battery-module, font-patch, gsi-adapt, recovery-patch,
-# boot-patch. When a tool is skipped, the artifact it would produce is not
-# passed to ota2fastboot (e.g. skipping recovery-patch drops --recovery).
+# brightness-module, battery-module, doze-module, font-patch, gsi-adapt,
+# recovery-patch, boot-patch. When a tool is skipped, the artifact it would
+# produce is not passed to ota2fastboot (e.g. skipping recovery-patch drops
+# --recovery).
 # SKIP_STEPS provides the same list from the environment.
 #
 # Requirements: the OTA and the GSI below must exist, and an AVB private key is
@@ -109,6 +110,7 @@ DISPLAY_COLOR_MODULE_D8="${DISPLAY_COLOR_MODULE_D8:-${D8:-}}"
 # Legacy XPOSED_MODULE_BUILD overrode the brightness module; keep it working.
 BRIGHTNESS_MODULE_BUILD="${BRIGHTNESS_MODULE_BUILD:-${XPOSED_MODULE_BUILD:-modules/xposed/pd2172f-brightness/build.sh}}"
 BATTERY_MODULE_BUILD="${BATTERY_MODULE_BUILD:-modules/xposed/pd2172f-battery/build.sh}"
+DOZE_MODULE_BUILD="${DOZE_MODULE_BUILD:-modules/xposed/pd2172f-doze/build.sh}"
 XPOSED_MODULE_AAPT2="${XPOSED_MODULE_AAPT2:-${AAPT2:-}}"
 XPOSED_MODULE_APKSIGNER="${XPOSED_MODULE_APKSIGNER:-${APKSIGNER:-}}"
 XPOSED_MODULE_D8="${XPOSED_MODULE_D8:-${D8:-}}"
@@ -164,6 +166,7 @@ SKIPPABLE_STEPS=(
   display-color-module
   brightness-module
   battery-module
+  doze-module
   font-patch
   gsi-adapt
   recovery-patch
@@ -324,6 +327,7 @@ build_xposed_module() {
 if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
   skipped brightness-module || build_xposed_module auto-brightness "$BRIGHTNESS_MODULE_BUILD"
   skipped battery-module || build_xposed_module battery-info "$BATTERY_MODULE_BUILD"
+  skipped doze-module || build_xposed_module doze-fix "$DOZE_MODULE_BUILD"
 else
   say "build-device: --dry-run, skipping Xposed module builds"
 fi

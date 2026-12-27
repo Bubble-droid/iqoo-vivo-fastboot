@@ -33,7 +33,7 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 针对 PD2172F 的示例封装，默认值可直接改或复制成自己的封装。流程：
 
 1. `dev/prepare-inputs.sh` 备齐输入（`--dry-run` 时改为 `--check`）
-2. 构建 KernelSU 模块（UDFPS、显示颜色）和 Xposed 模块（自动亮度、双电芯电池）
+2. 构建 KernelSU 模块（UDFPS、显示颜色）和 Xposed 模块（自动亮度、双电芯电池、熄屏指纹与 AOD）
 3. 依次运行 `font-patch` → `gsi-adapt` → `recovery-patch` → `boot-patch`
 4. 交给 `dev/build-gsi.sh` 调用 `ota2fastboot`
 
@@ -49,7 +49,7 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 
 `--skip` 可重复或逗号分隔，也可用环境变量 `SKIP_STEPS`。可跳过的步骤：
 `prepare-inputs`、`udfps-module`、`display-color-module`、`brightness-module`、
-`battery-module`、`font-patch`、`gsi-adapt`、`recovery-patch`、`boot-patch`。
+`battery-module`、`doze-module`、`font-patch`、`gsi-adapt`、`recovery-patch`、`boot-patch`。
 跳过某工具时，它本应产出的镜像也不会传给 `ota2fastboot`。
 
 主要环境变量：`PACKAGE_NAME`、`OTA_PACKAGE`、`GSI_IMAGE`、`AVB_KEY`、

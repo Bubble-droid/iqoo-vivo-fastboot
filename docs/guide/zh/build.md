@@ -37,7 +37,7 @@
 | `scripts/windows/resign.ps1` | 修改镜像后的 AVB 重签模板 |
 | `scripts/windows/*.cmd` | 绕过执行策略的启动器 |
 | `dev/build-gsi.sh` | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 tools 步骤；不带机型默认值 |
-| `dev/build-device.sh` | 本机示例封装：备齐输入后构建 UDFPS / 显示颜色修复 KernelSU 模块与亮度 / 电池 Xposed 模块，再串起 font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
+| `dev/build-device.sh` | 本机示例封装：备齐输入后构建 UDFPS / 显示颜色修复 KernelSU 模块与亮度 / 电池 / 熄屏指纹与 AOD Xposed 模块，再串起 font-patch → gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
 | `dev/prepare-inputs.sh` | 备齐 `tools/` 各工具的构建输入：从 OTA/GSI 提取、下载 release 资源、脱敏设备快照 |
 | `dev/generate-keys.sh` | 生成本地 AVB 密钥与 APK 签名 keystore（从 git 推导规范信息，旧密钥先备份） |
 | `dev/clean.sh` | 清理可再生成的构建产物与缓存；`--resources` 额外清理 `build/input` 可再生输入（保留设备备份） |
@@ -63,9 +63,9 @@
 
 `dev/build-gsi.sh` 是一个不带机型默认值的通用封装：参数原样转给 `ota2fastboot`；`--tool '工具名 参数…'` 在构建前按命令行顺序运行 `tools/<工具名>/<工具名>`，参数串里的 `{package}`、`{gsi}`、`{overrides}`、`{output}` 替换成本次构建的值。完整示例见脚本头部注释。
 
-`dev/build-device.sh` 是针对本机机型的示例封装：先调 `dev/prepare-inputs.sh` 备齐输入，构建 UDFPS 修复与显示颜色模式修复的 KernelSU 模块、自动亮度与双电芯电池信息的 Xposed 模块（都是刷机后手工安装，不进 OTA），再按 font-patch → gsi-adapt → recovery-patch → boot-patch 的顺序运行工具，最后交给 `ota2fastboot` 打包。换成自己的机型、OTA、GSI 或字体时复制它改默认值即可，所有值都能用环境变量覆盖。
+`dev/build-device.sh` 是针对本机机型的示例封装：先调 `dev/prepare-inputs.sh` 备齐输入，构建 UDFPS 修复与显示颜色模式修复的 KernelSU 模块、自动亮度、双电芯电池信息与熄屏指纹/AOD 修复的 Xposed 模块（都是刷机后手工安装，不进 OTA），再按 font-patch → gsi-adapt → recovery-patch → boot-patch 的顺序运行工具，最后交给 `ota2fastboot` 打包。换成自己的机型、OTA、GSI 或字体时复制它改默认值即可，所有值都能用环境变量覆盖。
 
-本次只想跑部分步骤时用 `--skip`（可重复或逗号分隔，也可用环境变量 `SKIP_STEPS`）。可跳过的名字：`prepare-inputs`、`udfps-module`、`display-color-module`、`brightness-module`、`battery-module`、`font-patch`、`gsi-adapt`、`recovery-patch`、`boot-patch`。跳过某工具时它本应产出的镜像也不会传给 `ota2fastboot`（例如跳过 `recovery-patch` 就不加 `--recovery`）：
+本次只想跑部分步骤时用 `--skip`（可重复或逗号分隔，也可用环境变量 `SKIP_STEPS`）。可跳过的名字：`prepare-inputs`、`udfps-module`、`display-color-module`、`brightness-module`、`battery-module`、`doze-module`、`font-patch`、`gsi-adapt`、`recovery-patch`、`boot-patch`。跳过某工具时它本应产出的镜像也不会传给 `ota2fastboot`（例如跳过 `recovery-patch` 就不加 `--recovery`）：
 
 ```bash
 ./dev/build-device.sh --skip font-patch,gsi-adapt
