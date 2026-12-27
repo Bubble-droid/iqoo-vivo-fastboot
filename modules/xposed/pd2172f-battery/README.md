@@ -42,7 +42,7 @@ adb install -r build/out/modules/xposed/pd2172f-battery-<版本>.apk
 
 版本号取自 `module.prop`。安装后在 Vector 中启用模块，确认作用域为
 `system`（system_server）；新装模块若未自动填入，用 `vector-cli scope set`
-设置后重启。`dev/build-device.sh` 也会在资源备齐后自动构建本模块。
+设置后重启。`./dev/build-modules.sh` 也会在资源备齐后自动构建本模块。
 
 ## 验证
 

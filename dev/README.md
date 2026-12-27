@@ -6,7 +6,8 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 
 | 脚本 | 用途 |
 | --- | --- |
-| [build-device.sh](#devbuild-devicesh) | 本机 PD2172F 示例封装：备齐输入，构建模块，串起工具链与 `ota2fastboot` |
+| [build-device.sh](#devbuild-devicesh) | 本机 PD2172F 示例封装：备齐输入，串起工具链与 `ota2fastboot` |
+| [build-modules.sh](#devbuild-modulessh) | 自动扫描并构建 `modules/` 下的 KernelSU / Xposed 模块 |
 | [build-gsi.sh](#devbuild-gsish) | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 `tools/` 步骤 |
 | [prepare-inputs.sh](#devprepare-inputssh) | 备齐 `build/input/` 输入：从 OTA/GSI 提取或合成，下载并校验 `build-inputs` release |
 | [generate-keys.sh](#devgenerate-keyssh) | 生成本地 AVB 密钥、APK 签名 keystore 与 `identity.txt` |
@@ -33,33 +34,46 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 针对 PD2172F 的示例封装，默认值可直接改或复制成自己的封装。流程：
 
 1. `dev/prepare-inputs.sh` 备齐输入（`--dry-run` 时改为 `--check`）
-2. 构建 KernelSU 模块（UDFPS、显示颜色）和 Xposed 模块（自动亮度、双电芯电池、熄屏指纹与 AOD）
-3. 依次运行 `gsi-adapt` → `recovery-patch` → `boot-patch`
-4. 交给 `dev/build-gsi.sh` 调用 `ota2fastboot`
+2. 依次运行 `gsi-adapt` → `recovery-patch` → `boot-patch`
+3. 交给 `dev/build-gsi.sh` 调用 `ota2fastboot`
 
 `font-patch` 不再由本脚本自动执行；需要字体修补时单独运行
-`tools/font-patch/font-patch` 并写入 `build/input/overrides/`。
-
-模块产物在 `build/out/modules/`，需刷机后手动安装，不进 OTA。缺少
-`javac` / `d8` / `aapt2` / `apksigner` 时模块步骤会警告并跳过，不阻断主构建。
+`tools/font-patch/font-patch` 并写入 `build/input/overrides/`。模块由
+`dev/build-modules.sh` 单独构建，不进入本脚本或 OTA。
 
 ```sh
 ./dev/build-device.sh
 ./dev/build-device.sh --dry-run
 ./dev/build-device.sh --skip gsi-adapt,recovery-patch
-./dev/build-device.sh --skip prepare-inputs --skip battery-module
+./dev/build-device.sh --skip prepare-inputs --skip recovery-patch
 ```
 
 `--skip` 可重复或逗号分隔，也可用环境变量 `SKIP_STEPS`。可跳过的步骤：
-`prepare-inputs`、`udfps-module`、`display-color-module`、`brightness-module`、
-`battery-module`、`doze-module`、`gsi-adapt`、`recovery-patch`、`boot-patch`。
+`prepare-inputs`、`gsi-adapt`、`recovery-patch`、`boot-patch`。
 跳过某工具时，它本应产出的镜像也不会传给 `ota2fastboot`。
 
 主要环境变量：`PACKAGE_NAME`、`OTA_PACKAGE`、`GSI_IMAGE`、`AVB_KEY`、
 `OUTPUT_DIR`、`RECOVERY_*`、`BOOT_IMAGE`、`GSI_ADAPT_*`、
-`INPUT_DIR`、`OVERRIDES_DIR`，以及各模块构建脚本覆盖项。命令行参数原样
-转发给 `ota2fastboot`，同名选项以命令行为准；`--help` 转发其帮助。
-完整默认值与说明见脚本头部注释。
+`INPUT_DIR`、`OVERRIDES_DIR`。命令行参数原样转发给 `ota2fastboot`，
+同名选项以命令行为准；`--help` 转发其帮助。完整默认值与说明见脚本头部注释。
+
+## dev/build-modules.sh
+
+自动扫描 `modules/kernelsu/` 与 `modules/xposed/` 下任意层级的 `build.sh`，
+逐个执行；新增或移动模块无需修改脚本。产物在 `build/out/modules/`，需刷机后
+手动安装，不进 OTA。缺少 `javac` / `d8` / `aapt2` / `apksigner` 时警告并跳过
+对应模块，不阻断其它模块。
+
+```sh
+./dev/build-modules.sh
+./dev/build-modules.sh --dry-run
+./dev/build-modules.sh --skip brightness-fix --skip udfps-fix
+./dev/build-modules.sh --skip xposed/pd2172f/brightness-fix
+```
+
+`--skip` 可重复或逗号分隔，支持模块目录名、相对类别目录的路径或相对
+`modules/` 的路径；也可用环境变量 `SKIP_MODULES`。工具路径可用 `JAVAC` /
+`D8` / `AAPT2` / `APKSIGNER` 覆盖。
 
 ## dev/build-gsi.sh
 

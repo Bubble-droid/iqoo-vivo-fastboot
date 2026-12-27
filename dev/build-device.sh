@@ -9,10 +9,8 @@
 #   prepare-inputs -> gsi-adapt -> recovery-patch -> boot-patch
 #   -> ota2fastboot
 #
-# The KernelSU modules (UDFPS fix and display color mode fix) and the Xposed
-# modules (auto-brightness, dual-cell battery info and screen-off UDFPS/AOD
-# doze fix) are built as separate steps once resources are ready (all are
-# installed after flashing, not baked into the OTA).
+# KernelSU / Xposed modules are not built here; run `./dev/build-modules.sh`
+# separately (they are installed after flashing, not baked into the OTA).
 #
 # Copy it, or keep your own variant outside the repository, when your device,
 # OTA, GSI or font differ. Every value can be overridden from the environment;
@@ -22,14 +20,12 @@
 #   ./dev/build-device.sh --dry-run       # preview, write nothing
 #   ./dev/build-device.sh --help          # ota2fastboot help
 #   ./dev/build-device.sh --skip gsi-adapt,recovery-patch
-#   ./dev/build-device.sh --skip prepare-inputs --skip battery-module
+#   ./dev/build-device.sh --skip prepare-inputs --skip recovery-patch
 #
 # --skip names a step to leave out this run. Repeat it or use a comma-separated
-# list. Available steps: prepare-inputs, udfps-module, display-color-module,
-# brightness-module, battery-module, doze-module, gsi-adapt, recovery-patch,
-# boot-patch. When a tool is skipped, the artifact it would
-# produce is not passed to ota2fastboot (e.g. skipping recovery-patch drops
-# --recovery).
+# list. Available steps: prepare-inputs, gsi-adapt, recovery-patch, boot-patch.
+# When a tool is skipped, the artifact it would produce is not passed to
+# ota2fastboot (e.g. skipping recovery-patch drops --recovery).
 # SKIP_STEPS provides the same list from the environment.
 #
 # Requirements: the OTA and the GSI below must exist, and an AVB private key is
@@ -90,29 +86,6 @@ GSI_ADAPT_FRAMEWORK_RES="${GSI_ADAPT_FRAMEWORK_RES:-$ADAPT_DIR/framework-res.apk
 GSI_ADAPT_IMS_APK="${GSI_ADAPT_IMS_APK:-$ADAPT_DIR/org.codeaurora.ims.apk}"
 GSI_ADAPT_KEYSTORE="${GSI_ADAPT_KEYSTORE:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo-vivo-fastboot/gsi-adapt.p12}"
 
-# UDFPS fix KernelSU module: built offline from the fetched fpui.dex. The zip
-# lands in build/out/modules/kernelsu/ and is installed after flashing, so it
-# is not part of the OTA/--overrides chain.
-UDFPS_MODULE_BUILD="${UDFPS_MODULE_BUILD:-modules/kernelsu/pd2172f-udfps/build.sh}"
-UDFPS_MODULE_D8="${UDFPS_MODULE_D8:-${D8:-}}"
-
-# Display color mode fix KernelSU module: pure Java daemon, no firmware inputs.
-# Its zip lands in build/out/modules/kernelsu/ and is installed after flashing.
-DISPLAY_COLOR_MODULE_BUILD="${DISPLAY_COLOR_MODULE_BUILD:-modules/kernelsu/pd2172f-display-color/build.sh}"
-DISPLAY_COLOR_MODULE_D8="${DISPLAY_COLOR_MODULE_D8:-${D8:-}}"
-
-# Xposed modules: plain installable APKs built offline against the libxposed
-# stubs. Each lands in build/out/modules/xposed/ and is installed after
-# flashing (plus enabled in Vector), so like the UDFPS module none is part of
-# the OTA/--overrides chain. Override a single build script with its env var.
-# Legacy XPOSED_MODULE_BUILD overrode the brightness module; keep it working.
-BRIGHTNESS_MODULE_BUILD="${BRIGHTNESS_MODULE_BUILD:-${XPOSED_MODULE_BUILD:-modules/xposed/pd2172f-brightness/build.sh}}"
-BATTERY_MODULE_BUILD="${BATTERY_MODULE_BUILD:-modules/xposed/pd2172f-battery/build.sh}"
-DOZE_MODULE_BUILD="${DOZE_MODULE_BUILD:-modules/xposed/pd2172f-doze/build.sh}"
-XPOSED_MODULE_AAPT2="${XPOSED_MODULE_AAPT2:-${AAPT2:-}}"
-XPOSED_MODULE_APKSIGNER="${XPOSED_MODULE_APKSIGNER:-${APKSIGNER:-}}"
-XPOSED_MODULE_D8="${XPOSED_MODULE_D8:-${D8:-}}"
-
 # --- helpers -----------------------------------------------------------------
 
 say() { printf '%s\n' "$*" >&2; }
@@ -160,11 +133,6 @@ SKIP_LIST="${SKIP_STEPS:-}${SKIP_LIST:+,${SKIP_LIST}}"
 
 SKIPPABLE_STEPS=(
   prepare-inputs
-  udfps-module
-  display-color-module
-  brightness-module
-  battery-module
-  doze-module
   gsi-adapt
   recovery-patch
   boot-patch
@@ -172,6 +140,11 @@ SKIPPABLE_STEPS=(
 # Removed steps remain accepted so existing --skip lists keep working.
 LEGACY_SKIP_STEPS=(
   font-patch
+  udfps-module
+  display-color-module
+  brightness-module
+  battery-module
+  doze-module
 )
 declare -A SKIP=()
 if [[ -n "$SKIP_LIST" ]]; then
@@ -192,7 +165,7 @@ if [[ -n "$SKIP_LIST" ]]; then
       [[ "$name" == "$step" ]] && { legacy=1; break; }
     done
     if ((legacy)); then
-      say "build-device: ignoring removed step '$name' (font-patch runs separately via tools/font-patch/font-patch)"
+      say "build-device: ignoring removed step '$name' (modules: ./dev/build-modules.sh; font-patch: tools/font-patch/font-patch)"
       continue
     fi
     die "unknown --skip step '$name' (available: ${SKIPPABLE_STEPS[*]})"
@@ -269,79 +242,6 @@ elif [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
 else
   ./dev/prepare-inputs.sh --check ||
     say "build-device: some inputs are missing; run ./dev/prepare-inputs.sh"
-fi
-
-# Build a KernelSU module once resources are ready. It needs javac + d8; if
-# the toolchain is absent, warn and continue rather than blocking the OTA build.
-# Usage: build_kernelsu_module <label> <build-script> <d8>
-build_kernelsu_module() {
-  local label="$1"
-  local script="$2"
-  local d8="${3:-d8}"
-  if [[ ! -f "$script" ]]; then
-    say "build-device: $label module script not found: $script (skipping)"
-    return
-  fi
-  if ! command -v javac >/dev/null; then
-    say "build-device: javac not found; skipping $label module build"
-    return
-  fi
-  if ! command -v "$d8" >/dev/null; then
-    say "build-device: d8 not found (set D8 or the module's D8 override); skipping $label module build"
-    return
-  fi
-  say "build-device: building $label KernelSU module"
-  D8="$d8" "$script"
-}
-
-if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
-  skipped udfps-module ||
-    build_kernelsu_module "UDFPS fix" "$UDFPS_MODULE_BUILD" "$UDFPS_MODULE_D8"
-  skipped display-color-module ||
-    build_kernelsu_module "display color mode fix" "$DISPLAY_COLOR_MODULE_BUILD" "$DISPLAY_COLOR_MODULE_D8"
-else
-  say "build-device: --dry-run, skipping KernelSU module builds"
-fi
-
-# Build an Xposed module. Unlike the UDFPS module it also needs aapt2 and
-# apksigner, since it is a signed APK rather than a KernelSU zip.
-# Usage: build_xposed_module <label> <build-script>
-build_xposed_module() {
-  local label="$1"
-  local script="$2"
-  if [[ ! -f "$script" ]]; then
-    say "build-device: $label module script not found: $script (skipping)"
-    return
-  fi
-  if ! command -v javac >/dev/null; then
-    say "build-device: javac not found; skipping $label module build"
-    return
-  fi
-  local d8="${XPOSED_MODULE_D8:-d8}"
-  if ! command -v "$d8" >/dev/null; then
-    say "build-device: d8 not found (set XPOSED_MODULE_D8 or D8); skipping $label module build"
-    return
-  fi
-  local aapt2="${XPOSED_MODULE_AAPT2:-aapt2}"
-  if ! command -v "$aapt2" >/dev/null; then
-    say "build-device: aapt2 not found (set XPOSED_MODULE_AAPT2 or AAPT2); skipping $label module build"
-    return
-  fi
-  local apksigner="${XPOSED_MODULE_APKSIGNER:-apksigner}"
-  if ! command -v "$apksigner" >/dev/null; then
-    say "build-device: apksigner not found (set XPOSED_MODULE_APKSIGNER or APKSIGNER); skipping $label module build"
-    return
-  fi
-  say "build-device: building $label Xposed module"
-  D8="$d8" AAPT2="$aapt2" APKSIGNER="$apksigner" "$script"
-}
-
-if [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
-  skipped brightness-module || build_xposed_module auto-brightness "$BRIGHTNESS_MODULE_BUILD"
-  skipped battery-module || build_xposed_module battery-info "$BATTERY_MODULE_BUILD"
-  skipped doze-module || build_xposed_module doze-fix "$DOZE_MODULE_BUILD"
-else
-  say "build-device: --dry-run, skipping Xposed module builds"
 fi
 
 # --- arguments ---------------------------------------------------------------

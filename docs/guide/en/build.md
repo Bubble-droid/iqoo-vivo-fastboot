@@ -37,7 +37,8 @@
 | `scripts/windows/resign.ps1` | AVB re-sign template for locally modified images |
 | `scripts/windows/*.cmd` | Launchers that bypass the execution policy |
 | `dev/build-gsi.sh` | Generic build wrapper: forwards `ota2fastboot` options and can run tool steps before the build; carries no device defaults |
-| `dev/build-device.sh` | Example wrapper for this device: prepares the inputs, builds the UDFPS and display-color-fix KernelSU modules and the brightness/battery/doze-fix Xposed modules, then runs gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
+| `dev/build-device.sh` | Example wrapper for this device: prepares the inputs, then runs gsi-adapt → recovery-patch → boot-patch → `ota2fastboot` |
+| `dev/build-modules.sh` | Module build wrapper: discovers and builds every KernelSU / Xposed module under `modules/` |
 | `dev/prepare-inputs.sh` | Prepares the build inputs of the `tools/` helpers: extracts from the OTA/GSI, downloads release assets, sanitises device snapshots |
 | `dev/generate-keys.sh` | Generates the local AVB key and APK signing keystore (canonical metadata from git, old keys backed up) |
 | `dev/clean.sh` | Removes regenerable build outputs and caches; `--resources` also cleans regenerable `build/input` but keeps device backups |
@@ -63,13 +64,20 @@ Tools under `tools/` are not part of the conversion pipeline; see [`tools/README
 
 `dev/build-gsi.sh` is a generic wrapper with no device defaults: it forwards its arguments to `ota2fastboot` unchanged, and `--tool 'name args...'` runs `tools/<name>/<name>` before the build in command-line order, with `{package}`, `{gsi}`, `{overrides}` and `{output}` in the argument string resolved to this build's values. See the script header for a full example.
 
-`dev/build-device.sh` is the worked example for this device: it calls `dev/prepare-inputs.sh`, builds the UDFPS and display-color-mode KernelSU modules and the auto-brightness, dual-cell battery and screen-off UDFPS/AOD doze-fix Xposed modules (all installed by hand after flashing, never baked into the OTA), runs gsi-adapt → recovery-patch → boot-patch, and hands the result to `ota2fastboot`. `font-patch` is not part of this flow; run `tools/font-patch/font-patch` separately when font overrides are needed. Copy it and change the defaults for your own device, OTA, GSI or font; every value can be overridden from the environment.
+`dev/build-device.sh` is the worked example for this device: it calls `dev/prepare-inputs.sh`, runs gsi-adapt → recovery-patch → boot-patch, and hands the result to `ota2fastboot`. `font-patch` is not part of this flow; run `tools/font-patch/font-patch` separately when font overrides are needed. KernelSU / Xposed modules are built separately with `dev/build-modules.sh` (installed by hand after flashing, never baked into the OTA). Copy it and change the defaults for your own device, OTA, GSI or font; every value can be overridden from the environment.
 
-Use `--skip` to leave steps out of one run (repeatable or comma-separated; also available as `SKIP_STEPS`). Valid names: `prepare-inputs`, `udfps-module`, `display-color-module`, `brightness-module`, `battery-module`, `doze-module`, `gsi-adapt`, `recovery-patch`, `boot-patch`. Skipping a tool also drops the artifact it would produce from `ota2fastboot` (e.g. no `--recovery` when `recovery-patch` is skipped):
+Use `--skip` to leave steps out of one run (repeatable or comma-separated; also available as `SKIP_STEPS`). Valid names: `prepare-inputs`, `gsi-adapt`, `recovery-patch`, `boot-patch`. Skipping a tool also drops the artifact it would produce from `ota2fastboot` (e.g. no `--recovery` when `recovery-patch` is skipped):
 
 ```bash
 ./dev/build-device.sh --skip gsi-adapt,recovery-patch
-./dev/build-device.sh --skip prepare-inputs --skip battery-module
+./dev/build-device.sh --skip prepare-inputs --skip recovery-patch
+```
+
+`dev/build-modules.sh` scans `modules/kernelsu/` and `modules/xposed/` for `build.sh` at any depth, so adding or moving a module needs no script change; `--skip` accepts a module directory name or relative path, and `SKIP_MODULES` sets the same list. Artifacts go to `build/out/modules/`; missing `javac` / `d8` / `aapt2` / `apksigner` warns and skips affected modules:
+
+```bash
+./dev/build-modules.sh --dry-run
+./dev/build-modules.sh --skip brightness-fix --skip udfps-fix
 ```
 
 `dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `build-inputs` release, and writes everything to the git-ignored `build/input/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.
