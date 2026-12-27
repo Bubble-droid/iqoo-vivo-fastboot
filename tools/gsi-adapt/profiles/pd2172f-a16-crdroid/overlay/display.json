@@ -52,5 +52,8 @@
       2.0,
       800.0
     ]
+  },
+  "dimens": {
+    "config_screenBrightnessDozeFloat": 0.062992
   }
 }

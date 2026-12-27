@@ -20,6 +20,7 @@ the stock minimum so the bottom of the slider is dimmer than OriginOS.
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -48,10 +49,15 @@ def read_current(
     values: dict[str, Any],
     arrays: dict[str, list[Any]],
     fractions: dict[str, str] | None = None,
+    dimens: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     return read_values(
         framework_res,
-        set(values) | set(arrays) | set(fractions or {}) | set(READ_ONLY),
+        set(values)
+        | set(arrays)
+        | set(fractions or {})
+        | set(dimens or {})
+        | set(READ_ONLY),
     )
 
 
@@ -60,14 +66,21 @@ def diff(
     values: dict[str, Any],
     arrays: dict[str, list[Any]],
     fractions: dict[str, str] | None = None,
+    dimens: dict[str, Any] | None = None,
 ) -> list[Change]:
     changes: list[Change] = []
     fractions = fractions or {}
-    for key in sorted(set(values) | set(arrays) | set(fractions)):
+    dimens = dimens or {}
+    for key in sorted(set(values) | set(arrays) | set(fractions) | set(dimens)):
         before = current.get(key, "-")
         if key in fractions:
             target = str(fractions[key])
             kind = "fraction"
+        elif key in dimens:
+            target = _format_item(dimens[key])
+            kind = "dimen"
+            if _same_number(before, target):
+                continue
         elif key in arrays:
             target = " ".join(_format_item(item) for item in arrays[key])
             kind = "array"
@@ -83,6 +96,7 @@ def render_values_xml(
     values: dict[str, Any],
     arrays: dict[str, list[Any]],
     fractions: dict[str, str] | None = None,
+    dimens: dict[str, Any] | None = None,
 ) -> str:
     lines = ['<?xml version="1.0" encoding="utf-8"?>', "<resources>"]
     for key in sorted(values):
@@ -102,6 +116,10 @@ def render_values_xml(
                 f"display fraction {key} must be a number or percentage"
             )
         lines.append(f'    <fraction name="{key}">{value}</fraction>')
+    for key in sorted(dimens or {}):
+        _check_key(key)
+        _dimen_number(key, dimens[key])
+        lines.append(f'    <dimen name="{key}">{_format_item(dimens[key])}</dimen>')
     for key in sorted(arrays):
         _check_key(key)
         items = arrays[key]
@@ -124,8 +142,25 @@ def validate(
     values: dict[str, Any],
     arrays: dict[str, list[Any]],
     current: dict[str, str],
+    fractions: dict[str, str] | None = None,
+    dimens: dict[str, Any] | None = None,
 ) -> list[str]:
     problems: list[str] = []
+    fractions = fractions or {}
+    dimens = dimens or {}
+    for key in sorted(dimens):
+        if not _SAFE_KEY.match(key):
+            problems.append(f"unsafe display resource name: {key!r}")
+            continue
+        if key in values or key in arrays or key in fractions:
+            problems.append(f"{key} must not be set in more than one display section")
+        try:
+            value = _dimen_number(key, dimens[key])
+        except GsiAdaptError as exc:
+            problems.append(str(exc))
+            continue
+        if key == "config_screenBrightnessDozeFloat" and not 0.0 <= value <= 1.0:
+            problems.append(f"{key} must be between 0.0 and 1.0")
     levels = arrays.get("config_autoBrightnessLevels")
     backlights = arrays.get("config_autoBrightnessLcdBacklightValues")
     if (levels is None) != (backlights is None):
@@ -245,6 +280,22 @@ def _non_decreasing(values: list[Any]) -> bool:
         float(values[index]) <= float(values[index + 1])
         for index in range(len(values) - 1)
     )
+
+
+def _dimen_number(key: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise GsiAdaptError(f"display dimen {key} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise GsiAdaptError(f"display dimen {key} must be finite")
+    return number
+
+
+def _same_number(left: str, right: str) -> bool:
+    try:
+        return float(left) == float(right)
+    except ValueError:
+        return False
 
 
 def _format_item(value: Any) -> str:

@@ -438,6 +438,7 @@ def _plan_overlay(
     values: dict[str, Any] = {}
     arrays: dict[str, list[Any]] = {}
     fractions: dict[str, str] = {}
+    dimens: dict[str, Any] = {}
     changes: list[Change] = []
 
     if fmt == "power":
@@ -453,13 +454,18 @@ def _plan_overlay(
         values = section.get("values", {})
         arrays = section.get("arrays", {})
         fractions = section.get("fractions", {})
-        current = read_display_current(args.framework_res, values, arrays, fractions)
-        problems = validate_display(values, arrays, current)
+        dimens = section.get("dimens", {})
+        current = read_display_current(
+            args.framework_res, values, arrays, fractions, dimens
+        )
+        problems = validate_display(
+            values, arrays, current, fractions, dimens
+        )
         if problems:
             raise GsiAdaptError(
                 "display profile is unsafe: " + "; ".join(problems)
             )
-        changes += diff_display(current, values, arrays, fractions)
+        changes += diff_display(current, values, arrays, fractions, dimens)
 
     elif fmt == "fod":
         values = section.get("values", {})
@@ -476,8 +482,8 @@ def _plan_overlay(
         )
 
     values_xml: str | None = None
-    if values or arrays or fractions:
-        values_xml = render_values_xml(values, arrays, fractions)
+    if values or arrays or fractions or dimens:
+        values_xml = render_values_xml(values, arrays, fractions, dimens)
 
     return {
         "kind": "overlay",

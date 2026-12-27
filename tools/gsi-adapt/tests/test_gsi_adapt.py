@@ -201,6 +201,7 @@ DISPLAY_CURRENT = {
     "config_screenBrightnessSettingMinimumFloat": "-2",
     "config_screenBrightnessSettingMaximum": "255",
     "config_screenBrightnessSettingMaximumFloat": "-2",
+    "config_screenBrightnessDozeFloat": "0.000000e+00",
 }
 
 FOD_CURRENT = {
@@ -216,6 +217,7 @@ DISPLAY_ARRAYS = {
     "config_screenBrightnessBacklight": [10, 255],
     "config_screenBrightnessNits": [2.0, 800.0],
 }
+DISPLAY_DIMENS = {"config_screenBrightnessDozeFloat": 0.062992}
 
 
 class DisplayTest(unittest.TestCase):
@@ -283,6 +285,70 @@ class DisplayTest(unittest.TestCase):
         self.assertEqual(
             by_key["config_autoBrightnessAdjustmentMaxGamma"].target, "100%"
         )
+
+    def test_render_values_xml_dimen(self) -> None:
+        text = render_values_xml({}, {}, {}, DISPLAY_DIMENS)
+        self.assertIn(
+            '<dimen name="config_screenBrightnessDozeFloat">0.062992</dimen>',
+            text,
+        )
+
+    def test_render_values_xml_rejects_bad_dimen(self) -> None:
+        for value in (True, "0.062992", float("nan"), float("inf")):
+            with self.subTest(value=value), self.assertRaises(GsiAdaptError):
+                render_values_xml(
+                    {}, {}, {}, {"config_screenBrightnessDozeFloat": value}
+                )
+
+    def test_diff_reports_dimen_and_skips_equal_number(self) -> None:
+        changes = diff_display(
+            DISPLAY_CURRENT, DISPLAY_VALUES, DISPLAY_ARRAYS, {}, DISPLAY_DIMENS
+        )
+        by_key = {change.key: change for change in changes}
+        self.assertEqual(
+            by_key["config_screenBrightnessDozeFloat"].kind, "dimen"
+        )
+        self.assertEqual(
+            by_key["config_screenBrightnessDozeFloat"].current,
+            "0.000000e+00",
+        )
+        self.assertEqual(
+            by_key["config_screenBrightnessDozeFloat"].target, "0.062992"
+        )
+        current = dict(DISPLAY_CURRENT)
+        current["config_screenBrightnessDozeFloat"] = "0.0629920"
+        changes = diff_display(
+            current, {}, {}, {}, DISPLAY_DIMENS
+        )
+        self.assertEqual(changes, [])
+
+    def test_validate_dimens(self) -> None:
+        self.assertEqual(
+            validate_display(
+                {}, {}, DISPLAY_CURRENT, {}, DISPLAY_DIMENS
+            ),
+            [],
+        )
+        problems = validate_display(
+            {}, {}, DISPLAY_CURRENT, {}, {"config_screenBrightnessDozeFloat": 1.5}
+        )
+        self.assertTrue(any("between 0.0 and 1.0" in p for p in problems))
+        problems = validate_display(
+            {},
+            {},
+            DISPLAY_CURRENT,
+            {},
+            {"config_screenBrightnessDozeFloat": "0.5"},
+        )
+        self.assertTrue(any("must be a number" in p for p in problems))
+        problems = validate_display(
+            {"config_screenBrightnessDozeFloat": 0.5},
+            {},
+            DISPLAY_CURRENT,
+            {},
+            DISPLAY_DIMENS,
+        )
+        self.assertTrue(any("more than one display section" in p for p in problems))
 
     def test_validate_uses_overridden_minimum(self) -> None:
         values = dict(DISPLAY_VALUES)
@@ -763,6 +829,11 @@ class ProfileTest(unittest.TestCase):
             display["fractions"]["config_autoBrightnessAdjustmentMaxGamma"], "100%"
         )
         self.assertEqual(display["values"]["config_autoBrightnessShortTermModelTimeout"], 0)
+        self.assertAlmostEqual(
+            display["dimens"]["config_screenBrightnessDozeFloat"],
+            (17 - 1) / 254.0,
+            places=6,
+        )
 
     def test_parse_props_accepts_both_formats(self) -> None:
         props = parse_props("[ro.a]: [1]\nro.b=2\n\n")
@@ -1399,6 +1470,10 @@ class OverlayPlanTest(unittest.TestCase):
             self.assertEqual(len(plan["outputs"]), 1)
         self.assertIn("xml/power_profile.xml", plans[0]["files"])
         self.assertIn("config_autoBrightnessLevels", plans[1]["values_xml"])
+        self.assertIn(
+            '<dimen name="config_screenBrightnessDozeFloat">0.062992</dimen>',
+            plans[1]["values_xml"],
+        )
         self.assertIn("config_udfps_sensor_props", plans[2]["values_xml"])
         self.assertIn(
             '<bool name="config_screen_off_udfps_enabled">true</bool>',
@@ -1716,6 +1791,14 @@ class CliTest(unittest.TestCase):
             )
             self.assertEqual(
                 fod_changes["config_udfps_sensor_props"], "720 2500 127"
+            )
+            display_changes = {
+                change["key"]: change["target"]
+                for change in result["overlays"]["display"]["changes"]
+            }
+            self.assertEqual(
+                display_changes["config_screenBrightnessDozeFloat"],
+                "0.062992",
             )
             self.assertEqual(
                 set(result["props"]), {"ims", "camera", "stock"}

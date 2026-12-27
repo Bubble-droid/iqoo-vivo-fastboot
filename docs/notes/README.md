@@ -30,3 +30,4 @@
 | [font-patch 设备来源、紧凑模块与字体更换](font-module/notes.md) | 2026-12-19 | 设备只读生成 overrides 与单字体模块，安装硬链接，开机按 sha256 校验重建 |
 | [PD2172F GSI 原厂相机移植（放弃）](stock-camera/notes.md) | 2026-12-23 | 多轮移植原厂相机后放弃，清理移植产物并保留 AGC 三摄基线 |
 | [PD2172F GSI 熄屏指纹图标、双击亮屏与 AOD 行为修复](aod-udfps/notes.md) | 2026-12-27 | overlay + DozeFix Xposed 模块 + udfps daemon 手势模式实现熄屏运动触发短显与 AOD 静默全黑 |
+| [PD2172F GSI 熄屏指纹图标/AOD 亮度修复](fod-brightness/notes.md) | 2026-12-27 | display overlay 支持 float dimen 并抬高 config_screenBrightnessDozeFloat，修复熄屏指纹/AOD 亮度过低 |

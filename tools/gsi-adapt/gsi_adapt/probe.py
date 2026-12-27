@@ -122,11 +122,18 @@ def probe(
                 values = data.get("values", {})
                 arrays = data.get("arrays", {})
                 fractions = data.get("fractions", {})
+                dimens = data.get("dimens", {})
                 current = read_display_current(
-                    framework_res, values, arrays, fractions
+                    framework_res, values, arrays, fractions, dimens
                 )
-                changes = diff_display(current, values, arrays, fractions)
-                errors.extend(validate_display(values, arrays, current))
+                changes = diff_display(
+                    current, values, arrays, fractions, dimens
+                )
+                errors.extend(
+                    validate_display(
+                        values, arrays, current, fractions, dimens
+                    )
+                )
             elif fmt == "fod":
                 values = data.get("values", {})
                 arrays = data.get("arrays", {})

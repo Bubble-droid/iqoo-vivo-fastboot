@@ -11,8 +11,9 @@
 - `overlay`：改 `framework-res` 资源，按功能各生成一个独立 overlay APK：
   - `power`：`res/xml/power_profile.xml`。GSI 的该文件基本是 AOSP 占位值，会让耗电
     统计、mAh 换算和“预计可用时间”严重失真。
-  - `display`：自动亮度曲线与亮度→背光映射。GSI 的曲线为空，自动亮度不可用；亮度映射
-    为空，亮度条拉到最低时背光为 0，屏幕全黑。
+  - `display`：自动亮度曲线、亮度→背光映射与熄屏 Doze 默认亮度。GSI 的曲线为空，
+    自动亮度不可用；亮度映射为空，亮度条拉到最低时背光为 0，屏幕全黑；
+    `config_screenBrightnessDozeFloat=0.0` 会让熄屏指纹图标与 AOD 过暗。
   - `fod`：`config_udfps_sensor_props` 及 `values` 里的熄屏 UDFPS 开关
     （`config_screen_off_udfps_enabled`、`config_screen_off_udfps_default_on`）。
     GSI 的该数组为空，framework 把 HIDL 指纹识别成后置传感器，SystemUI 因此不显示
@@ -233,7 +234,8 @@ profiles/pd2172f-a16-crdroid/
 - `overlay/power.json`：`values`（`<item>`，单位 mAh / mA）、`arrays`
   （`<array><value>`）、`remove`（从 GSI 基线删掉的过期键）。
 - `overlay/display.json`：`values`（`<bool>` / `<integer>`）、`fractions`
-  （`<fraction>`）、`arrays`（`<integer-array>` / `<array>`）。
+  （`<fraction>`）、`dimens`（`<dimen>`，浮点值，例如
+  `config_screenBrightnessDozeFloat`）、`arrays`（`<integer-array>` / `<array>`）。
 - `overlay/fod.json`：`arrays.config_udfps_sensor_props` 为
   `[传感器中心 x, 中心 y, 半径]`，物理分辨率坐标，必须来自原厂固件。
 
@@ -349,6 +351,27 @@ GSI 的 `config_screenBrightnessBacklight` / `config_screenBrightnessNits` 为�
 末项不小于最大亮度，否则会抛 `IllegalStateException`（可能导致开机循环）。构建前
 `probe` / `build` 会按 GSI 的 `config_screenBrightnessSettingMinimum*`（若 profile
 覆盖了整型值，则用覆盖后的值）校验这两个数组。
+
+### 熄屏指纹 / AOD 亮度
+
+GSI 的 `config_screenBrightnessDozeFloat=0.0`。`DisplayDeviceConfig.loadDozeBrightness()`
+只在 float 恰好等于 `-2.0` 时才回退读取整数 `config_screenBrightnessDoze`，因此原厂
+overlay 的整数 `17` 在 GSI 上被忽略，`mDefaultDozeBrightness` 为 0，熄屏指纹图标和
+AOD 在亮处几乎不可见。
+
+原厂 SystemUI 把整数 17 按 `BrightnessSynchronizer.brightnessIntToFloat()` 换算成
+`(17 - 1) / 254 ≈ 0.062992`；`DozeScreenBrightness` 在熄屏动画/初始化路径再减去
+`config_screenBrightnessMinimumDimAmountFloat=0.04`，实际亮度约 `0.022992`（接近
+整数路径下 `17 - floor(0.04 * 255) = 7` 换算出的 `0.023622`）。profile 在 `dimens`
+里覆盖：
+
+| 资源 | 值 | 说明 |
+| --- | --- | --- |
+| `config_screenBrightnessDozeFloat` | `0.062992` | 等效原厂整数 `config_screenBrightnessDoze=17`；只抬高 Doze 默认亮度，AOD 静默回黑仍由既有 DozeFix 控制 |
+
+`DozeScreenBrightness` 的上限仍是 `config_screenBrightnessDimFloat=0.05`，实际亮度不会
+超过 Dim 档位；不要同时修改整数 `config_screenBrightnessDoze`。`dimens` 的值必须是
+有限数字，且不能与 `values` / `arrays` / `fractions` 中的同名键重复。
 
 ### 自动亮度的用户调整行为
 
@@ -475,6 +498,9 @@ adb shell cmd overlay dump io.github.<owner>.<project>.overlay.power.<model> | s
 ```bash
 # 亮度映射应为 [0.0118, 1.0]，而不是恒等映射
 adb shell dumpsys display | grep -E "mBacklight=|mBrightness=|mAutoBrightnessAvailable|mBrightnessLevelsMap"
+
+# 熄屏 Doze 默认亮度应约为 0.063，而不是 0
+adb shell dumpsys display | grep -E "mDefaultDozeBrightness|mScreenBrightnessDozeConfig"
 
 # 0% 不应再把背光写成 0；背光节点应约为 24/2047
 adb shell settings put system screen_brightness_mode 0
