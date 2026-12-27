@@ -13,8 +13,11 @@
     统计、mAh 换算和“预计可用时间”严重失真。
   - `display`：自动亮度曲线与亮度→背光映射。GSI 的曲线为空，自动亮度不可用；亮度映射
     为空，亮度条拉到最低时背光为 0，屏幕全黑。
-  - `fod`：`config_udfps_sensor_props`。GSI 的该数组为空，framework 把 HIDL 指纹
-    识别成后置传感器，SystemUI 因此不显示屏下指纹图标、不注册 UDFPS 触摸。
+  - `fod`：`config_udfps_sensor_props` 及 `values` 里的熄屏 UDFPS 开关
+    （`config_screen_off_udfps_enabled`、`config_screen_off_udfps_default_on`）。
+    GSI 的该数组为空，framework 把 HIDL 指纹识别成后置传感器，SystemUI 因此不显示
+    屏下指纹图标、不注册 UDFPS 触摸；两个布尔默认关闭熄屏指纹图标与 DozeService
+    的默认启动条件。
 - `props`：在 `product/etc/init` 按分类各写一个 init 脚本，开机预设任意静态属性
   （如原厂 `ro.vivo.os.version=6.0`、IMS 的 `persist.dbg.*` 与 PHH 多摄开关），
   供 vendor HAL 在初始化时读取。

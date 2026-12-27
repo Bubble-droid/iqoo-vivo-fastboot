@@ -13,6 +13,7 @@ from .display import validate as validate_display
 from .errors import GsiAdaptError
 from .fod import diff as diff_fod
 from .fod import read_current as read_fod_current
+from .fod import validate as validate_fod
 from .power import PowerProfile, format_value, read_power_profile
 from .props import diff_component as diff_props_component
 
@@ -127,9 +128,13 @@ def probe(
                 changes = diff_display(current, values, arrays, fractions)
                 errors.extend(validate_display(values, arrays, current))
             elif fmt == "fod":
+                values = data.get("values", {})
                 arrays = data.get("arrays", {})
-                current = read_fod_current(framework_res, arrays)
-                changes = diff_fod(current, arrays)
+                problems = validate_fod(values, arrays)
+                errors.extend(problems)
+                if not problems:
+                    current = read_fod_current(framework_res, values, arrays)
+                    changes = diff_fod(current, values, arrays)
             else:
                 raise GsiAdaptError(
                     f"unknown overlay format {fmt!r} for component {name!r}"

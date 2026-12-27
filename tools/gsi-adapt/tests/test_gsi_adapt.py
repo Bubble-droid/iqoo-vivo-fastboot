@@ -203,7 +203,11 @@ DISPLAY_CURRENT = {
     "config_screenBrightnessSettingMaximumFloat": "-2",
 }
 
-FOD_CURRENT = {"config_udfps_sensor_props": ""}
+FOD_CURRENT = {
+    "config_udfps_sensor_props": "",
+    "config_screen_off_udfps_default_on": "false",
+    "config_screen_off_udfps_enabled": "false",
+}
 
 DISPLAY_VALUES = {"config_automatic_brightness_available": True}
 DISPLAY_ARRAYS = {
@@ -296,22 +300,69 @@ class DisplayTest(unittest.TestCase):
 class FodTest(unittest.TestCase):
     def test_diff_reports_geometry(self) -> None:
         changes = diff_fod(
-            FOD_CURRENT, {"config_udfps_sensor_props": [720, 2500, 127]}
+            FOD_CURRENT, {}, {"config_udfps_sensor_props": [720, 2500, 127]}
         )
         self.assertEqual(len(changes), 1)
         self.assertEqual(changes[0].target, "720 2500 127")
+        self.assertEqual(changes[0].kind, "array")
+
+    def test_diff_reports_value_changes(self) -> None:
+        values = {
+            "config_screen_off_udfps_enabled": True,
+            "config_screen_off_udfps_default_on": True,
+        }
+        changes = diff_fod(FOD_CURRENT, values, {})
+        by_key = {change.key: change for change in changes}
+        self.assertEqual(
+            set(by_key),
+            {"config_screen_off_udfps_enabled", "config_screen_off_udfps_default_on"},
+        )
+        self.assertEqual(by_key["config_screen_off_udfps_enabled"].kind, "item")
+        self.assertEqual(by_key["config_screen_off_udfps_enabled"].target, "true")
+        self.assertEqual(by_key["config_screen_off_udfps_enabled"].current, "false")
 
     def test_validate_accepts_triplet(self) -> None:
         self.assertEqual(
-            validate_fod({"config_udfps_sensor_props": [720, 2500, 127]}), []
+            validate_fod({}, {"config_udfps_sensor_props": [720, 2500, 127]}), []
         )
 
+    def test_validate_accepts_bool_values(self) -> None:
+        values = {
+            "config_screen_off_udfps_enabled": True,
+            "config_screen_off_udfps_default_on": False,
+        }
+        self.assertEqual(
+            validate_fod(
+                values, {"config_udfps_sensor_props": [720, 2500, 127]}
+            ),
+            [],
+        )
+
+    def test_validate_rejects_non_bool_screen_off_flag(self) -> None:
+        problems = validate_fod({"config_screen_off_udfps_enabled": 1}, {})
+        self.assertTrue(any("must be a boolean" in item for item in problems))
+
+    def test_validate_rejects_unsupported_value_type(self) -> None:
+        problems = validate_fod({"config_screen_off_udfps_default_on": 0}, {})
+        self.assertTrue(any("must be a boolean" in item for item in problems))
+        problems = validate_fod({"config_other_flag": "true"}, {})
+        self.assertTrue(any("boolean or an integer" in item for item in problems))
+
+    def test_validate_rejects_unsafe_and_duplicate_keys(self) -> None:
+        problems = validate_fod({"bad key": True}, {})
+        self.assertTrue(any("unsafe fod resource name" in item for item in problems))
+        problems = validate_fod(
+            {"config_udfps_sensor_props": True},
+            {"config_udfps_sensor_props": [720, 2500, 127]},
+        )
+        self.assertTrue(any("both values and arrays" in item for item in problems))
+
     def test_validate_rejects_wrong_length(self) -> None:
-        problems = validate_fod({"config_udfps_sensor_props": [720, 2500]})
+        problems = validate_fod({}, {"config_udfps_sensor_props": [720, 2500]})
         self.assertTrue(any("exactly 3" in item for item in problems))
 
     def test_validate_rejects_non_positive_radius(self) -> None:
-        problems = validate_fod({"config_udfps_sensor_props": [720, 2500, 0]})
+        problems = validate_fod({}, {"config_udfps_sensor_props": [720, 2500, 0]})
         self.assertTrue(any("radius must be positive" in item for item in problems))
 
 
@@ -1349,6 +1400,14 @@ class OverlayPlanTest(unittest.TestCase):
         self.assertIn("xml/power_profile.xml", plans[0]["files"])
         self.assertIn("config_autoBrightnessLevels", plans[1]["values_xml"])
         self.assertIn("config_udfps_sensor_props", plans[2]["values_xml"])
+        self.assertIn(
+            '<bool name="config_screen_off_udfps_enabled">true</bool>',
+            plans[2]["values_xml"],
+        )
+        self.assertIn(
+            '<bool name="config_screen_off_udfps_default_on">true</bool>',
+            plans[2]["values_xml"],
+        )
 
     def test_single_domain_builds_only_that_apk(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
@@ -1644,6 +1703,19 @@ class CliTest(unittest.TestCase):
             result = json.loads(buffer.getvalue())
             self.assertEqual(
                 set(result["overlays"]), {"power", "display", "fod"}
+            )
+            fod_changes = {
+                change["key"]: change["target"]
+                for change in result["overlays"]["fod"]["changes"]
+            }
+            self.assertEqual(
+                fod_changes["config_screen_off_udfps_enabled"], "true"
+            )
+            self.assertEqual(
+                fod_changes["config_screen_off_udfps_default_on"], "true"
+            )
+            self.assertEqual(
+                fod_changes["config_udfps_sensor_props"], "720 2500 127"
             )
             self.assertEqual(
                 set(result["props"]), {"ims", "camera", "stock"}

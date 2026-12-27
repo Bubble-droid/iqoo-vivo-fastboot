@@ -22,6 +22,20 @@ CRASHES="$MODDIR/daemon.crashes"
 # at most ~2x this. Override by editing this value.
 LOG_MAX_KB="${LOG_MAX_KB:-1024}"
 
+# vivo touch driver gesture nodes. Double-tap gesture mode must never stay on
+# when this script exits or the module is stopped; restore normal mode in the
+# tested order (lcd_on first, then gesture).
+LCD_ON_NODE=/sys/class/vts/vivo_ts/status/lcd_on
+GESTURE_NODE=/sys/class/vts/vivo_ts/status/gesture
+restore_gesture_normal() {
+    [ -e "$LCD_ON_NODE" ] && echo 1 >"$LCD_ON_NODE" 2>/dev/null
+    [ -e "$GESTURE_NODE" ] && echo 0 >"$GESTURE_NODE" 2>/dev/null
+    return 0
+}
+trap 'restore_gesture_normal' EXIT
+trap 'restore_gesture_normal; exit 0' INT TERM
+restore_gesture_normal
+
 # --- module description status -----------------------------------------------
 # KernelSU Manager shows module.prop's description. Keep the shipped text and
 # put one short status in front of it, so the status stays visible even when

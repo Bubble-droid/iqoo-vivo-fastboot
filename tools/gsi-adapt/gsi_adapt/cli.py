@@ -462,12 +462,13 @@ def _plan_overlay(
         changes += diff_display(current, values, arrays, fractions)
 
     elif fmt == "fod":
+        values = section.get("values", {})
         arrays = section.get("arrays", {})
-        problems = validate_fod(arrays)
+        problems = validate_fod(values, arrays)
         if problems:
             raise GsiAdaptError("fod profile is unsafe: " + "; ".join(problems))
-        current = read_fod_current(args.framework_res, arrays)
-        changes += diff_fod(current, arrays)
+        current = read_fod_current(args.framework_res, values, arrays)
+        changes += diff_fod(current, values, arrays)
 
     else:
         raise GsiAdaptError(

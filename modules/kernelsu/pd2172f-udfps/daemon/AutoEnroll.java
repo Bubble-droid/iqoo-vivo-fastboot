@@ -57,6 +57,188 @@ public class AutoEnroll {
     static final Pattern POCKET_IN =
             Pattern.compile("\"?isDeviceInPocket\"?\\s*[:=]\\s*(true|false)");
 
+    // vivo touch driver nodes for double-tap-to-wake gesture mode.
+    static final String LCD_ON_NODE = "/sys/class/vts/vivo_ts/status/lcd_on";
+    static final String GESTURE_NODE = "/sys/class/vts/vivo_ts/status/gesture";
+    static final String DPMS_NODE = "/sys/class/drm/card0-DSI-1/dpms";
+    static final int KEY_WAKEUP = 143;
+    static final long DPMS_POLL_MS = 150;
+    // Keep normal mode for a short time after a gesture wake so the poller
+    // cannot re-enter gesture mode before the panel state flips to On.
+    static final long WAKE_COOLDOWN_MS = 1500;
+
+    /**
+     * Manages the vivo touch driver double-tap gesture mode while the panel is
+     * fully off. Entering requires lcd_on=0 then gesture=256; leaving restores
+     * lcd_on=1 then gesture=0. All writes are idempotent and synchronized with
+     * the input thread.
+     */
+    static final class GestureMode {
+        static final Object LOCK = new Object();
+        static boolean active;
+        static volatile boolean running;
+        static Thread poller;
+        static long wakeCooldownUntil;
+        static String lastError;
+        static long lastErrorAt;
+
+        static void start() {
+            synchronized (LOCK) {
+                if (running) return;
+                forceNormalLocked("startup");
+                running = true;
+            }
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    pollLoop();
+                }
+            }, "vivo-gesture-mode");
+            t.setDaemon(true);
+            synchronized (LOCK) {
+                poller = t;
+            }
+            t.start();
+        }
+
+        static void stop() {
+            Thread t;
+            synchronized (LOCK) {
+                running = false;
+                t = poller;
+                poller = null;
+            }
+            if (t != null && t != Thread.currentThread()) {
+                t.interrupt();
+                try {
+                    t.join(1000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            synchronized (LOCK) {
+                forceNormalLocked("shutdown");
+            }
+        }
+
+        static void pollLoop() {
+            int offStreak = 0;
+            while (running) {
+                try {
+                    String dpms = readNode(DPMS_NODE);
+                    if ("Off".equalsIgnoreCase(dpms)) {
+                        offStreak++;
+                        // Confirm two consecutive Off readings before writing.
+                        if (offStreak >= 2) {
+                            enter("dpms Off");
+                        }
+                    } else {
+                        offStreak = 0;
+                        exit("dpms " + (dpms == null || dpms.isEmpty() ? "<unreadable>" : dpms));
+                    }
+                } catch (Throwable t) {
+                    offStreak = 0;
+                    logError("poll failed: " + t);
+                }
+                try {
+                    Thread.sleep(DPMS_POLL_MS);
+                } catch (InterruptedException e) {
+                    if (!running) break;
+                }
+            }
+        }
+
+        static void enter(String reason) {
+            synchronized (LOCK) {
+                if (active || !running) return;
+                if (System.currentTimeMillis() < wakeCooldownUntil) return;
+                if (!writeNode(LCD_ON_NODE, "0")) {
+                    logError("enter aborted (" + reason + "): lcd_on write failed");
+                    return;
+                }
+                if (!writeNode(GESTURE_NODE, "256")) {
+                    logError("enter failed (" + reason + "): gesture write failed");
+                    writeNode(LCD_ON_NODE, "1");
+                    return;
+                }
+                active = true;
+                System.out.println("GESTURE enter (" + reason + "): lcd_on=0 gesture=256");
+            }
+        }
+
+        static void exit(String reason) {
+            synchronized (LOCK) {
+                if (!active) return;
+                exitLocked(reason);
+            }
+        }
+
+        static void exitForWake() {
+            synchronized (LOCK) {
+                wakeCooldownUntil = System.currentTimeMillis() + WAKE_COOLDOWN_MS;
+                if (active) {
+                    exitLocked("KEY_WAKEUP");
+                }
+            }
+        }
+
+        static boolean exitLocked(String reason) {
+            boolean ok1 = writeNode(LCD_ON_NODE, "1");
+            boolean ok2 = writeNode(GESTURE_NODE, "0");
+            if (ok1 && ok2) {
+                active = false;
+                System.out.println("GESTURE exit (" + reason + "): lcd_on=1 gesture=0");
+                return true;
+            }
+            logError("exit incomplete (" + reason + "): lcd_on=" + ok1 + " gesture=" + ok2);
+            return false;
+        }
+
+        static void forceNormalLocked(String reason) {
+            boolean ok1 = writeNode(LCD_ON_NODE, "1");
+            boolean ok2 = writeNode(GESTURE_NODE, "0");
+            active = false;
+            if (ok1 && ok2) {
+                System.out.println("GESTURE normal (" + reason + "): lcd_on=1 gesture=0");
+            } else {
+                logError("force normal (" + reason + ") failed: lcd_on=" + ok1
+                        + " gesture=" + ok2);
+            }
+        }
+
+        static String readNode(String path) {
+            try (FileInputStream in = new FileInputStream(path)) {
+                byte[] b = new byte[64];
+                int n = in.read(b);
+                if (n <= 0) return null;
+                return new String(b, 0, n).trim();
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+
+        static boolean writeNode(String path, String value) {
+            try (FileOutputStream out = new FileOutputStream(path)) {
+                out.write((value + "\n").getBytes());
+                out.flush();
+                return true;
+            } catch (Throwable t) {
+                logError("write " + path + "=" + value + " failed: " + t);
+                return false;
+            }
+        }
+
+        static void logError(String message) {
+            long now = System.currentTimeMillis();
+            if (message.equals(lastError) && now - lastErrorAt < 5000) {
+                return;
+            }
+            lastError = message;
+            lastErrorAt = now;
+            System.out.println("GESTURE ERR: " + message);
+        }
+    }
+
     public static void main(String[] args) {
         int seconds = args.length > 0 ? Integer.parseInt(args[0]) : 0;
         // At boot the fingerprint HAL may not have registered yet. Retry the
@@ -109,6 +291,7 @@ public class AutoEnroll {
         int downCount = 0;
         // seconds<=0 => run forever
         long deadline = seconds > 0 ? System.currentTimeMillis() + seconds * 1000L : Long.MAX_VALUE;
+        GestureMode.start();
         try (FileInputStream fis = new FileInputStream("/dev/input/event4")) {
             byte[] buf = new byte[SZ];
             System.out.println("LISTENING " + (seconds > 0 ? seconds + "s" : "forever") + "...");
@@ -139,6 +322,12 @@ public class AutoEnroll {
                     }
                     continue;
                 }
+                if (type == 1) { // EV_KEY
+                    if (code == KEY_WAKEUP && value == 1) {
+                        GestureMode.exitForWake();
+                    }
+                    continue;
+                }
                 if (type != 3) continue; // ABS
                 if (code == 0x35) { x = value; }        // ABS_MT_POSITION_X
                 else if (code == 0x36) { y = value; }   // ABS_MT_POSITION_Y
@@ -163,6 +352,8 @@ public class AutoEnroll {
         } catch (Throwable t) {
             System.out.println("READ ERR: " + t);
             t.printStackTrace();
+        } finally {
+            GestureMode.stop();
         }
         System.out.println("DONE downs=" + downCount);
     }

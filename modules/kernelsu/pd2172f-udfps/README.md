@@ -35,6 +35,23 @@ daemon 只转发同时满足以下条件的触摸，其余触摸静默忽略：�
 不产生 DOWN，也不会产生孤立的 UP；已转发 DOWN 的触摸即使随后滑出区域，仍会补发 UP
 以闭合 HAL 序列。
 
+## 熄屏双击亮屏（手势模式）
+
+面板完全熄屏后触摸 IC 休眠，SystemUI 收不到触摸事件，双击亮屏需要切到 vivo 触摸
+驱动的 GESTURE 模式。daemon 在后台轮询 `/sys/class/drm/card0-DSI-1/dpms`（约 150ms），
+仅在连续两次读到 `Off`（面板确认全黑）时按顺序写入：
+
+1. `/sys/class/vts/vivo_ts/status/lcd_on` = `0`
+2. `/sys/class/vts/vivo_ts/status/gesture` = `256`（双击掩码）
+
+当 DPMS 非 `Off`（亮屏、AOD 可见、熄屏指纹脉冲等）时保持或恢复普通模式，按相反
+顺序写入 `lcd_on=1`、`gesture=0`。输入线程读到 `KEY_WAKEUP`(143) 按下事件时立即
+恢复普通模式，并冷却 1.5s 防止面板状态翻转前重新进入手势模式。daemon 退出、异常
+重启以及 `service.sh` 启动/退出时也会强制恢复普通模式。
+
+`status/gesture=256` 写入后不会自行清除；如果 daemon 在唤醒瞬间被杀掉，触摸可能
+停留在手势模式，此时 `service.sh` 的退出恢复或重启 daemon 会写回普通模式。
+
 ## ⚠️ 原厂指纹图标位置偏低
 
 原厂图标画得比实际传感器偏低；`tools/gsi-adapt` 已将
@@ -119,11 +136,16 @@ daemon 输出写到模块目录的 `daemon.log`，只记录已转发的 DOWN/UP�
 4. 熄屏且 `dumpsys pocket` 的 `isDeviceInPocket=false` 时按同一区域，应解锁；
    口袋检测激活时不转发。
 5. 在普通应用界面或传感器区域外按压，`daemon.log` 不应新增 DOWN/UP。
+6. 完全熄屏（`dpms` 为 `Off`）后双击屏幕应亮屏；`daemon.log` 应有
+   `GESTURE enter (dpms Off)` 与 `GESTURE exit (KEY_WAKEUP)`，亮屏后触控正常。
+   AOD 可见期间 `dpms` 非 `Off`，保持普通模式，由 SystemUI 处理双击。
 
 ## 回滚
 
 在 KernelSU Manager 禁用/删除模块，或删除 `/data/adb/modules/pd2172f_udfps_fix/` 后重启。
-模块不写任何分区、不改系统文件，仅运行时读 input + 调 HAL。
+模块不写任何分区、不改系统文件，仅运行时读 input + 调 HAL + 写 vivo 触摸驱动状态节点。
+`service.sh` 在启动和退出时把 `lcd_on`/`gesture` 恢复为普通模式；卸载模块后重启
+驱动也会回到默认状态。
 
 ## 已知限制
 
@@ -137,3 +159,6 @@ daemon 输出写到模块目录的 `daemon.log`，只记录已转发的 DOWN/UP�
   约 0.2s 延迟。
 - daemon 异常退出会自动重启并记录到 `crash.log`；若反复重启，模块描述会显示
   `restarted xN`，请检查该日志。
+- 双击亮屏依赖 `/sys/class/vts/vivo_ts/status/lcd_on`、`status/gesture` 与
+  `/sys/class/drm/card0-DSI-1/dpms` 节点；节点缺失或不可写时手势模式不启用，
+  普通触控与指纹转发不受影响。不同机型/内核的节点路径可能需要调整。
