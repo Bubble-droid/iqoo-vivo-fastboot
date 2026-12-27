@@ -13,15 +13,15 @@
 #
 # Usage:
 #   ./dev/prepare-inputs.sh                             # once, to fetch fpui.dex
-#   modules/kernelsu/pd2172f-udfps/build.sh         # build dex + module zip
+#   modules/kernelsu/pd2172f/udfps/build.sh     # build dex + module zip
 #   ./build.sh --no-zip                                 # build dex only
 
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 # --- shared build helpers ----------------------------------------------------
-source "$HERE/../../common/build-lib.sh"
-source "$HERE/../../common/naming.sh"
+source "$HERE/../../../common/build-lib.sh"
+source "$HERE/../../../common/naming.sh"
 
 STAGE_DIR="$MODULE_TMP_ROOT/pd2172f-udfps"
 module_cleanup_add "$STAGE_DIR"

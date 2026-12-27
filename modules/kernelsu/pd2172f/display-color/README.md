@@ -27,7 +27,7 @@ Pixelworks Iris 的 `irisConfig -configure 516 1 <mode>` 才能切面板色域�
 
 ```sh
 D8=/path/to/android-sdk/build-tools/37.0.0/d8 \
-  modules/kernelsu/pd2172f-display-color/build.sh
+  modules/kernelsu/pd2172f/display-color/build.sh
 # 产物：build/out/modules/kernelsu/pd2172f-display-color-<版本>.zip
 ```
 
@@ -44,7 +44,7 @@ D8=/path/to/android-sdk/build-tools/37.0.0/d8 \
 4. 模块描述会显示 `[running, PID N]` 及异常重启次数，日志自动轮转。
 
 实现过程、验证数据与调研记录见
-[开发记录](../../../docs/notes/display-color/notes.md)。
+[开发记录](../../../../docs/notes/display-color/notes.md)。
 
 ## 回滚
 

@@ -67,8 +67,8 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 ```sh
 ./dev/build-modules.sh
 ./dev/build-modules.sh --dry-run
-./dev/build-modules.sh --skip brightness-fix --skip udfps-fix
-./dev/build-modules.sh --skip xposed/pd2172f/brightness-fix
+./dev/build-modules.sh --skip brightness --skip udfps
+./dev/build-modules.sh --skip xposed/pd2172f/brightness
 ```
 
 `--skip` 可重复或逗号分隔，支持模块目录名、相对类别目录的路径或相对

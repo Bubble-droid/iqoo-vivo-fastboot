@@ -37,7 +37,7 @@
 数量级（约 3.2 倍）即完全回到原曲线。所以在暗处拖高，走到亮处会自动降回；
 在强光拖低，走进暗处会自动升回；`10000 lux` 始终是 `1.0`（满亮）。
 
-设计取舍与实测依据见 [开发记录](../../../docs/notes/pd2172f-brightness/notes.md)。
+设计取舍与实测依据见 [开发记录](../../../../docs/notes/pd2172f-brightness/notes.md)。
 
 ## 依赖
 
@@ -47,7 +47,7 @@
 ## 构建与安装
 
 ```sh
-modules/xposed/pd2172f-brightness/build.sh
+modules/xposed/pd2172f/brightness/build.sh
 # 产物：build/out/modules/xposed/pd2172f-brightness-<版本>.apk
 adb install -r build/out/modules/xposed/pd2172f-brightness-<版本>.apk
 ```

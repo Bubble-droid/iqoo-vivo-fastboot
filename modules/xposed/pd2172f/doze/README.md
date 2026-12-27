@@ -45,7 +45,7 @@
 ## 构建与安装
 
 ```sh
-modules/xposed/pd2172f-doze/build.sh
+modules/xposed/pd2172f/doze/build.sh
 # 产物：build/out/modules/xposed/pd2172f-doze-<版本>.apk
 adb install -r build/out/modules/xposed/pd2172f-doze-<版本>.apk
 ```

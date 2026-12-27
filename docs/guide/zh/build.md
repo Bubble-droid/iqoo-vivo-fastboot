@@ -77,7 +77,7 @@
 
 ```bash
 ./dev/build-modules.sh --dry-run
-./dev/build-modules.sh --skip brightness-fix --skip udfps-fix
+./dev/build-modules.sh --skip brightness --skip udfps
 ```
 
 `dev/prepare-inputs.sh` 备齐 `tools/` 各工具的输入：能从 OTA/GSI 提取或合成的现场生成，无法提取的从 release `build-inputs` 下载，结果落到 git 忽略的 `build/input/`。属性快照默认由 OTA `vendor` 与 GSI 合成，无需连接手机；`--from-device` 改为抓取真机。

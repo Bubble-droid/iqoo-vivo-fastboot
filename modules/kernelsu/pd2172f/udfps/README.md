@@ -1,7 +1,7 @@
 # PD2172F UDFPS 录入 / 解锁修复（KernelSU 模块）
 
 修复 iQOO 9 Pro（PD2172F）在 crDroid 13.1 / Android 17 GSI 上的屏下指纹**录入与解锁**。
-开发过程与验证记录见 [开发记录](../../../docs/notes/udfps-enroll/notes.md)。
+开发过程与验证记录见 [开发记录](../../../../docs/notes/udfps-enroll/notes.md)。
 
 ## 原理
 
@@ -57,7 +57,7 @@ daemon 只转发同时满足以下条件的触摸，其余触摸静默忽略：�
 原厂图标画得比实际传感器偏低；`tools/gsi-adapt` 已将
 `config_udfps_sensor_props` 的 y 改为 `2500`，让 SystemUI 图标对齐真实传感器，
 刷入该 overlay 后按图标中心即可录入。模块本身不改图标，只按真实触摸坐标触发；
-详细测定见 [开发记录](../../../docs/notes/udfps-enroll/notes.md)。
+详细测定见 [开发记录](../../../../docs/notes/udfps-enroll/notes.md)。
 
 ## 依赖
 
@@ -78,7 +78,7 @@ daemon 只转发同时满足以下条件的触摸，其余触摸静默忽略：�
 ./dev/prepare-inputs.sh
 
 # 构建模块 dex
-D8=/path/to/android-sdk/build-tools/37.0.0/d8 modules/kernelsu/pd2172f-udfps/build.sh
+D8=/path/to/android-sdk/build-tools/37.0.0/d8 modules/kernelsu/pd2172f/udfps/build.sh
 
 # 安装：
 # 用 KernelSU Manager -> Install from storage 安装 build/out/modules/kernelsu/ 下的 zip

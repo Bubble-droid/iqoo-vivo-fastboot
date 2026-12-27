@@ -18,13 +18,13 @@
 # recommended scope (system) is filled in automatically by the manager.
 #
 # Usage:
-#   modules/xposed/pd2172f-brightness/build.sh
+#   modules/xposed/pd2172f/brightness/build.sh
 
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-source "$HERE/../../common/build-lib.sh"
-source "$HERE/../../common/naming.sh"
+source "$HERE/../../../common/build-lib.sh"
+source "$HERE/../../../common/naming.sh"
 
 XPOSED_PACKAGE="$(xposed_package brightness)"
 ENTRY_CLASS="$XPOSED_PACKAGE.BrightnessFix"

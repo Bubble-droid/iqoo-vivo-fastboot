@@ -77,7 +77,7 @@ Use `--skip` to leave steps out of one run (repeatable or comma-separated; also 
 
 ```bash
 ./dev/build-modules.sh --dry-run
-./dev/build-modules.sh --skip brightness-fix --skip udfps-fix
+./dev/build-modules.sh --skip brightness --skip udfps
 ```
 
 `dev/prepare-inputs.sh` prepares the inputs of the `tools/` helpers: it derives what can be derived from the OTA/GSI, downloads what cannot from the `build-inputs` release, and writes everything to the git-ignored `build/input/`. Device property snapshots are synthesised from the OTA `vendor` partition and the GSI, so no phone is needed; pass `--from-device` to read the attached device instead.

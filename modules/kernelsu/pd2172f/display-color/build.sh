@@ -6,13 +6,13 @@
 # for manual installation; build intermediates live in build/tmp/modules/.
 #
 # Usage:
-#   modules/kernelsu/pd2172f-display-color/build.sh [--no-zip]
+#   modules/kernelsu/pd2172f/display-color/build.sh [--no-zip]
 
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-source "$HERE/../../common/build-lib.sh"
-source "$HERE/../../common/naming.sh"
+source "$HERE/../../../common/build-lib.sh"
+source "$HERE/../../../common/naming.sh"
 
 STAGE_DIR="$MODULE_TMP_ROOT/pd2172f-display-color"
 module_cleanup_add "$STAGE_DIR"

@@ -359,7 +359,7 @@ AOSP 在用户于自动亮度模式下拖动亮度条时，会把“该 lux 下�
 0，熄屏后立即失效，再遇到 lux 变化超过锚点 ±60% 就恢复原厂曲线。日常使用仍建议不要
 把手动拖动到绝对最低当作“夜间模式”，需要更暗请用最低档本身（已经是 24/2047）。
 
-需要彻底解决这一条，只能绕开 `insertControlPoint()`：`modules/xposed/pd2172f-brightness`
+需要彻底解决这一条，只能绕开 `insertControlPoint()`：`modules/xposed/pd2172f/brightness`
 用 Xposed 拦截 `addUserDataPoint()`，不插控制点，改记“该光照下用户要的亮度”，
 再按环境光距离加权叠加到曲线上，离开该光照后自动回到原曲线。
 

@@ -40,11 +40,18 @@ _NS_PROJECT_RAW="${NAMESPACE_PROJECT:-${_NS_PROJECT_RAW:-iqoo-vivo-fastboot}}"
 MODULE_NAMESPACE_PROJECT="$(_module_normalize "$_NS_PROJECT_RAW")"
 
 MODULE_NAMESPACE_PREFIX="io.github.${MODULE_NAMESPACE_OWNER}.${MODULE_NAMESPACE_PROJECT}"
-# Model: first segment of the module directory ($HERE set by build.sh), with a
-# stable fallback. Override MODEL_SEGMENT explicitly if needed.
+# Model: from modules/<class>/<model>/<feature> when nested, otherwise the
+# first '-' segment of the module directory name (legacy flat layout). Override
+# MODEL_SEGMENT explicitly if needed.
 _MODULE_DIR_FOR_MODEL="${HERE:-$_MODULE_NAMESPACE_DIR}"
-_CALLER_MODULE_NAME="${_MODULE_DIR_FOR_MODEL##*/}"
-_NS_MODEL_RAW="${_CALLER_MODULE_NAME%%-*}"
+_MODULE_DIR_REL="${_MODULE_DIR_FOR_MODEL#"$_MODULE_REPO_ROOT"/}"
+IFS='/' read -r -a _MODULE_DIR_PARTS <<<"$_MODULE_DIR_REL"
+if [[ ${#_MODULE_DIR_PARTS[@]} -ge 4 && "${_MODULE_DIR_PARTS[0]}" == "modules" ]]; then
+  _NS_MODEL_RAW="${_MODULE_DIR_PARTS[2]}"
+else
+  _CALLER_MODULE_NAME="${_MODULE_DIR_FOR_MODEL##*/}"
+  _NS_MODEL_RAW="${_CALLER_MODULE_NAME%%-*}"
+fi
 if [[ -z "$_NS_MODEL_RAW" || "$_NS_MODEL_RAW" == "common" ]]; then
   _NS_MODEL_RAW="pd2172f"
 fi

@@ -9,8 +9,8 @@
 # Usage:
 #   ./dev/build-modules.sh
 #   ./dev/build-modules.sh --dry-run
-#   ./dev/build-modules.sh --skip brightness-fix --skip udfps-fix
-#   ./dev/build-modules.sh --skip xposed/pd2172f/brightness-fix
+#   ./dev/build-modules.sh --skip brightness --skip udfps
+#   ./dev/build-modules.sh --skip xposed/pd2172f/brightness
 #
 # --skip accepts a module directory name, a path relative to its class
 # directory, or a path relative to modules/. Repeat it or use a comma-separated
@@ -42,9 +42,9 @@ Artifacts are written to build/out/modules/ for manual installation.
   --skip NAME       skip a module (repeatable or comma-separated)
   -h, --help        show this help
 
-A skip name can be the module directory name (brightness-fix), a path relative
-to its class directory (pd2172f/brightness-fix), or a path relative to modules/
-(xposed/pd2172f/brightness-fix). SKIP_MODULES sets the same list.
+A skip name can be the module directory name (brightness), a path relative
+to its class directory (pd2172f/brightness), or a path relative to modules/
+(xposed/pd2172f/brightness). SKIP_MODULES sets the same list.
 
 Toolchain: javac, d8, aapt2, apksigner. Override with JAVAC, D8, AAPT2 and
 APKSIGNER. Missing tools warn and skip modules instead of failing the run.

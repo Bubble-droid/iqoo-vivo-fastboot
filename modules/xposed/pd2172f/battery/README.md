@@ -36,7 +36,7 @@ libxposed API 102），在 HAL 对象存入 `mHealthInfo` 前改写三个字段�
 
 ```sh
 ./dev/prepare-inputs.sh
-modules/xposed/pd2172f-battery/build.sh
+modules/xposed/pd2172f/battery/build.sh
 adb install -r build/out/modules/xposed/pd2172f-battery-<版本>.apk
 ```
 
@@ -67,4 +67,4 @@ adb logcat -s BatteryFix
 - `module.prop`：模块元数据（版本、描述）
 
 实现过程、反编译依据与坑见
-[开发记录](../../../docs/notes/pd2172f-battery/notes.md)。
+[开发记录](../../../../docs/notes/pd2172f-battery/notes.md)。
