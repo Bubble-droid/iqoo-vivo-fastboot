@@ -369,9 +369,11 @@ AOD 在亮处几乎不可见。
 | --- | --- | --- |
 | `config_screenBrightnessDozeFloat` | `0.062992` | 等效原厂整数 `config_screenBrightnessDoze=17`；只抬高 Doze 默认亮度，AOD 静默回黑仍由既有 DozeFix 控制 |
 
-`DozeScreenBrightness` 的上限仍是 `config_screenBrightnessDimFloat=0.05`，实际亮度不会
-超过 Dim 档位；不要同时修改整数 `config_screenBrightnessDoze`。`dimens` 的值必须是
-有限数字，且不能与 `values` / `arrays` / `fractions` 中的同名键重复。
+仅靠 overlay 时 `DozeScreenBrightness` 的上限仍是 `config_screenBrightnessDimFloat=0.05`，
+实际亮度不会超过 Dim 档位；不要同时修改整数 `config_screenBrightnessDoze`。安装
+DozeFix 后由 SystemUI hook 直接请求模块设定的 Doze 亮度，此处 `0.062992` 保留为无
+模块时的基线，共享 Dim 资源仍保持原值。`dimens` 的值必须是有限数字，且不能与
+`values` / `arrays` / `fractions` 中的同名键重复。
 
 ### 自动亮度的用户调整行为
 

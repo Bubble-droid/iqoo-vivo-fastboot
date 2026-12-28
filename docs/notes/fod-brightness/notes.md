@@ -240,3 +240,190 @@ DozeFix 控制回到 `DOZE_AOD_PAUSED`/全黑，不新增 SystemUI overlay 或 X
     `AOD timeout -> DOZE_AOD_PAUSED`，`UpdateDoze mDozeScreenState=1` 回到全黑。
   - 用户确认“短暂显示后全黑”。
 - 设备最终设置已恢复：`doze_always_on=0`、`double_tap_to_wake=1`。
+
+---
+
+# 熄屏指纹图标 / AOD 亮度调整
+
+日期：2026-12-28
+状态：已完成（最终 0.2.2 亮度 0.6 实机验证通过并获用户确认，已归档）
+
+## 背景
+
+- 2026-12-27 已通过 `config_screenBrightnessDozeFloat=0.062992`（等效原厂整数 17）修复
+  GSI 默认 Doze 亮度为 0；实机验证脉冲 `0.062992`、AOD 路径 `0.022992`，运动触发与
+  静默全黑均正常。
+- 用户反馈当前亮度仍太低，要求“直接拉到最高，反正已实现自动熄灭”。
+- 2026-12-28 0.2.0 实机验证 1.0 可达且自动熄灭正常，但用户反馈“最高亮度又有点过亮，
+  稍微降低点”；改为固定返回 `0.8f`（80%），版本 0.2.1 / versionCode 3。安装后确认
+  staging `dozeScreenBrightness=0.8`；用户反馈“还是太亮，再降点”，改为 `0.6f`（60%），
+  版本 0.2.2 / versionCode 4。
+
+## 目标
+
+在保留现有 DozeFix 自动熄灭、运动/抬起短显、遮挡门控、双击亮屏的前提下，把熄屏
+指纹图标 / AOD 亮度提高到清晰可见且不过亮（当前取 `0.6`）。
+
+## 约束
+
+- 写设备/设置/安装模块或刷机前先征得用户同意。
+- 修复优先级：gsi-adapt overlay/静态属性 → 镜像内打包 → Xposed → KernelSU。
+- 不破坏已有 overlay、DozeFix 0.1.0、显示颜色模式、相机属性与 restore 触发器。
+- 汇报分清“已改 / 已验证 / 未验证 / 风险”；完成验证前不提交。
+
+## 已确认证据（只读调研）
+
+### 亮度链路与上限
+
+- `DozeScreenBrightness.resetBrightnessToDefault()`：
+  `setDozeScreenBrightness(clampToDimBrightnessForScreenOff(min(mDefaultDozeBrightness, DisplayManager.getBrightness(0))))`。
+- `DisplayManager.getBrightness(0)` → `DisplayManagerService.getBrightnessInternal()` →
+  `DisplayPowerController.getScreenBrightnessSetting()` →
+  `DisplayBrightnessController.getScreenBrightnessSettingConstrained()`，返回用户当前
+  亮度设置（设备当前 `screen_brightness=71`，换算约 `0.275`），不是 1.0。
+- 因此只把 `config_screenBrightnessDozeFloat` 改为 1.0，脉冲最多也只能到当前用户亮度
+  设置（约 `0.275`），仍不是最高。
+- `clampToDimBrightnessForScreenOff()` 在 `INITIALIZED` + 熄屏原因 2 + 动画/DOZING 时取
+  `max(0, min(brightness - mScreenBrightnessMinimumDimAmount, mScreenBrightnessDim))`；
+  `mScreenBrightnessDim` 来自 `AlwaysOnDisplayPolicy.dimBrightness`
+  （`config_screenBrightnessDimFloat=0.05`），`mScreenBrightnessMinimumDimAmount`
+  来自 `config_screenBrightnessMinimumDimAmountFloat=0.04`。仅改这两个 dim 资源会把
+  正常屏幕 Dim 行为一起拉到不暗，影响系统全局体验；且仍绕不过用户亮度设置上限。
+- `DisplayDimModifier` 同样读取 `config_screenBrightnessDimFloat` 与
+  `config_screenBrightnessMinimumDimAmountFloat`，故不应在 display overlay 中改大它们。
+  注：复核 `DisplayDimModifier.shouldApply` 与 `DisplayPowerRequest` 常量后确认，
+  `policy == 2` 是 `POLICY_DIM`（正常亮屏 Dim），`POLICY_DOZE` 是 `1`；设备当前
+  `mPowerRequest.policy=DOZE`，因此 `DisplayDimModifier` 在 DOZE 下不生效，不会把
+  SystemUI 请求的 `1.0` 钳到 `0.05`。先前把它当作 DOZE 钳制属于误读；SystemUI hook
+  很可能已足够，待实机确认其他 clamper 是否生效。
+- `config_screenBrightnessSettingMinimumFloat` 若抬高到 1.0 会破坏正常最低亮度；
+  display overlay 的目标正是把最低亮度降到 4/255，因此不可行。
+- SystemUI 资源中没有控制 `clampToBrightnessForScreenOff` / 用户亮度上限开关的配置项；
+  系统属性 `debug.aod_brightness` 只控制是否启用调试亮度桶，不能强制 1.0。
+- 设备当前 `DisplayDeviceConfig`：
+  `mDefaultDozeBrightness=0.062992`、`mScreenBrightnessDozeConfig=0.062992`、
+  `mScreenBrightnessDimConfig=0.05`、`mScreenBrightnessMinimumDimAmount=0.04`、
+  `mDozeScaleFactor=1.0`；`DozeScreenBrightness` 的 `mDefaultDozeBrightness=0.062992`、
+  `screenBrightnessDim=0.05`。
+- 现有 `DozeFix`（0.1.0）仅 hook `DozeTriggers` / `DozeMachine`，不碰亮度；可直接增加
+  SystemUI 侧 hook，保持自动熄灭、运动短显、遮挡门控、双击亮屏不变。
+
+### 选定方案
+
+1. `gsi-adapt` 的 display overlay 保留 `config_screenBrightnessDozeFloat=0.062992` 作为
+   无 Xposed 模块时的原厂基线；不修改 `config_screenBrightnessDimFloat` /
+   `config_screenBrightnessMinimumDimAmountFloat` / 亮度下限，避免破坏正常 Dim 与最低亮度。
+2. 更新 `modules/xposed/pd2172f/doze/hook/DozeFix.java`（0.2.2 / versionCode 4）：
+   在 SystemUI 中 hook `DozeScreenBrightness.clampToDimBrightnessForScreenOff(float)`，
+   固定返回 `0.6f`（0.2.0 的 `1.0f`、0.2.1 的 `0.8f` 均因体感过亮下调）。该 hook 同时覆盖
+   `resetBrightnessToDefault()` 的
+   `min(配置 Doze 默认亮度, 用户亮度设置)` 上限与 AOD 的 Dim 钳位，以及
+   `updateBrightnessAndReady()` 的光感亮度路径（设备当前无 Doze 光感，实际主要走
+   reset 路径）。DozeFix 原有的状态机与自动熄灭逻辑不变。
+3. 不刷分区、不改 GSI：现有静态 overlay 已是 `.062992`；更新 Xposed 模块即可在设备上
+   实机验证最高亮度。
+
+## TODO
+
+- [x] 确认 `DozeScreenBrightness` 实际亮度上限与 `config_screenBrightnessDozeFloat`、
+  `config_screenBrightnessDimFloat`、用户亮度设置之间的关系。
+- [x] 确定拉满方案（仅 DozeFloat=1.0 / 改 Dim 资源均不足或有害；采用 DozeFix
+  SystemUI hook 返回 1.0f + 保留 overlay 基线）。
+- [x] 修改 DozeFix hook 与版本号（0.2.0 / versionCode 2）。
+- [x] 更新模块 README、模块/根 README 描述与 gsi-adapt 亮度说明。
+- [x] 离线验证：构建新 APK、apksigner 校验、aapt2/dexdump 检查；确认未打包 libxposed API。
+- [x] 0.2.0 实机验证：`dozeBrightnessHook`/旧日志 `maxBrightnessHook=true`，脉冲与 AOD
+  显示期间 `dozeScreenBrightness=1.0`、`BrightnessEvent brt=1.0(100.0%)`，约 7–8 秒
+  后自动熄灭；双击亮屏与正常亮屏自动/手动调光正常。但 1.0 体感过亮。
+- [x] 按反馈将亮度改为 `0.8f`、版本升到 0.2.1 / versionCode 3，并同步 README；
+  安装 0.2.1 后日志确认 `dozeBrightnessHook=0.8`、staging `dozeScreenBrightness=0.8`。
+- [x] 用户反馈 0.8 仍过亮；改为 `0.6f`、版本升到 0.2.2 / versionCode 4，同步 README。
+- [x] 离线构建 0.2.2、签名与 dex 检查；gsi-adapt 单测与 `git diff --check`。
+- [x] 按用户要求清理注释、模块描述与 README 中的亮度数值，只保留代码中
+  `DOZE_BRIGHTNESS` 作为唯一事实源；日志改为 `dozeBrightnessHook=true/false`，
+  重建 0.2.2 并重装。
+- [x] 实机验证 0.2.2：日志 `dozeBrightnessHook=true`，staging
+  `dozeScreenBrightness=0.6`；AOD 与脉冲显示期间 `BrightnessEvent brt=0.6(91.0%)`、
+  `strat=DozeBrightnessStrategy`、`policy=DOZE`；脉冲/AOD 随后均 `brt=0.0` 自动熄灭
+  （脉冲约 6–12s，AOD 约 8s，均受框架现有计时控制）；遮挡传感器移动后请求 pulse
+  但无 `brt=0.6` 亮度事件，未亮屏；AOD 遮挡进入 `DOZE_AOD_PAUSING` 并在约 10s 后
+  `DOZE_AOD_PAUSED`；双击亮屏触发 `state FINISH` 与
+  `DozeTriggers destroyed; cleanup done`；正常亮屏自动/手动调光正常。
+- [x] 用户确认 0.6 亮度合适；AOD 遮挡期间出现口袋检测提示且约 10s 后熄灭，用户
+  明确表示可接受、可忽略。
+- [x] 验证完成后恢复 `doze_always_on=0`（已获用户同意）；`double_tap_to_wake=1`、
+  `screen_brightness_mode=1` 保持原值。
+- [x] 更新 tools/gsi-adapt README 中的亮度说明、开发记录归档并补索引。
+- [x] 提交代码/文档/归档（全部验证完成后），清理任务工作目录。
+
+## 实施记录
+
+- `modules/xposed/pd2172f/doze/hook/DozeFix.java`
+  - 新增 `DOZE_BRIGHTNESS` 常量作为最终亮度的唯一事实源（当前值 `0.6f`）。
+  - 新增 `hookDozeBrightness(ClassLoader)`，在 `DozeScreenBrightness` 上 hook
+    `clampToDimBrightnessForScreenOff(float)`，固定返回 `DOZE_BRIGHTNESS`。
+  - 启动日志增加 `dozeBrightnessHook=true/false`；hook 失败仅记录日志并降级，
+    不影响原有 Doze 状态机。
+  - 调整 hook 安装顺序：在 DozeTriggers / DozeMachine hook 安装前登记亮度 hook，
+    保持原有 `onTransition`、`destroy`、`requestState` 与自动熄灭逻辑不变。
+- `modules/xposed/pd2172f/doze/module.prop`：版本更新为 `0.2.2`（`versionCode=4`），
+  模块描述不再写死亮度数值。
+- `modules/xposed/pd2172f/doze/build.sh`：更新 `module_desc`，不内置亮度数值。
+- `modules/xposed/pd2172f/doze/README.md`：说明通过
+  `DozeScreenBrightness.clampToDimBrightnessForScreenOff(float)` 固定 Doze 亮度、
+  验证步骤、hook 失败降级与功耗/烧屏限制；亮度数值统一指向代码常量，不在文档复制。
+- `tools/gsi-adapt/README.md`：保留 display overlay 的
+  `config_screenBrightnessDozeFloat=0.062992` 作为无模块基线，说明安装 DozeFix 后
+  由 SystemUI hook 请求模块设定的 Doze 亮度，不改共享 Dim 资源。
+- `modules/README.md`、`README.md`、`README.en.md`：仅更新模块用途描述，不写亮度数值。
+- 离线验证：`gsi-adapt` 单测 92 项全部通过；`git diff --check` 通过；
+  `apksigner verify --verbose` 确认 v2/v3 签名有效；`aapt2`/`dex` 检查确认入口类、
+  作用域 `com.android.systemui`、未打包 libxposed API，hook lambda 返回
+  `0.6f`（`#3f19999a`），模块描述不含亮度数值。
+
+## 实机验证（2026-12-28，0.2.2）
+
+- 安装与重启：`adb install -r` 安装 `0.2.2`（`versionCode=4`）后仅重启 SystemUI；
+  `adb logcat -d -s DozeFix` 出现
+  `hooked DozeTriggers.transitionTo/destroy, DozeMachine.requestState/transitionTo, dozeBrightnessHook=true`，
+  并正常注册 `raiseup`、`vivomotion`、`amd`、`sns_tilt`、`sns_smd` 传感器。
+- Doze 亮度值：`dumpsys display` 的 `mPowerRequest` 为
+  `dozeScreenBrightness=0.6`，`dumpsys activity service com.android.systemui/.doze.DozeService`
+  为 `doze screen brightness: 0.6`。
+- AOD 路径：抬手/移动触发的 `DOZE_AOD` 期间，`BrightnessEvent` 为
+  `brt=0.6(91.0%), reason=doze, strat=DozeBrightnessStrategy, state=ON, policy=DOZE`；
+  约 8s 后 `AOD timeout -> DOZE_AOD_PAUSED`，`brt=0.0` 回到黑屏。
+- 关闭 AOD 路径：熄屏后抬手/移动触发 `requestPulse(13, false, null)` 进入
+  `DOZE_PULSING_AUTH_UI`，`BrightnessEvent` 为 `brt=0.6(91.0%)`；脉冲结束后
+  `DOZE_PULSE_DONE -> DOZE`，`brt=0.0`。用户确认当前亮度合适。
+- 遮挡门控：AOD 显示期间近距离触发
+  `AOD prox near -> DOZE_AOD_PAUSING`，随后约 10s 进入 `DOZE_AOD_PAUSED`；
+  用户观察到显示口袋检测提示而非立即熄灭，移开遮挡后不立即熄灭、稍后熄灭，明确表示
+  可接受并可忽略。关闭 AOD 后遮住顶部距离传感器移动，日志仍出现 `requestPulse`，
+  但无 `brt=0.6` 的亮度事件，屏幕未亮。
+- 双击亮屏：触发后日志出现 `state FINISH` 与
+  `DozeTriggers destroyed; cleanup done`，双击亮屏正常。
+- 正常亮屏路径：自动亮度事件继续由 `AutomaticBrightnessStrategy` 处理；
+  手动/自动调光及 `policy=BRIGHT` 正常，`policy=DIM` 的 Dim 事件仍按原亮度工作，
+  未受 Doze hook 影响。
+- 设置检查与恢复：`doze_always_on` 验证 AOD 路径时临时置 1，完成后按用户授权恢复
+  为 `0`；`double_tap_to_wake=1`、`screen_brightness_mode=1` 保持原值。
+- 用户现场恢复确认：当前 `doze_always_on=0`、`double_tap_to_wake=1`，
+  `mPowerRequest` 为 `policy=DOZE, dozeScreenBrightness=0.6, dozeScreenState=OFF`。
+
+## 结论与限制
+
+- 只靠 display overlay 无法突破 `DozeScreenBrightness.resetBrightnessToDefault()`
+  的用户亮度设置上限；SystemUI-only hook 已实测足以将脉冲和 AOD 请求亮度设为模块
+  常量，不需要修改共享 Dim 资源或 system_server。
+- 后续调整亮度只需修改
+  `modules/xposed/pd2172f/doze/hook/DozeFix.java` 中的 `DOZE_BRIGHTNESS`，注释、
+  模块描述与 README 不再保存该数值。
+- 亮度 hook 依赖 AOSP `DozeScreenBrightness.clampToDimBrightnessForScreenOff(float)`；
+  GSI 更新后若方法签名变化，会记录 `dozeBrightnessHook=false` 并退回 overlay 的
+  Doze 默认亮度。
+- 熄屏显示期间亮度高于默认 Doze 亮度，功耗与烧屏风险仍高于原始基线；自动熄灭、
+  遮挡门控与双击亮屏仍生效。
+- AOD 可见期间近距遮挡会先进入 `DOZE_AOD_PAUSING` 并可能显示框架口袋检测提示，
+  约 10s 后才进入 `DOZE_AOD_PAUSED`；这是现有 SystemUI 行为，用户已确认接受。
+- 未刷分区、未改 GSI、未动 display overlay 的 Doze 基线与其他模块配置。

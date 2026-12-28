@@ -36,7 +36,10 @@ import io.github.libxposed.api.XposedModuleInterface;
  *   <li>with AOD enabled, lets DOZE_AOD show only after a motion trigger and
  *       requests DOZE_AOD_PAUSED after a short silence timeout; automatic
  *       entries into DOZE_AOD are paused immediately, and automatic unpause by
- *       the proximity sensor going far is blocked until the next motion.
+ *       the proximity sensor going far is blocked until the next motion;
+ *   <li>forces the SystemUI doze screen brightness to a fixed level so the
+ *       screen-off fingerprint icon and AOD stay clearly visible without being
+ *       overly bright.
  * </ul>
  *
  * <p>All Android classes are accessed by reflection because the module is
@@ -67,6 +70,9 @@ public class DozeFix extends XposedModule {
 
     /** SensorManager.SENSOR_DELAY_NORMAL */
     private static final int SENSOR_DELAY_NORMAL = 3;
+
+    /** Doze screen brightness used for the screen-off fingerprint icon and AOD. */
+    private static final float DOZE_BRIGHTNESS = 0.6f;
 
     /** Re-arm delay for the one-shot significant motion trigger sensor. */
     private static final long SENSOR_REARM_DELAY_MS = 100L;
@@ -118,6 +124,7 @@ public class DozeFix extends XposedModule {
                 sRequestStateMethod = requestState;
                 sGetStateMethod = getState;
 
+                boolean brightnessHooked = hookDozeBrightness(loader);
                 hook(transitionTo, chain -> {
                     Object result = chain.proceed();
                     try {
@@ -212,8 +219,9 @@ public class DozeFix extends XposedModule {
                     });
                 }
                 sHooked = true;
-                log(LOG_INFO, TAG, "hooked DozeTriggers.transitionTo/destroy and "
-                        + "DozeMachine.requestState/transitionTo");
+                log(LOG_INFO, TAG, "hooked DozeTriggers.transitionTo/destroy, "
+                        + "DozeMachine.requestState/transitionTo, dozeBrightnessHook="
+                        + brightnessHooked);
             }
         } catch (Throwable t) {
             log(LOG_ERROR, TAG, "install failed: " + describe(t));
@@ -226,6 +234,33 @@ public class DozeFix extends XposedModule {
         }
         hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept(hooker);
+    }
+
+    /**
+     * Forces {@code DozeScreenBrightness.clampToDimBrightnessForScreenOff()} to
+     * return the fixed doze brightness configured by {@link #DOZE_BRIGHTNESS}.
+     *
+     * <p>DozeScreenBrightness first caps the configured doze brightness at the
+     * user's current brightness setting in resetBrightnessToDefault(), then
+     * calls this method for the AOD/screen-off dim clamp; the light-sensor path
+     * also funnels through it. Overriding the final value bypasses both the
+     * user-brightness ceiling and the dim clamp without changing the shared
+     * display dim resources used by normal screen dimming. DozeFix still
+     * controls when the doze panel is lit and turns it off on timeout.
+     */
+    private boolean hookDozeBrightness(ClassLoader loader) {
+        try {
+            Class<?> cls = Class.forName(
+                    "com.android.systemui.doze.DozeScreenBrightness", false, loader);
+            Method clamp = cls.getMethod(
+                    "clampToDimBrightnessForScreenOff", float.class);
+            hook(clamp, chain -> Float.valueOf(DOZE_BRIGHTNESS));
+            return true;
+        } catch (Throwable t) {
+            log(LOG_WARN, TAG, "DozeScreenBrightness brightness hook failed: "
+                    + describe(t));
+            return false;
+        }
     }
 
     private void onTransition(Object triggers, Object oldState, Object newState) {

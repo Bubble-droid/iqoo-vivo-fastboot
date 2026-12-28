@@ -73,7 +73,7 @@ script details.
 | [Build layout and developer scripts](docs/guide/en/build.md) | Repository layout, `build/` conventions, `dev/` scripts and build flow |
 | [Safety and troubleshooting](docs/guide/en/troubleshooting.md) | Flashing risks, data wipe, common errors |
 | [Helper tools](tools/README.md) | `ota-sync`, `font-patch`, `gsi-adapt`, `recovery-patch`, `boot-patch` |
-| [KernelSU / Xposed modules](modules/README.md) | UDFPS & double-tap gesture, display color, auto-brightness, dual-cell battery info, screen-off fingerprint & AOD |
+| [KernelSU / Xposed modules](modules/README.md) | UDFPS & double-tap gesture, display color, auto-brightness, dual-cell battery info, bright screen-off fingerprint & AOD |
 | [Release inputs](releases/README.md) | `build-inputs` release and local mirror layout |
 | [Development notes](docs/notes/README.md) | Archived task goals, designs, process and verification |
 

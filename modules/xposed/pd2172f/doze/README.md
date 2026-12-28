@@ -1,7 +1,7 @@
 # PD2172F Doze Fix（Xposed 模块）
 
-修复 PD2172F 在 GSI 上的熄屏体验：熄屏后抬起或移动设备时短暂显示熄屏指纹
-图标 / AOD，静默后恢复全黑；保留双击亮屏与口袋遮挡检测。
+修复 PD2172F 在 GSI 上的熄屏体验：熄屏后抬起或移动设备时以较高亮度短暂显示
+熄屏指纹图标 / AOD，静默后恢复全黑；保留双击亮屏与口袋遮挡检测。
 
 ## 原理
 
@@ -29,6 +29,14 @@
   `ProxSensor`，因此模块仅在 `DOZE_AOD` 可见期间自行监听 `PROX_1`（type 8）；
   近距时请求 `DOZE_AOD_PAUSING`（随后框架暂停倒计时进入 `DOZE_AOD_PAUSED`），
   远离不自动恢复显示。
+- **Doze 亮度固定**：hook SystemUI
+  `DozeScreenBrightness.clampToDimBrightnessForScreenOff(float)`，固定返回
+  `hook/DozeFix.java` 中 `DOZE_BRIGHTNESS` 配置的亮度。
+  `resetBrightnessToDefault()` 中先按用户当前亮度设置封顶、再经该
+  方法做熄屏 Dim 钳位，光感亮度更新也走同一方法；替换其返回值同时绕过这两个上限，
+  且不改共享的 `config_screenBrightnessDimFloat` /
+  `config_screenBrightnessMinimumDimAmountFloat`，正常亮屏调光与最低亮度不受影响。
+  自动熄灭仍决定 doze 面板何时点亮。
 - 除 `sns_smd` 的 `TriggerBridge` 需继承抽象类 `android.hardware.TriggerEventListener`
   外，所有 Android 类通过反射访问；`TriggerBridge` 用 `stubs/` 下的最小
   `android.hardware` 编译期 stub 编译（不进 dex），编译期只依赖 libxposed API 与
@@ -83,7 +91,7 @@ dex），`aapt2 link -I` 用
 ## 验证
 
 1. `adb logcat -s DozeFix`：SystemUI 启动后应有
-   `hooked DozeTriggers.transitionTo/destroy and DozeMachine.requestState/transitionTo`；
+   `hooked DozeTriggers.transitionTo/destroy, DozeMachine.requestState/transitionTo, dozeBrightnessHook=true`；
    进入 doze 时应有
    `motion sensors registered: raiseup=true vivomotion=true amd=true sns_tilt=true sns_smd=true`。
 2. 关闭 AOD：熄屏后抬起/移动，日志出现 `motion(...) in DOZE alwaysOn=false`、
@@ -93,7 +101,10 @@ dex），`aapt2 link -I` 用
    `prox near -> drop`，不亮屏。
 4. AOD 显示期间遮挡距离传感器，日志出现 `AOD prox near -> DOZE_AOD_PAUSING`，
    随后 `state DOZE_AOD_PAUSED`；移开遮挡并保持静止不自动恢复，需再次移动/抬起。
-5. 双击亮屏仍可用；亮屏后传感器注销（`DozeTriggers destroyed; cleanup done`）。
+5. 显示期间 `dumpsys display` 的 `mPowerRequest` 中 `dozeScreenBrightness` 应与模块
+   设定的 Doze 亮度一致（DozeService dump 的 `doze screen brightness` 相同）；
+   正常亮屏后的 `screen_brightness` 设置与亮度条保持不变。
+6. 双击亮屏仍可用；亮屏后传感器注销（`DozeTriggers destroyed; cleanup done`）。
 
 ## 回滚
 
@@ -103,9 +114,13 @@ dex），`aapt2 link -I` 用
 
 ## 已知限制
 
-- hook 的是 AOSP `DozeTriggers` / `DozeMachine`；若 GSI 更新后类被重命名或签名
-  变化，需同步修改 `hook/DozeFix.java`。缺失关键字段或方法时只记录日志并降级，
-  不影响 SystemUI 正常流程。
+- hook 的是 AOSP `DozeTriggers` / `DozeMachine` 与
+  `DozeScreenBrightness.clampToDimBrightnessForScreenOff`；若 GSI 更新后类被重命名或
+  签名变化，需同步修改 `hook/DozeFix.java`。缺失关键字段或方法时只记录日志并降级
+  （亮度 hook 失败时日志为 `dozeBrightnessHook=false`，退回 overlay 的默认 Doze
+  亮度），不影响 SystemUI 正常流程。
+- 熄屏显示期间亮度固定为模块设定的 Doze 亮度，功耗与烧屏风险高于默认 Doze 亮度；
+  自动熄灭、静默超时与口袋遮挡门控仍生效。
 - 抬起/移动触发依赖设备传感器 `raiseup`、`vivomotion`、`amd`、`sns_tilt`、
   `sns_smd`；全部不可用时只记录 `no motion sensor could be registered`，不触发。
 - `vivomotion`/`amd` 按 `values[0] >= 2` 判断运动开始、`< 1.5` 判断停止；其他
