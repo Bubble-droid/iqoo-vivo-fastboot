@@ -477,6 +477,7 @@ class ProfileTest(unittest.TestCase):
                 ("overlay", "fod"),
                 ("props", "ims"),
                 ("props", "camera"),
+                ("props", "blur"),
                 ("props", "stock"),
                 ("apk", "ims"),
             ],
@@ -493,6 +494,7 @@ class ProfileTest(unittest.TestCase):
             "overlay/fod.json",
             "props/ims.json",
             "props/camera.json",
+            "props/blur.json",
             "props/stock.json",
         ):
             self.assertTrue((directory / relative).is_file(), relative)
@@ -502,6 +504,10 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(
             component(profile, "props", "camera")["properties"]["ro.vivo.os.version"],
             "6.0",
+        )
+        self.assertEqual(
+            component(profile, "props", "blur")["properties"],
+            {"persist.sys.phh.sf.background_blur": "disabled"},
         )
         ims_apk = component(profile, "apk", "ims")
         self.assertEqual(
@@ -644,6 +650,7 @@ class ProfileTest(unittest.TestCase):
             {
                 "ims": "props/ims.json",
                 "camera": "props/camera.json",
+                "blur": "props/blur.json",
                 "stock": "props/stock.json",
             },
         )
@@ -652,6 +659,9 @@ class ProfileTest(unittest.TestCase):
         )
         self.assertEqual(
             len(component(profile, "props", "camera")["properties"]), 33
+        )
+        self.assertEqual(
+            len(component(profile, "props", "blur")["properties"]), 1
         )
         self.assertEqual(
             len(component(profile, "props", "stock")["properties"]), 304
@@ -861,7 +871,7 @@ class ProfileTest(unittest.TestCase):
             for item in profile["components"]
             if item["type"] == "props"
         }
-        self.assertEqual(set(props), {"ims", "camera", "stock"})
+        self.assertEqual(set(props), {"ims", "camera", "blur", "stock"})
         camera = props["camera"]["properties"]
         stock = props["stock"]["properties"]
         self.assertEqual(len(camera), 33)
@@ -1010,6 +1020,21 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(
             props["camera"]["restore"],
             {"persist.sys.phh.include_all_cameras": ["false"]},
+        )
+        self.assertEqual(
+            props["blur"]["properties"],
+            {"persist.sys.phh.sf.background_blur": "disabled"},
+        )
+        self.assertEqual(
+            props["blur"]["restore"],
+            {
+                "persist.sys.phh.sf.background_blur": [
+                    "gaussian",
+                    "kawase",
+                    "kawase2",
+                    "kawase2_fix_aliasing",
+                ]
+            },
         )
         self.assertEqual(props["stock"]["restore"], {})
 
@@ -1520,7 +1545,10 @@ class OverlayPlanTest(unittest.TestCase):
             [item["name"] for item in overlays], ["power", "display", "fod"]
         )
         props = cli._select_components(profile, "props")
-        self.assertEqual([item["name"] for item in props], ["ims", "camera", "stock"])
+        self.assertEqual(
+            [item["name"] for item in props],
+            ["ims", "camera", "blur", "stock"],
+        )
         ims = cli._select_components(profile, "ims")
         self.assertEqual(
             [(item["type"], item["name"]) for item in ims],
@@ -1585,6 +1613,7 @@ class OverlayPlanTest(unittest.TestCase):
             {
                 "product/etc/init/gsi-adapt-ims.rc",
                 "product/etc/init/gsi-adapt-camera.rc",
+                "product/etc/init/gsi-adapt-blur.rc",
                 "product/etc/init/gsi-adapt-stock.rc",
             },
         )
@@ -1664,15 +1693,18 @@ class CliTest(unittest.TestCase):
             )
             self.assertEqual(code, 0)
             camera_rc = output / "product/etc/init/gsi-adapt-camera.rc"
+            blur_rc = output / "product/etc/init/gsi-adapt-blur.rc"
             stock_rc = output / "product/etc/init/gsi-adapt-stock.rc"
             ims_rc = output / "product/etc/init/gsi-adapt-ims.rc"
             self.assertTrue(camera_rc.is_file())
+            self.assertTrue(blur_rc.is_file())
             self.assertTrue(stock_rc.is_file())
             self.assertTrue(ims_rc.is_file())
             self.assertFalse(
                 (output / "product/etc/init/gsi-adapt-props.rc").exists()
             )
             camera = camera_rc.read_text(encoding="utf-8")
+            blur = blur_rc.read_text(encoding="utf-8")
             stock = stock_rc.read_text(encoding="utf-8")
             ims = ims_rc.read_text(encoding="utf-8")
             self.assertIn("setprop persist.dbg.volte_avail_ovr 1", ims)
@@ -1692,6 +1724,20 @@ class CliTest(unittest.TestCase):
                 "on property:persist.sys.phh.include_all_cameras=false",
                 camera,
             )
+            self.assertIn(
+                "setprop persist.sys.phh.sf.background_blur disabled", blur
+            )
+            for value in (
+                "gaussian",
+                "kawase",
+                "kawase2",
+                "kawase2_fix_aliasing",
+            ):
+                self.assertIn(
+                    "on property:persist.sys.phh.sf.background_blur="
+                    f"{value}",
+                    blur,
+                )
             self.assertNotIn("persist.debug.wfd.enable", camera)
             self.assertIn("setprop persist.debug.wfd.enable 1", stock)
             self.assertIn("setprop persist.vendor.data.mode concurrent", stock)
@@ -1801,17 +1847,20 @@ class CliTest(unittest.TestCase):
                 "0.062992",
             )
             self.assertEqual(
-                set(result["props"]), {"ims", "camera", "stock"}
+                set(result["props"]), {"ims", "camera", "blur", "stock"}
             )
             changes = {
                 change["key"]: change["target"]
                 for item in result["props"].values()
                 for change in item["changes"]
             }
-            self.assertEqual(len(changes), 349)
+            self.assertEqual(len(changes), 350)
             self.assertEqual(changes["ro.vivo.os.version"], "6.0")
             self.assertEqual(
                 changes["persist.sys.phh.include_all_cameras"], "true"
+            )
+            self.assertEqual(
+                changes["persist.sys.phh.sf.background_blur"], "disabled"
             )
             self.assertEqual(changes["persist.debug.wfd.enable"], "1")
             self.assertEqual(

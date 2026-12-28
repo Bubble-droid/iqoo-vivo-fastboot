@@ -145,11 +145,12 @@ overrides/
 │   └── org.codeaurora.ims.apk
 ├── product/etc/init/gsi-adapt-ims.rc
 ├── product/etc/init/gsi-adapt-camera.rc
+├── product/etc/init/gsi-adapt-blur.rc
 └── product/etc/init/gsi-adapt-stock.rc
 ```
 
 `product/etc/init` 下的脚本跟随 profile 的 `props` 组件分类：内置 profile 的 IMS、
-相机、通用原厂属性各生成一个 rc 文件，互不混写。
+相机、模糊开关、通用原厂属性各生成一个 rc 文件，互不混写。
 
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
 包名由 git 推导的 `<owner>.<project>` 与机型、功能段组成（可用
@@ -178,6 +179,7 @@ profiles/pd2172f-a16-crdroid/
 └── props/
     ├── ims.json
     ├── camera.json
+    ├── blur.json
     └── stock.json
 ```
 
@@ -444,17 +446,18 @@ TrebleApp 的 “Request IMS network” **没有预设**：它是 SharedPreferen
 
 ## props 的取值依据
 
-`props` 段用于 GSI 缺失、但原厂 system 或 vendor 属性中存在且 `init` 必须尽早设置的
-静态属性。它复用 IMS 的 `product/etc/init/*.rc` 机制：在
+`props` 段用于 GSI 缺失的原厂静态属性，以及需要在构建期固化的 PHH 行为开关。
+它复用 IMS 的 `product/etc/init/*.rc` 机制：在
 `on load_persist_props_action` 执行 `setprop`，此时 `/data/property` 已读取完，
 系统 init 尚未执行 `on boot` 的 `class_start hal`，因此相机 provider 等 HAL 启动时
 已能读到目标值；`init` 直接写属性、不落回 `/data/property`，每次开机重新下发。
 
-当前 profile 将静态属性按用途分类：早期 IMS 属性是 `props.ims`，相机专用属性是
-`props.camera`，其余通用原厂补充属性是 `props.stock`；属性对象分别存放在 profile
-目录下的 `props/ims.json`、`props/camera.json` 与 `props/stock.json`，由对应组件的
-`source` 引用。构建时按分类分别生成 `product/etc/init/gsi-adapt-ims.rc`、
-`gsi-adapt-camera.rc` 与 `gsi-adapt-stock.rc`。下表列出关键属性及其作用，完整列表见
+当前 profile 将属性按用途分类：早期 IMS 属性是 `props.ims`，相机专用属性是
+`props.camera`，全局模糊开关是 `props.blur`，其余通用原厂补充属性是 `props.stock`；
+属性对象分别存放在 profile 目录下的 `props/ims.json`、`props/camera.json`、
+`props/blur.json` 与 `props/stock.json`，由对应组件的 `source` 引用。构建时按分类
+分别生成 `product/etc/init/gsi-adapt-ims.rc`、`gsi-adapt-camera.rc`、
+`gsi-adapt-blur.rc` 与 `gsi-adapt-stock.rc`。下表列出关键属性及其作用，完整列表见
 属性文件与 [system-props 开发记录](../../docs/notes/system-props/notes.md)。
 
 | 属性 | 值 | 作用 |
@@ -464,11 +467,18 @@ TrebleApp 的 “Request IMS network” **没有预设**：它是 SharedPreferen
 | `persist.debug.wfd.enable` | `1` | `DisplayManagerService.registerWifiDisplayAdapterLocked()` 用 `getInt(..., -1) == 1` 绕过 GSI `config_enableWifiDisplay=false`，注册 WifiDisplayAdapter |
 | `persist.vendor.data.mode` | `concurrent` | vendor `init.class_main.sh` 据此启动 `vendor.dataqti` 与 `vendor.dataadpl` |
 | `ro.telephony.default_network` | `33,33` | GSI `RILConstants` 读取默认网络模式（8+8 DSDS 的 NR+LTE 等全制式）；缺失时回退 0，已有订阅记录不会被自动改写 |
+| `persist.sys.phh.sf.background_blur` | `disabled` | 由 PHH `phh-prop-handler.sh` 应用为关闭全局窗口模糊（`supports_background_blur=0`、`disable_window_blurs=1`），避免 SurfaceFlinger 模糊合成拖慢 120Hz 动画 |
 
 PHH TrebleApp 启动时会按自己的 SharedPreferences 把
 `persist.sys.phh.include_all_cameras` 写成 `false`，因此 profile 额外用 `restore`
 生成 `on property:persist.sys.phh.include_all_cameras=false` 触发器，属性一被改写
 就立即 `setprop` 回 `true`；目标值本身不会触发，不构成循环。
+
+TrebleApp 也可能按 `key_display_sf_blur_algorithm` 偏好把
+`persist.sys.phh.sf.background_blur` 写成启用算法，因此 `props.blur` 对
+`gaussian` / `kawase` / `kawase2` / `kawase2_fix_aliasing` 各生成一个 `restore`
+触发器，写回 `disabled`；如需在设备上重新启用全局模糊，应从 profile 删除
+`props.blur` 组件后重新构建 overrides。
 
 回滚：从 profile 删除对应 `props` 组件或属性，重新构建 overrides。
 详细调研与验证记录见 [camera-aux 开发记录](../../docs/notes/camera-aux/notes.md) 与

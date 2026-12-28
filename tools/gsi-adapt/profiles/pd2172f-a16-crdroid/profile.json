@@ -72,6 +72,19 @@
     },
     {
       "type": "props",
+      "name": "blur",
+      "source": "props/blur.json",
+      "restore": {
+        "persist.sys.phh.sf.background_blur": [
+          "gaussian",
+          "kawase",
+          "kawase2",
+          "kawase2_fix_aliasing"
+        ]
+      }
+    },
+    {
+      "type": "props",
       "name": "stock",
       "source": "props/stock.json"
     },
