@@ -41,15 +41,14 @@ import io.github.libxposed.api.XposedModuleInterface;
  *       spread out, so the mapping covers "lowest lit level" through "panel
  *       maximum" smoothly;
  *   <li>a slider drag no longer inserts a control point. It records the
- *       requested brightness for the ambient light where the drag happened, and
- *       the offset is applied with a weight that falls off as ambient light
- *       moves away from that point. The curve itself is never modified, so the
- *       full range stays reachable in any other lighting.
+ *       requested brightness and holds the output at that value regardless of
+ *       ambient light, so the curve itself is never modified and automatic
+ *       control resumes cleanly at the next session boundary.
  * </ul>
  *
- * <p>The offset is dropped when the light sensor is switched on or off, which
- * covers screen-off/on, toggling auto-brightness, and (through the same
- * controller being recreated) reboot.
+ * <p>The held brightness is dropped when the light sensor is switched on or
+ * off, which covers screen-off/on, toggling auto-brightness, and (through the
+ * same controller being recreated) reboot.
  *
  * <p>Hooks go on the concrete strategies (SimpleMappingStrategy and
  * PhysicalMappingStrategy). Those methods are abstract on the
@@ -78,17 +77,6 @@ public class BrightnessFix extends XposedModule {
             BASE_CLASS + "$PhysicalMappingStrategy",
     };
 
-    /**
-     * How far the user's adjustment reaches, in decades of ambient light.
-     *
-     * <p>0.5 means the offset is at full strength at the lux where the drag
-     * happened and fades to nothing a factor of about 3.2 away in either
-     * direction. Beyond that the curve takes over untouched, so walking from a
-     * dim room into daylight still reaches full brightness no matter how the
-     * slider was left.
-     */
-    private static final double REACH_DECADES = 0.5;
-
     /** Per-strategy state; strategies are short-lived, so a weak map is enough. */
     private static final Map<Object, State> STATES = new WeakHashMap<>();
 
@@ -102,7 +90,7 @@ public class BrightnessFix extends XposedModule {
     private static final class State {
         /** Ambient light where the user last dragged; NaN when untouched. */
         float userLux = Float.NaN;
-        /** Requested brightness at that light, on the normalised scale. */
+        /** Requested brightness held while adjusted, on the normalised scale. */
         float userBrightness;
         /** The strategy's own curve, copied once and de-plateaued. */
         float[] lux;
@@ -256,40 +244,28 @@ public class BrightnessFix extends XposedModule {
     }
 
     /**
-     * Maps a raw curve value onto [0, 1], then applies the user's adjustment if
-     * the current ambient light is close to where it was made.
+     * Maps a raw curve value onto [0, 1], or holds the user's requested
+     * brightness after a manual slider adjustment.
+     *
+     * <p>While an adjustment is held, the result is the exact requested value
+     * regardless of ambient light. It is cleared only at the session boundaries
+     * hooked above, so the display never drifts with lighting until then.
      *
      * <p>The normalised curve value is taken from curveAt() rather than from the
      * raw argument, because curveAt() is the de-plateaued curve. Using the raw
      * value here would make the baseline disagree with the de-plateaued value in
-     * the 180-1000 lux plateau, which would shift every offset computed there.
-     * The raw argument is only a fallback for when the curve arrays could not be
-     * read.
+     * the 180-1000 lux plateau. The raw argument is only a fallback for when the
+     * curve arrays could not be read.
      */
     private static float remap(float raw, float lux, State st) {
-        float t;
+        if (st.adjusted()) {
+            return st.userBrightness;
+        }
         float curve = Float.isNaN(lux) ? Float.NaN : curveAt(lux, st);
         if (Float.isNaN(curve)) {
-            t = normalize(raw, st);
-        } else {
-            t = normalize(curve, st);
+            return normalize(raw, st);
         }
-        if (!st.adjusted() || Float.isNaN(lux)) {
-            return t;
-        }
-        double distance = Math.abs(decades(lux) - decades(st.userLux));
-        double weight = 1.0 - distance / REACH_DECADES;
-        if (weight <= 0.0) {
-            return t; // far from the drag: the curve alone decides
-        }
-        float base = normalize(curveAt(st.userLux, st), st);
-        float offset = st.userBrightness - base;
-        return clamp((float) (t + offset * weight), 0f, 1f);
-    }
-
-    /** {@code log10(1 + lux)}, so 0 lux maps to 0 instead of -infinity. */
-    private static double decades(float lux) {
-        return Math.log10(1.0 + Math.max(0f, lux));
+        return normalize(curve, st);
     }
 
     /** Rescales a raw curve value from the curve's own range onto [0, 1]. */

@@ -94,7 +94,7 @@ printf 'system\n' >"$BUILD_DIR/apk/META-INF/xposed/scope.list"
 cat >"$BUILD_DIR/res/values/strings.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="module_desc">Spreads the auto-brightness curve over the panel full range and keeps slider adjustments local, so the screen reaches its lowest lit level and full brightness in any light.</string>
+    <string name="module_desc">Spreads the auto-brightness curve over the panel full range and holds a manual slider brightness until auto-brightness is toggled, the screen turns off, or the device restarts.</string>
 </resources>
 XML
 "$AAPT2" compile --dir "$BUILD_DIR/res" -o "$BUILD_DIR/res.zip"

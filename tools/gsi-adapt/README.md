@@ -385,8 +385,8 @@ AOSP 在用户于自动亮度模式下拖动亮度条时，会把“该 lux 下�
 把手动拖动到绝对最低当作“夜间模式”，需要更暗请用最低档本身（已经是 24/2047）。
 
 需要彻底解决这一条，只能绕开 `insertControlPoint()`：`modules/xposed/pd2172f/brightness`
-用 Xposed 拦截 `addUserDataPoint()`，不插控制点，改记“该光照下用户要的亮度”，
-再按环境光距离加权叠加到曲线上，离开该光照后自动回到原曲线。
+用 Xposed 拦截 `addUserDataPoint()`，不插控制点，改记“用户请求的亮度”并在自动
+亮度模式下保持该值，直到关开自动亮度、熄屏再亮屏或重启后恢复原曲线。
 
 除斜坡外，光感本身还有 10 秒长窗口平滑（`DisplayDeviceConfig` 的
 `mAmbientHorizonLong`，来自 `/product` 或 `/vendor/etc/displayconfig`，GSI 没有该

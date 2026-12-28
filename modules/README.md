@@ -7,7 +7,7 @@
 | --- | --- | --- | --- |
 | [udfps](kernelsu/pd2172f/udfps/README.md) | KernelSU | 修复 PD2172F GSI 的屏下指纹录入与解锁，并管理熄屏双击手势模式 | [README](kernelsu/pd2172f/udfps/README.md) |
 | [display-color](kernelsu/pd2172f/display-color/README.md) | KernelSU | 修复 PD2172F GSI 的显示颜色模式切换 | [README](kernelsu/pd2172f/display-color/README.md) |
-| [brightness](xposed/pd2172f/brightness/README.md) | Xposed | 修复 PD2172F GSI 自动亮度曲线与滑块偏移 | [README](xposed/pd2172f/brightness/README.md) |
+| [brightness](xposed/pd2172f/brightness/README.md) | Xposed | 修复 PD2172F GSI 自动亮度曲线与手动调节行为 | [README](xposed/pd2172f/brightness/README.md) |
 | [battery](xposed/pd2172f/battery/README.md) | Xposed | 修复 PD2172F GSI 双电芯电池容量显示 | [README](xposed/pd2172f/battery/README.md) |
 | [doze](xposed/pd2172f/doze/README.md) | Xposed | 以较高亮度短时显示 PD2172F GSI 熄屏指纹图标与 AOD，静默后全黑 | [README](xposed/pd2172f/doze/README.md) |
 

@@ -2,7 +2,8 @@
 
 修复 PD2172F 在 GSI 上的自动亮度缺陷：**最低亮度到不了、中间区段不动、拖滑块
 之后亮度被锁死**。方案是 libxposed API（102）hook `system_server` 的亮度映射，
-把用户调节从“插入曲线控制点”改成“按环境光距离衰减的局部偏移”。
+把用户调节从“插入曲线控制点”改成“手动锁定为用户请求值”，直到关开自动亮度、
+熄屏再亮屏或重启才恢复自动曲线。
 
 ## 原理
 
@@ -24,18 +25,18 @@
 
 | 方法 | 原行为 | hook 后 |
 | --- | --- | --- |
-| `getBrightness(F,String,I)` | 查曲线 | 曲线归一化到 `[0,1]`、内部平台按对数 lux 展开，再叠加按距离衰减的用户偏移 |
+| `getBrightness(F,String,I)` | 查曲线 | 曲线归一化到 `[0,1]`、内部平台按对数 lux 展开；手动调节后直接返回锁定的请求值 |
 | `addUserDataPoint(FF)` | 插入控制点，压平曲线 | 只记 `(userLux, userBrightness)`，不调用 proceed |
-| `clearUserDataPoints()` | 清控制点 | 调用 proceed 后清掉用户偏移 |
-| `setLightSensorEnabled(Z)` | 注册/注销光感监听 | 值变化时清掉用户偏移（熄屏、亮屏、关开自动都走这里） |
+| `clearUserDataPoints()` | 清控制点 | 调用 proceed 后清掉手动锁定 |
+| `setLightSensorEnabled(Z)` | 注册/注销光感监听 | 值变化时清掉手动锁定（熄屏、亮屏、关开自动都走这里） |
 
 `curve(lux)` 通过反射读策略自身的 `mLux` / `mBrightness` 数组做线性插值，
 不硬编码任何设备曲线，也不依赖 `XposedInterface.Invoker`（上游 `Invoker.Type`
 是 `sealed` record，编译期 stub 无法复现）。
 
-用户偏移的权重是 `1 - |log10(1+lux) - log10(1+userLux)| / 0.5`，超过 0.5 个
-数量级（约 3.2 倍）即完全回到原曲线。所以在暗处拖高，走到亮处会自动降回；
-在强光拖低，走进暗处会自动升回；`10000 lux` 始终是 `1.0`（满亮）。
+手动调节后，`getBrightness` 直接返回用户请求的亮度值，不再随环境光变化；
+关开自动亮度、熄屏再亮屏时由 `setLightSensorEnabled` 的值变化清除锁定，恢复
+自动曲线；重启后策略实例重建，天然恢复自动曲线。
 
 设计取舍与实测依据见 [开发记录](../../../../docs/notes/pd2172f-brightness/notes.md)。
 
@@ -89,9 +90,11 @@ javac classpath，不进 dex），`aapt2 link -I` 用
 
 1. `adb logcat | grep BrightnessFix`：启动后应有 `hooked 7 methods`；拖动滑块时
    应有 `user point lux=... brightness=...`。
-2. 拖到某档后，`dumpsys` 里的 `unclampedBrt` 应精确等于请求值。
-3. 离开该光照（约 3 倍以外）：输出回到原曲线值；`10000 lux` 仍为 `1.0`。
-4. 熄屏再亮屏、关开自动亮度：日志出现 `adjustment cleared ... sensor off`。
+2. 拖到某档后，`dumpsys` 里的 `unclampedBrt` 应精确等于请求值；改变环境光后
+   仍保持该值不变。
+3. 熄屏再亮屏、关开自动亮度：日志出现 `adjustment cleared ... sensor off`，
+   随后亮度恢复随环境光变化。
+4. 重启后恢复正常自动亮度曲线。
 
 ## 回滚
 
@@ -105,9 +108,8 @@ javac classpath，不进 dex），`aapt2 link -I` 用
   读不到曲线数组时退化为直通（不崩溃），拿不到 `setLightSensorEnabled` 时只是
   失去自动复位。
 - `addUserDataPoint` 被整体替换（不调用 proceed），短期模型不再学习用户调节——
-  这正是本修复的目标行为，但也意味着熄屏重置后不保留偏好，每次想固定亮度都要
-  在自动亮度开着时重新拖一次。
-- 作用半径按手感设定，可按实际观感调整。
+  这正是本修复的目标行为，但也意味着熄屏或关开自动后不保留偏好，每次想固定亮度
+  都要在自动亮度开着时重新拖动一次。
 - system_server 内 hook 异常可能导致软循环；模块已用 `PROTECTIVE` 异常模式，
   出问题时在 Vector 里禁用本模块后重启即可恢复。
 - `targetApiVersion=102` 下 Vector 会封锁 legacy `de.robv.android.xposed` API；
