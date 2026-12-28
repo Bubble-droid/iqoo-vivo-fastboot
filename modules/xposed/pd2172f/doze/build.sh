@@ -99,7 +99,7 @@ printf 'com.android.systemui\n' >"$BUILD_DIR/apk/META-INF/xposed/scope.list"
 cat >"$BUILD_DIR/res/values/strings.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="module_desc">Shows the screen-off fingerprint icon and AOD at a fixed brightness briefly after raise or motion, then turns the screen fully off while keeping double-tap to wake and pocket detection.</string>
+    <string name="module_desc">Shows PD2172F fingerprint icon and AOD briefly at fixed brightness, then turns the screen off.</string>
 </resources>
 XML
 "$AAPT2" compile --dir "$BUILD_DIR/res" -o "$BUILD_DIR/res.zip"

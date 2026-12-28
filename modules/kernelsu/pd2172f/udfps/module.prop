@@ -3,4 +3,4 @@ name=PD2172F UDFPS Enroll & Unlock Fix
 version=1.2.0
 versionCode=5
 author=<owner>
-description=Fixes UDFPS enroll/unlock on PD2172F GSI by relaying sensor-area touch DOWN/UP to the vivo fingerprint HAL (cmd 32534) only while enrolling/verifying or while screen-off outside pocket, and enables double-tap to wake while the panel is off. Requires stock FingerprintUI dex.
+description=Fixes UDFPS enroll/unlock and enables double-tap to wake on PD2172F GSI.

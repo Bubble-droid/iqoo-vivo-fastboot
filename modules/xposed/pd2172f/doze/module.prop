@@ -3,4 +3,4 @@ name=PD2172F Doze Fix
 version=0.2.2
 versionCode=4
 author=<owner>
-description=Shows the screen-off fingerprint icon and AOD at a fixed brightness briefly after raise or motion, then turns the screen fully off while keeping double-tap to wake and pocket detection.
+description=Shows PD2172F fingerprint icon and AOD briefly at fixed brightness, then turns the screen off.

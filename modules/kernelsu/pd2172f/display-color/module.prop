@@ -3,4 +3,4 @@ name=PD2172F Display Color Mode Fix
 version=1.0.0
 versionCode=1
 author=<owner>
-description=Makes Settings > Display > Colors (Natural/Boosted/Saturated) work on PD2172F GSI by mapping them to Pixelworks Iris gamut modes (4 sRGB / 13 P3 / 28 BT.2020).
+description=Enables PD2172F display color modes via Pixelworks Iris gamut mapping.

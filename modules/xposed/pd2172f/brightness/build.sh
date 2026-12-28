@@ -94,7 +94,7 @@ printf 'system\n' >"$BUILD_DIR/apk/META-INF/xposed/scope.list"
 cat >"$BUILD_DIR/res/values/strings.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="module_desc">Spreads the auto-brightness curve over the panel full range and holds a manual slider brightness until auto-brightness is toggled, the screen turns off, or the device restarts.</string>
+    <string name="module_desc">Fixes PD2172F auto-brightness range and curve; holds manual brightness until auto-brightness toggle, screen off, or reboot.</string>
 </resources>
 XML
 "$AAPT2" compile --dir "$BUILD_DIR/res" -o "$BUILD_DIR/res.zip"

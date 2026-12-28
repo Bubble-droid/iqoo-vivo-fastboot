@@ -93,7 +93,7 @@ printf 'system\n' >"$BUILD_DIR/apk/META-INF/xposed/scope.list"
 cat >"$BUILD_DIR/res/values/strings.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="module_desc">Shows both the official 4700 mAh factory design capacity and the actual (wear-adjusted) maximum capacity on PD2172F GSI, fixing the false 47% battery-health reading.</string>
+    <string name="module_desc">Fixes PD2172F dual-cell battery capacity and health reporting.</string>
 </resources>
 XML
 "$AAPT2" compile --dir "$BUILD_DIR/res" -o "$BUILD_DIR/res.zip"

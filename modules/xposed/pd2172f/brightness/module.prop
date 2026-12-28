@@ -3,4 +3,4 @@ name=PD2172F Auto Brightness Fix
 version=0.7.2
 versionCode=14
 author=<owner>
-description=Spreads the auto-brightness curve over the panel full range and holds a manual slider brightness until auto-brightness is toggled, the screen turns off, or the device restarts.
+description=Fixes PD2172F auto-brightness range and curve; holds manual brightness until auto-brightness toggle, screen off, or reboot.
