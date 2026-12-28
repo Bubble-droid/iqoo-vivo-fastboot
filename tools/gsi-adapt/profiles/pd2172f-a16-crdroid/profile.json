@@ -64,10 +64,17 @@
       "type": "props",
       "name": "camera",
       "source": "props/camera.json",
-      "restore": {
-        "persist.sys.phh.include_all_cameras": [
-          "false"
-        ]
+      "boot_completed": [
+        {
+          "seclabel": "u:r:phhsu_daemon:s0",
+          "user": "root",
+          "args": [
+            "/product/bin/gsi-adapt-camera-prefs.sh"
+          ]
+        }
+      ],
+      "scripts": {
+        "product/bin/gsi-adapt-camera-prefs.sh": "scripts/camera-prefs.sh"
       }
     },
     {
@@ -81,7 +88,17 @@
           "kawase2",
           "kawase2_fix_aliasing"
         ]
-      }
+      },
+      "boot_completed": [
+        {
+          "seclabel": "u:r:phhsu_daemon:s0",
+          "user": "root",
+          "args": [
+            "/system/bin/phh-prop-handler.sh",
+            "persist.sys.phh.sf.background_blur"
+          ]
+        }
+      ]
     },
     {
       "type": "props",

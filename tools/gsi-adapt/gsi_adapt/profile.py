@@ -51,10 +51,10 @@ def load_profile(name_or_path: str | Path) -> tuple[dict[str, Any], Path]:
     return profile, candidate
 
 
-def _load_json_object(
+def _resolve_profile_file(
     profile_dir: Path, reference: Any, label: str
-) -> dict[str, Any]:
-    """Load a JSON object referenced relative to the profile directory."""
+) -> Path:
+    """Resolve a profile-local file path and keep it inside the profile."""
 
     if not isinstance(reference, str) or not reference.strip():
         raise GsiAdaptError(f"{label} path must be a non-empty string")
@@ -71,6 +71,15 @@ def _load_json_object(
         ) from exc
     if not path.is_file():
         raise GsiAdaptError(f"{label} file not found: {reference!r}")
+    return path
+
+
+def _load_json_object(
+    profile_dir: Path, reference: Any, label: str
+) -> dict[str, Any]:
+    """Load a JSON object referenced relative to the profile directory."""
+
+    path = _resolve_profile_file(profile_dir, reference, label)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -139,6 +148,40 @@ def _resolve_props(section: dict[str, Any], profile_dir: Path) -> None:
             section[category] = config
         if isinstance(config, dict):
             _resolve_properties(config, profile_dir, f"props.{category}")
+
+
+def _read_scripts(
+    raw_scripts: Any, profile_dir: Path, label: str
+) -> list[dict[str, Any]]:
+    """Validate a ``scripts`` map of target path to profile-local source."""
+
+    if raw_scripts is None:
+        return []
+    if not isinstance(raw_scripts, dict) or not raw_scripts:
+        raise GsiAdaptError(f"{label} `scripts` must be a non-empty object")
+    scripts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw_target, raw_source in raw_scripts.items():
+        target = str(raw_target).strip().strip("/")
+        if (
+            not target
+            or Path(target).is_absolute()
+            or ".." in Path(target).parts
+        ):
+            raise GsiAdaptError(
+                f"{label} script target must stay inside overrides: "
+                f"{raw_target!r}"
+            )
+        if target in seen:
+            raise GsiAdaptError(f"duplicate {label} script {target!r}")
+        seen.add(target)
+        path = _resolve_profile_file(
+            profile_dir, raw_source, f"{label}.scripts[{target}]"
+        )
+        scripts.append(
+            {"relative": target, "path": str(path), "mode": 0o755}
+        )
+    return scripts
 
 
 def _validate_name(value: Any, kind: str, label: str) -> str:
@@ -225,6 +268,10 @@ def _load_components(
                 "source": source.strip(),
                 "properties": properties,
                 "restore": restore,
+                "boot_completed": entry.get("boot_completed", []),
+                "scripts": _read_scripts(
+                    entry.get("scripts"), profile_dir, f"props.{name}"
+                ),
             }
             init_rc = entry.get("init_rc")
             if init_rc is not None:
@@ -348,6 +395,7 @@ def _legacy_components(
                 "source": "ims",
                 "properties": read_properties(ims, "ims"),
                 "restore": ims.get("restore", {}),
+                "boot_completed": ims.get("boot_completed", []),
             }
             init_rc = ims.get("init_rc")
             if isinstance(init_rc, str) and init_rc.strip():
@@ -375,6 +423,10 @@ def _legacy_components(
                 "source": "props",
                 "properties": read_properties(config, label),
                 "restore": config.get("restore", {}),
+                "boot_completed": config.get("boot_completed", []),
+                "scripts": _read_scripts(
+                    config.get("scripts"), profile_dir, label
+                ),
                 "init_rc": init_rc,
             }
             add(component)
@@ -385,7 +437,7 @@ def _legacy_components(
 def _check_component_conflicts(components: list[dict[str, Any]]) -> None:
     """Reject duplicate init scripts and property names across components."""
 
-    seen_rc: dict[str, str] = {}
+    seen_files: dict[str, str] = {}
     seen_props: dict[str, str] = {}
     for component in components:
         if component["type"] != "props":
@@ -394,12 +446,16 @@ def _check_component_conflicts(components: list[dict[str, Any]]) -> None:
         init_rc = str(
             component.get("init_rc") or init_rc_path(name)
         ).strip("/")
-        if init_rc in seen_rc:
-            raise GsiAdaptError(
-                f"duplicate props init_rc {init_rc!r} for {seen_rc[init_rc]!r} "
-                f"and {name!r}"
-            )
-        seen_rc[init_rc] = name
+        outputs = [init_rc] + [
+            script["relative"] for script in component.get("scripts", [])
+        ]
+        for relative in outputs:
+            if relative in seen_files:
+                raise GsiAdaptError(
+                    f"duplicate props output {relative!r} for "
+                    f"{seen_files[relative]!r} and {name!r}"
+                )
+            seen_files[relative] = name
         for key in component["properties"]:
             if key in seen_props:
                 raise GsiAdaptError(

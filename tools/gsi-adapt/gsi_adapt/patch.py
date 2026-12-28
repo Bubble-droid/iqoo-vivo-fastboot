@@ -22,10 +22,11 @@ def write_overrides(
     relative: str,
     output: Path,
     force: bool,
+    mode: int | None = None,
 ) -> WrittenFile:
     """Copy *source* into ``output/relative``."""
 
-    return write_bytes(source.read_bytes(), relative, output, force)
+    return write_bytes(source.read_bytes(), relative, output, force, mode)
 
 
 def write_bytes(
@@ -33,6 +34,7 @@ def write_bytes(
     relative: str,
     output: Path,
     force: bool,
+    mode: int | None = None,
 ) -> WrittenFile:
     """Write *data* into ``output/relative``."""
 
@@ -49,6 +51,8 @@ def write_bytes(
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".tmp")
     temporary.write_bytes(data)
+    if mode is not None:
+        os.chmod(temporary, mode)
     os.replace(temporary, target)
     return WrittenFile(
         logical=relative,

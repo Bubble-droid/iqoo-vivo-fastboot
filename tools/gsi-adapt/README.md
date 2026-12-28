@@ -21,7 +21,8 @@
     的默认启动条件。
 - `props`：在 `product/etc/init` 按分类各写一个 init 脚本，开机预设任意静态属性
   （如原厂 `ro.vivo.os.version=6.0`、IMS 的 `persist.dbg.*` 与 PHH 多摄开关），
-  供 vendor HAL 在初始化时读取。
+  供 vendor HAL 在初始化时读取；可选 `boot_completed` 在开机完成后执行命令，可选
+  `scripts` 把 profile 内的辅助脚本以 0755 发布到 overrides（例如预置 TrebleApp 偏好）。
 - `apk`：把指定来源的 APK 释放到 overrides 的指定目录。当前 `ims` 组件把高通 IMS 栈
   （`org.codeaurora.ims`）装进 `product/app`，并用 `props.ims` 预设 `persist.dbg.*`，
   让“4G Calling / VoLTE”开关一开机就在。APK 来源路径写在 profile 里，默认指向
@@ -143,6 +144,7 @@ overrides/
 │   └── io.github.<owner>.<project>.overlay.fod.<model>.apk
 ├── product/app/org.codeaurora.ims/
 │   └── org.codeaurora.ims.apk
+├── product/bin/gsi-adapt-camera-prefs.sh
 ├── product/etc/init/gsi-adapt-ims.rc
 ├── product/etc/init/gsi-adapt-camera.rc
 ├── product/etc/init/gsi-adapt-blur.rc
@@ -150,7 +152,9 @@ overrides/
 ```
 
 `product/etc/init` 下的脚本跟随 profile 的 `props` 组件分类：内置 profile 的 IMS、
-相机、模糊开关、通用原厂属性各生成一个 rc 文件，互不混写。
+相机、模糊开关、通用原厂属性各生成一个 rc 文件，互不混写。`props.camera` 的
+`scripts` 另发布 `product/bin/gsi-adapt-camera-prefs.sh`，供相机 rc 在
+`sys.boot_completed=1` 后调用。
 
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
 包名由 git 推导的 `<owner>.<project>` 与机型、功能段组成（可用
@@ -176,11 +180,13 @@ profiles/pd2172f-a16-crdroid/
 │   ├── power.json
 │   ├── display.json
 │   └── fod.json
-└── props/
-    ├── ims.json
-    ├── camera.json
-    ├── blur.json
-    └── stock.json
+├── props/
+│   ├── ims.json
+│   ├── camera.json
+│   ├── blur.json
+│   └── stock.json
+└── scripts/
+    └── camera-prefs.sh
 ```
 
 ```jsonc
@@ -219,6 +225,19 @@ profiles/pd2172f-a16-crdroid/
       "source": "props/camera.json",
       "restore": {            // 可选：属性被写成这些值时，用 on property 触发器改回目标值
         "persist.sys.phh.include_all_cameras": ["false"]
+      },
+      "boot_completed": [     // 可选：sys.boot_completed=1 后执行的 init exec 命令
+        {
+          "seclabel": "u:r:phhsu_daemon:s0", // 可选；写 user/group 时必填
+          "user": "root",                    // 可选
+          "args": [                          // 必填；首项为绝对路径
+            "/system/bin/phh-prop-handler.sh",
+            "persist.sys.phh.sf.background_blur"
+          ]
+        }
+      ],
+      "scripts": {            // 可选：overrides 内目标路径 -> profile 内脚本路径，输出 0755
+        "product/bin/gsi-adapt-camera-prefs.sh": "scripts/camera-prefs.sh"
       }
     },
     {
@@ -244,8 +263,9 @@ profiles/pd2172f-a16-crdroid/
 路径与校验规则：
 
 - `overlay` / `props` 的 `source` 必须相对 profile 目录且不能越出该目录，目标文件必须
-  是 JSON 对象；`apk` 的 `source` 相对仓库根（绝对路径也可），`target` 必须留在
-  overrides 目录内。
+  是 JSON 对象；`props` 的 `scripts` 源文件同样必须相对 profile 目录且不能越出，目标
+  路径必须留在 overrides 目录内，输出权限固定 0755；`apk` 的 `source` 相对仓库根
+  （绝对路径也可），`target` 必须留在 overrides 目录内。
 - `props` 组件名动态决定 init rc 落点：`product/etc/init/gsi-adapt-<name>.rc`，无需在
   profile 里硬编码；旧 profile 显式写的 `init_rc` 仍作为覆盖项兼容。
 - 同一 `(type, name)` 重复、未知 `type`、空分类、分类内嵌套对象、跨分类重复属性、重复
@@ -469,15 +489,24 @@ TrebleApp 的 “Request IMS network” **没有预设**：它是 SharedPreferen
 | `ro.telephony.default_network` | `33,33` | GSI `RILConstants` 读取默认网络模式（8+8 DSDS 的 NR+LTE 等全制式）；缺失时回退 0，已有订阅记录不会被自动改写 |
 | `persist.sys.phh.sf.background_blur` | `disabled` | 由 PHH `phh-prop-handler.sh` 应用为关闭全局窗口模糊（`supports_background_blur=0`、`disable_window_blurs=1`），避免 SurfaceFlinger 模糊合成拖慢 120Hz 动画 |
 
-PHH TrebleApp 启动时会按自己的 SharedPreferences 把
-`persist.sys.phh.include_all_cameras` 写成 `false`，因此 profile 额外用 `restore`
-生成 `on property:persist.sys.phh.include_all_cameras=false` 触发器，属性一被改写
-就立即 `setprop` 回 `true`；目标值本身不会触发，不构成循环。
+TrebleApp 的 “Expose Aux cameras” 勾选状态来自其 SharedPreferences
+`key_misc_multi_camera`，init 只写属性无法改变 UI；关闭该开关时
+`include_all_cameras=false`，但 init 写入的 `vendor.camera.aux.packagelist` 仍在，
+系统相机会把辅助摄像头逐个暴露成重复镜头。因此 `props.camera` 不再使用 `restore`
+强拉属性，而是在 `sys.boot_completed=1`（早于 `BOOT_COMPLETED` 广播拉起的
+TrebleApp Starter）执行 `product/bin/gsi-adapt-camera-prefs.sh`：偏好文件不存在或
+缺少该键时写入 `true`，已有值保持不变（尊重用户手动关闭），并修正属主、权限与
+SELinux 标签。TrebleApp 启动后读到 `true`，自己设置属性、保持 UI 勾选，系统相机
+走逻辑多摄。
 
 TrebleApp 也可能按 `key_display_sf_blur_algorithm` 偏好把
 `persist.sys.phh.sf.background_blur` 写成启用算法，因此 `props.blur` 对
 `gaussian` / `kawase` / `kawase2` / `kawase2_fix_aliasing` 各生成一个 `restore`
-触发器，写回 `disabled`；如需在设备上重新启用全局模糊，应从 profile 删除
+触发器，写回 `disabled`。`phh-prop-handler.sh` 在开机早期会被属性触发器调用，
+此时 SettingsProvider 可能尚未就绪，导致 `settings put global
+disable_window_blurs 1` 失败；因此 `props.blur` 另配 `boot_completed`，在
+`sys.boot_completed=1` 后以 `u:r:phhsu_daemon:s0 root` 重新执行同一 handler，
+确保全局窗口模糊开关最终生效。如需在设备上重新启用全局模糊，应从 profile 删除
 `props.blur` 组件后重新构建 overrides。
 
 回滚：从 profile 删除对应 `props` 组件或属性，重新构建 overrides。

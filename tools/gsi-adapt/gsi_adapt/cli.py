@@ -519,6 +519,7 @@ def _plan_files(
             "target": str(args.output / item["relative"]),
             "text": item["text"],
             "path": item["path"],
+            "mode": item.get("mode"),
         }
         for item in built["outputs"]
     ]
@@ -590,10 +591,15 @@ def _write_files(plan: dict[str, Any], args: argparse.Namespace) -> list[dict[st
                 item["relative"],
                 args.output,
                 args.force,
+                item.get("mode"),
             )
         else:
             record = write_overrides(
-                item["path"], item["relative"], args.output, args.force
+                item["path"],
+                item["relative"],
+                args.output,
+                args.force,
+                item.get("mode"),
             )
         written.append(
             {

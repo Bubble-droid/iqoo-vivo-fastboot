@@ -694,6 +694,87 @@ class ProfileTest(unittest.TestCase):
             component(profile, "props", "camera")["properties"], {"ro.a": "1"}
         )
 
+    def test_profile_resolves_props_scripts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "props").mkdir()
+            (root / "scripts").mkdir()
+            (root / "props" / "camera.json").write_text(
+                json.dumps({"ro.a": "1"}), encoding="utf-8"
+            )
+            helper = root / "scripts" / "helper.sh"
+            helper.write_text("#!/system/bin/sh\n", encoding="utf-8")
+            (root / "profile.json").write_text(
+                json.dumps(
+                    {
+                        "name": "script-ref",
+                        "components": [
+                            {
+                                "type": "props",
+                                "name": "camera",
+                                "source": "props/camera.json",
+                                "scripts": {
+                                    "product/bin/helper.sh": "scripts/helper.sh"
+                                },
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            profile, _ = load_profile(root)
+        scripts = component(profile, "props", "camera")["scripts"]
+        self.assertEqual(
+            scripts,
+            [
+                {
+                    "relative": "product/bin/helper.sh",
+                    "path": str(helper.resolve()),
+                    "mode": 0o755,
+                }
+            ],
+        )
+
+    def test_profile_rejects_bad_props_scripts(self) -> None:
+        cases = [
+            "x.sh",
+            {},
+            [],
+            {"product/bin/x.sh": "missing.sh"},
+            {"product/bin/x.sh": "../escape.sh"},
+            {"product/bin/x.sh": "/etc/passwd"},
+            {"../x.sh": "helper.sh"},
+            {"product/etc/init/gsi-adapt-camera.rc": "helper.sh"},
+        ]
+        for scripts in cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "props").mkdir()
+                (root / "props" / "camera.json").write_text(
+                    json.dumps({"ro.a": "1"}), encoding="utf-8"
+                )
+                (root / "helper.sh").write_text(
+                    "#!/system/bin/sh\n", encoding="utf-8"
+                )
+                (root / "profile.json").write_text(
+                    json.dumps(
+                        {
+                            "name": "bad-script",
+                            "components": [
+                                {
+                                    "type": "props",
+                                    "name": "camera",
+                                    "source": "props/camera.json",
+                                    "scripts": scripts,
+                                }
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(GsiAdaptError, msg=repr(scripts)):
+                    load_profile(root)
+
     def test_profile_resolves_resource_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -865,7 +946,7 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(len(errors), 2)
 
     def test_profile_has_categorized_properties(self) -> None:
-        profile, _ = load_profile("pd2172f-a16-crdroid")
+        profile, directory = load_profile("pd2172f-a16-crdroid")
         props = {
             item["name"]: item
             for item in profile["components"]
@@ -1017,9 +1098,30 @@ class ProfileTest(unittest.TestCase):
             "ro.vivo.lte.voice.type",
         ):
             self.assertNotIn(key, stock)
+        self.assertEqual(props["camera"]["restore"], {})
         self.assertEqual(
-            props["camera"]["restore"],
-            {"persist.sys.phh.include_all_cameras": ["false"]},
+            props["camera"]["boot_completed"],
+            [
+                {
+                    "seclabel": "u:r:phhsu_daemon:s0",
+                    "user": "root",
+                    "args": [
+                        "/product/bin/gsi-adapt-camera-prefs.sh",
+                    ],
+                }
+            ],
+        )
+        self.assertEqual(
+            props["camera"]["scripts"],
+            [
+                {
+                    "relative": "product/bin/gsi-adapt-camera-prefs.sh",
+                    "path": str(
+                        directory / "scripts" / "camera-prefs.sh"
+                    ),
+                    "mode": 0o755,
+                }
+            ],
         )
         self.assertEqual(
             props["blur"]["properties"],
@@ -1037,6 +1139,19 @@ class ProfileTest(unittest.TestCase):
             },
         )
         self.assertEqual(props["stock"]["restore"], {})
+        self.assertEqual(
+            props["blur"]["boot_completed"],
+            [
+                {
+                    "seclabel": "u:r:phhsu_daemon:s0",
+                    "user": "root",
+                    "args": [
+                        "/system/bin/phh-prop-handler.sh",
+                        "persist.sys.phh.sf.background_blur",
+                    ],
+                }
+            ],
+        )
 
     def test_profile_rejects_other_gsi(self) -> None:
         profile, _ = load_profile("pd2172f-a16-crdroid")
@@ -1100,6 +1215,14 @@ class OverridesTest(unittest.TestCase):
             with self.assertRaises(GsiAdaptError):
                 write_bytes(b"other\n", relative, output, force=False)
             write_bytes(b"other\n", relative, output, force=True)
+
+    def test_write_bytes_sets_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "overrides"
+            relative = "product/bin/gsi-adapt-camera-prefs.sh"
+            write_bytes(b"#!/system/bin/sh\n", relative, output, False, 0o755)
+            mode = (output / relative).stat().st_mode & 0o777
+            self.assertEqual(mode, 0o755)
 
 
 class ApkTest(unittest.TestCase):
@@ -1278,6 +1401,58 @@ class PropsTest(unittest.TestCase):
         with self.assertRaises(GsiAdaptError):
             render_props_rc({"properties": {"camera": {}}})
 
+    def test_render_rc_runs_boot_completed_commands(self) -> None:
+        text = render_props_rc(
+            {
+                "properties": {
+                    "persist.sys.phh.sf.background_blur": "disabled"
+                },
+                "boot_completed": [
+                    {
+                        "seclabel": "u:r:phhsu_daemon:s0",
+                        "user": "root",
+                        "args": [
+                            "/system/bin/phh-prop-handler.sh",
+                            "persist.sys.phh.sf.background_blur",
+                        ],
+                    },
+                    {"args": ["/system/bin/true"]},
+                ],
+            }
+        )
+        self.assertIn(
+            "on property:sys.boot_completed=1\n"
+            "    exec u:r:phhsu_daemon:s0 root -- "
+            "/system/bin/phh-prop-handler.sh "
+            "persist.sys.phh.sf.background_blur\n"
+            "    exec -- /system/bin/true\n",
+            text,
+        )
+
+    def test_boot_completed_rejects_bad_entries(self) -> None:
+        base = {"properties": {"ro.a": "1"}}
+        bad_actions = [
+            "x",
+            [{}],
+            [{"args": []}],
+            [{"args": ["relative/path"]}],
+            [{"args": [""]}],
+            [{"args": ["/bin/sh\n"]}],
+            [{"args": ["/bin/sh"], "extra": "x"}],
+            [{"args": ["/bin/sh"], "user": "root"}],
+            [
+                {
+                    "args": ["/bin/sh"],
+                    "seclabel": "u:r:x:s0",
+                    "group": "root",
+                }
+            ],
+            [{"args": ["/bin/sh"], "seclabel": "bad label"}],
+        ]
+        for action in bad_actions:
+            with self.assertRaises(GsiAdaptError, msg=repr(action)):
+                render_props_rc({**base, "boot_completed": action})
+
     def test_restore_rejects_bad_entries(self) -> None:
         base = {
             "properties": {
@@ -1439,6 +1614,32 @@ class PropsTest(unittest.TestCase):
             {change.key for change in result["changes"]},
             {"ro.vivo.os.version", "persist.sys.phh.include_all_cameras"},
         )
+
+    def test_plan_component_copies_scripts_with_mode(self) -> None:
+        component = {
+            "type": "props",
+            "name": "camera",
+            "properties": {"ro.a": "1"},
+            "scripts": [
+                {
+                    "relative": "product/bin/helper.sh",
+                    "path": "/tmp/helper.sh",
+                    "mode": 0o755,
+                }
+            ],
+        }
+        result = plan_props_component(component, {})
+        self.assertEqual(
+            [item["relative"] for item in result["outputs"]],
+            [
+                "product/etc/init/gsi-adapt-camera.rc",
+                "product/bin/helper.sh",
+            ],
+        )
+        script = result["outputs"][1]
+        self.assertIsNone(script["text"])
+        self.assertEqual(script["path"], Path("/tmp/helper.sh"))
+        self.assertEqual(script["mode"], 0o755)
 
     def test_diff_component_reports_only_changed_properties(self) -> None:
         component = {
@@ -1721,11 +1922,30 @@ class CliTest(unittest.TestCase):
                 'setprop ro.vivo.product.release.name "iQOO 9 Pro"', camera
             )
             self.assertIn(
+                "on property:sys.boot_completed=1\n"
+                "    exec u:r:phhsu_daemon:s0 root -- "
+                "/product/bin/gsi-adapt-camera-prefs.sh\n",
+                camera,
+            )
+            self.assertNotIn(
                 "on property:persist.sys.phh.include_all_cameras=false",
                 camera,
             )
+            script = output / "product/bin/gsi-adapt-camera-prefs.sh"
+            self.assertTrue(script.is_file())
+            self.assertTrue(script.stat().st_mode & 0o111)
+            self.assertIn(
+                "key_misc_multi_camera", script.read_text(encoding="utf-8")
+            )
             self.assertIn(
                 "setprop persist.sys.phh.sf.background_blur disabled", blur
+            )
+            self.assertIn(
+                "on property:sys.boot_completed=1\n"
+                "    exec u:r:phhsu_daemon:s0 root -- "
+                "/system/bin/phh-prop-handler.sh "
+                "persist.sys.phh.sf.background_blur\n",
+                blur,
             )
             for value in (
                 "gaussian",

@@ -100,3 +100,44 @@ TrebleApp 确认：
   `0.6x / 1.0x / 2.6x` 三后摄。
 - 主要提交：`9379704`（新增 props 域与 profile）、`1a0f2dd`（运行时属性覆盖
   restore 触发器）、`fb96ae3`（JDK 24+ apksigner native-access 修复）。
+
+## 2026-12-29：移除 restore，开机预置 TrebleApp 多摄偏好
+
+### 现象与根因
+
+- 现象：Treble Settings UI 的 “Expose Aux cameras” 未默认勾选；关闭时系统相机出现大量重复后置镜头（0.7/1/2.4 重复），开启后只有正常 3 个。
+- UI 勾选状态来自 TrebleApp SharedPreferences 的 `key_misc_multi_camera`，init 只写属性无法改变 UI；偏好文件为 `/data/data/me.phh.treble.app/shared_prefs/me.phh.treble.app_preferences.xml`。
+- 关闭时 `include_all_cameras=false`，但 init 写入的 `vendor.camera.aux.packagelist` 仍在，辅助摄像头被逐个暴露；开启时 `include_all_cameras=true`，TrebleApp 尝试把 aux packagelist 设为 `nothing`，系统相机走逻辑多摄。
+- TrebleApp `EntryService` 由 `BOOT_COMPLETED` 广播启动（`Starter` 进程在广播后约 5–7s 启动）；`Misc.startup` 重放 `key_misc_multi_camera`，`spListener` 写 `persist.sys.phh.include_all_cameras`，value=true 时尝试把 `vendor.camera.aux.packagelist` / `camera.aux.packagelist` 设为 `nothing` 并 `ctl.restart` cameraserver/provider。`system_app` 写 vendor 属性会被 SELinux 拒绝，但 `camera.aux.packagelist=nothing` 生效。
+
+### 方案与实现
+
+- 去掉 `props.camera` 的 `restore` 触发器（不再强拉属性）。
+- 在 `sys.boot_completed=1`（早于 `BOOT_COMPLETED` 广播触发的 TrebleApp Starter）由 init exec 执行脚本预置偏好：仅当偏好文件缺失或缺少 `key_misc_multi_camera` 时写入 `true`，已有值保持不变（尊重用户手动关闭）；owner/mode/SELinux 标签对齐 `1000:1000`、`0660`、`system_app_data_file`。
+- TrebleApp 启动后读到 `true`，自己设置属性并保持 UI 勾选，系统相机走逻辑多摄。
+- 脚本随 `props.camera` 组件通过新增的可选 `scripts` 映射发布到 overrides（`product/bin/gsi-adapt-camera-prefs.sh`，0755），随 `--domain props`/`--domain camera` 一起构建。
+- 代码：
+  - `tools/gsi-adapt/gsi_adapt/props.py`：`plan_component()` 支持 `scripts` 输出（路径、0755 mode）。
+  - `tools/gsi-adapt/gsi_adapt/profile.py`：`props` 组件支持可选 `scripts` 映射（overrides 内目标路径 -> profile 内脚本路径），校验路径不越出 profile/overrides，拒绝重复输出路径；兼容旧布局。
+  - `tools/gsi-adapt/gsi_adapt/patch.py`、`gsi_adapt/cli.py`：写入文件时支持指定权限位（脚本 0755）。
+  - `tools/gsi-adapt/profiles/pd2172f-a16-crdroid/profile.json`：`props.camera` 移除 `restore`，新增 `boot_completed` 调用 `/product/bin/gsi-adapt-camera-prefs.sh` 与 `scripts` 映射。
+  - 新增 `tools/gsi-adapt/profiles/pd2172f-a16-crdroid/scripts/camera-prefs.sh`；更新 `tools/gsi-adapt/README.md` 与 `tools/gsi-adapt/tests/test_gsi_adapt.py`。
+- 设备事实：`/product` 是指向 `/system/product` 的符号链接，system 分区为只读 EROFS，不能直接 remount 写入；偏好文件 owner `1000:1000`（system:system）、mode 0660、SELinux `u:object_r:system_app_data_file:s0`，`shared_prefs` 目录 owner `1000:1000`、mode 0771、同一标签；`phhsu_daemon` 为 permissive 域（dmesg 中 `permissive=1`），可读/写 app 私有目录，可执行 `system_file` 与 `shell_exec`，`chown`/`chmod`/`chcon` 可用；`/product/bin` 为 `system_file` 0751。
+
+### 验证记录
+
+- 单测：`python3 -m unittest discover -s tools/gsi-adapt/tests` 98 项通过。
+- 构建：`build --domain props` 生成：
+  - `product/etc/init/gsi-adapt-camera.rc`：2237 字节，sha256 `14f1b62d7160b9a38a29b113c3997d6f7a90bd37953dc14c90ca16bb66759726`。
+  - `product/bin/gsi-adapt-camera-prefs.sh`：1129 字节，mode 0755，sha256 `0d40c490889599eeaf811808f0522b15edd2a7d4ed63f91863095a903ba719a1`。
+- 本地脚本测试：缺键插入、已有 false 保留、文件缺失新建三种情况输出均正确。
+- 设备侧临时 KernelSU 模块验证：
+  - 模块挂载新 rc/脚本后重启，发现 KernelSU 临时模块挂载发生在 init 解析 rc 之后，开机仍执行旧 rc（日志触发旧 `camera.rc:40` 的 restore），新 `boot_completed` exec 未在开机触发；已向用户说明并取得同意接受当前验证、跳过设备侧开机触发复现。
+  - 手动以 `u:r:phhsu_daemon:s0` 执行新脚本：缺失键被补为 `true`，owner 1000:1000、0660、`system_app_data_file` 正确。
+  - 重启后 TrebleApp 读到偏好 `true`，日志显示设置 `include_all_cameras=true` 与 `camera.aux.packagelist=nothing`，`dumpsys media.camera` 为 5 个设备；`vendor.camera.aux.packagelist` 仍为原厂列表（`system_app` 写入被 SELinux 拒绝）。
+  - 清理：删除临时模块与暂存目录，恢复偏好备份（`key_misc_multi_camera=false`），重启后确认旧 rc（2235 字节）、偏好 false，设备回到验证前状态（25 个设备）。
+
+### 结论与回滚
+
+- 下次刷入包含新 overrides 的镜像后，开机 `sys.boot_completed=1` 会执行 `props.camera` 的 exec；可通过 Treble Settings “Expose Aux cameras” 勾选状态、`persist.sys.phh.include_all_cameras=true`、`camera.aux.packagelist=nothing` 与 `dumpsys media.camera` 设备数确认。
+- 回滚：从 profile 删除 `props.camera` 的 `scripts`/`boot_completed` 或整个组件后重新构建 overrides。

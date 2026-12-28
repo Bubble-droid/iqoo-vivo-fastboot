@@ -14,10 +14,15 @@ Some properties are later rewritten by user-space apps (for example TrebleApp
 writes ``persist.sys.phh.include_all_cameras=false`` from its preferences at
 boot).  An optional per-category ``restore`` map adds property triggers that
 set the configured target value again whenever a listed value is observed.
+An optional ``boot_completed`` list adds ``exec`` commands that run once
+``sys.boot_completed=1``, after system services such as SettingsProvider are
+ready.  An optional ``scripts`` map copies profile-local executable helper
+scripts into the overrides tree.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from .changes import Change
@@ -236,6 +241,75 @@ def read_restore(
     return result
 
 
+def read_boot_completed(
+    section: dict[str, Any], label: str
+) -> list[dict[str, Any]]:
+    """Validate the optional ``boot_completed`` exec command list."""
+
+    actions = section.get("boot_completed", [])
+    if not isinstance(actions, list):
+        raise GsiAdaptError(
+            f"{label} profile `boot_completed` must be a list"
+        )
+    result: list[dict[str, Any]] = []
+    allowed = {"seclabel", "user", "group", "args"}
+    for index, entry in enumerate(actions):
+        item_label = f"{label} boot_completed[{index}]"
+        if not isinstance(entry, dict):
+            raise GsiAdaptError(f"{item_label} must be an object")
+        unknown = sorted(set(entry) - allowed)
+        if unknown:
+            raise GsiAdaptError(
+                f"{item_label} has unknown field(s): {', '.join(unknown)}"
+            )
+        args = entry.get("args")
+        if not isinstance(args, list) or not args:
+            raise GsiAdaptError(
+                f"{item_label} needs a non-empty `args` list"
+            )
+        clean_args: list[str] = []
+        for arg in args:
+            if not isinstance(arg, str) or not arg:
+                raise GsiAdaptError(
+                    f"{item_label} `args` entries must be non-empty strings"
+                )
+            if "\n" in arg or "\r" in arg:
+                raise GsiAdaptError(
+                    f"{item_label} `args` entries must not contain newlines"
+                )
+            clean_args.append(arg)
+        if not clean_args[0].startswith("/"):
+            raise GsiAdaptError(
+                f"{item_label} command must be an absolute path: "
+                f"{clean_args[0]!r}"
+            )
+        action: dict[str, Any] = {"args": clean_args}
+        for field in ("seclabel", "user", "group"):
+            value = entry.get(field)
+            if value is None:
+                continue
+            if (
+                not isinstance(value, str)
+                or not value
+                or any(char.isspace() for char in value)
+            ):
+                raise GsiAdaptError(
+                    f"{item_label} `{field}` must be a non-empty string "
+                    "without whitespace"
+                )
+            action[field] = value
+        if ("user" in action or "group" in action) and "seclabel" not in action:
+            raise GsiAdaptError(
+                f"{item_label} `user`/`group` require `seclabel`"
+            )
+        if "group" in action and "user" not in action:
+            raise GsiAdaptError(
+                f"{item_label} `group` requires `user`"
+            )
+        result.append(action)
+    return result
+
+
 def _format_init_arg(value: str) -> str:
     """Format *value* as a single argument of an init ``.rc`` command.
 
@@ -287,6 +361,17 @@ def render_init_rc(
                 f"    setprop {key} {_format_init_arg(props[key])}",
             ]
         )
+    actions = read_boot_completed(section, label)
+    if actions:
+        lines.extend(["", "on property:sys.boot_completed=1"])
+        for action in actions:
+            parts = ["exec"]
+            for field in ("seclabel", "user", "group"):
+                if field in action:
+                    parts.append(action[field])
+            parts.append("--")
+            parts.extend(_format_init_arg(arg) for arg in action["args"])
+            lines.append("    " + " ".join(parts))
     return "\n".join(lines) + "\n"
 
 
@@ -344,14 +429,24 @@ def plan_component(
     init_rc = str(
         component.get("init_rc") or init_rc_path(component["name"])
     ).strip("/")
-    return {
-        "outputs": [
+    outputs: list[dict[str, Any]] = [
+        {
+            "relative": init_rc,
+            "path": None,
+            "text": render_init_rc(component, _RC_HEADER, label),
+        }
+    ]
+    for script in component.get("scripts", []):
+        outputs.append(
             {
-                "relative": init_rc,
-                "path": None,
-                "text": render_init_rc(component, _RC_HEADER, label),
+                "relative": script["relative"],
+                "path": Path(script["path"]),
+                "text": None,
+                "mode": script.get("mode", 0o755),
             }
-        ],
+        )
+    return {
+        "outputs": outputs,
         "changes": diff_init_properties(props, component, label),
         "warnings": [],
     }

@@ -399,3 +399,32 @@
   - `modules/xposed/pd2172f/shade/` 包含 `ShadeFix.java`（清理测试用 `applyBlur` hook 与调试输出，保留 SystemUI 缓存与 Launcher `pref_blur_depth` 强制 0）、`build.sh`、`module.prop`、`README.md`。
   - `modules/README.md` 增加 `shade` 条目；根 `README.md` / `README.en.md` 模块说明同步加入通知栏/桌面流畅度。
   - 最终 APK 重新构建后安装到设备，功能 hook 已由最终运行验证。
+
+## 2026-12-29：构建期开机重跑模糊 handler（gsi-adapt boot_completed）
+
+### 根因
+
+- 设备已刷入旧版 `product/etc/init/gsi-adapt-blur.rc`（742 字节），`persist.sys.phh.sf.background_blur=disabled`、`ro.surface_flinger.supports_background_blur=0` 均生效，但 `settings get global disable_window_blurs` 仍为 `0`，`dumpsys window` 显示 `mBlurEnabled=true`。
+- PHH `phh-prop-handler.sh` 的 `disabled` 分支需要执行 `settings put global disable_window_blurs 1`；该脚本在开机早期（约 12–14s）由属性触发器调用，早于 SettingsProvider 就绪（`sys.boot_completed=1` 约在 27s 之后），写入失败且之后没有重触发。
+- `CrossWindowBlurListeners.CROSS_WINDOW_BLUR_SUPPORTED` 为进程内 static final，读取 `ro.surface_flinger.supports_background_blur`；早期值或缓存也会影响 `BlurController.mBlurEnabled`。
+
+### 方案与实现
+
+- 扩展 `tools/gsi-adapt` 的 `props` 组件：支持可选 `boot_completed` 列表，生成 `on property:sys.boot_completed=1` 的 init `exec` 命令（支持可选 `seclabel` / `user` / `group` 与 `args`）。
+- 在 `pd2172f-a16-crdroid` profile 的 `props.blur` 组件配置 `boot_completed`：以 `u:r:phhsu_daemon:s0 root` 在 boot_completed 后重跑 `/system/bin/phh-prop-handler.sh persist.sys.phh.sf.background_blur`，复用 PHH 原有 disabled 分支写 `disable_window_blurs=1`、`supports_background_blur=0`、删除 `debug.renderengine.blur_algorithm`。
+- 代码：`tools/gsi-adapt/gsi_adapt/props.py` 新增 `read_boot_completed()`、`render_init_rc()` 生成与校验；`gsi_adapt/profile.py` 透传 `boot_completed`；`profiles/pd2172f-a16-crdroid/profile.json` 配置 `props.blur`；同步更新 `tools/gsi-adapt/README.md` 与单测。
+- 设备 init 顺序：`init.rc` 在 `post-fs-data` 中先 `load_persist_props` 再 `trigger load_persist_props_action`；`on boot` 执行 `class_start hal`/`core`；`on nonencrypted` 执行 `class_start main`。
+
+### 验证记录
+
+- 单测：`python3 -m unittest discover -s tools/gsi-adapt/tests` 98 项通过。
+- 构建：`build --domain props` 生成 `product/etc/init/gsi-adapt-blur.rc`：880 字节，sha256 `7374b9d6c561c8dcc25bfae7197282b9656f8c6318e84dd01611fb45a7e3797e`。
+- 设备侧临时 KernelSU 模块验证：模块挂载新 rc/脚本后重启，发现 KernelSU 临时模块挂载发生在 init 解析 rc 之后，开机仍执行旧 rc（日志触发旧 `camera.rc:40` 的 restore），新 `boot_completed` exec 未在开机触发；已向用户说明并取得同意接受当前验证、跳过设备侧开机触发复现。
+- 手动以 `u:r:phhsu_daemon:s0` 执行 handler：`disable_window_blurs=1`、`supports_background_blur=0`、`debug.renderengine.blur_algorithm` 为空、`mBlurEnabled=false`。
+- 重启后模糊设置保持 1、`mBlurEnabled=false`。
+- 清理：删除临时模块与暂存目录，恢复 `disable_window_blurs=0`，重启后确认旧 rc（742 字节）、模糊设置 0、`mBlurEnabled=true`，设备回到验证前状态。
+
+### 结论与回滚
+
+- 下次刷入包含新 overrides 的镜像后，开机 `sys.boot_completed=1` 会执行 `props.blur` 的 exec；可通过 `disable_window_blurs=1` 与 `mBlurEnabled=false` 确认。
+- 回滚：从 profile 删除 `props.blur` 的 `boot_completed` 或整个组件后重新构建 overrides。
