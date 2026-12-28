@@ -37,8 +37,9 @@ Launcher3 的 `pref_blur_depth`（设置项 "Background blur depth"，默认 30�
   为推荐且固定作用域）。
 - 全局背景模糊需关闭：`persist.sys.phh.sf.background_blur=disabled`（TrebleApp 的
   Display blur algorithm 选 disabled），使 `mBlurEnabled=false`、
-  `settings global disable_window_blurs=1`。SystemUI 通知栏 / QS 的模糊在 120Hz 下
-  仍超出帧预算。
+  `settings global disable_window_blurs=1`。该属性为 `persist.*` 属性，由
+  `phh-prop-handler.sh` 在开机时自动应用；模块本身不修改该属性。SystemUI
+  通知栏 / QS 的模糊在 120Hz 下仍超出帧预算。
 
 ## 构建与安装
 
@@ -63,14 +64,15 @@ hook 类，签名复用 gsi-adapt 的 `~/.config/iqoo-vivo-fastboot/gsi-adapt.p1
 
 ## 验证
 
-1. `adb logcat -s ShadeFix`：SystemUI 启动后出现
-   `hooked Settings$System.getStringForUser(statusbar_colored_icons) cache TTL=1000ms`；
-   Launcher 启动后出现 `forced Launcher pref_blur_depth=0`。
-2. 通知栏 / QS 展开 / 收起动画：`dumpsys gfxinfo com.android.systemui` 帧统计中
-   Janky 明显下降；`atrace` 中 SystemUI 主线程不再有每帧多次 `IContentProvider`
-   同步调用。
-3. 应用抽屉 / 最近任务 / 上滑返回桌面：`dumpsys gfxinfo com.android.launcher3`
-   帧统计中 Janky 明显下降，且 SF 中不再出现 Launcher 的全屏模糊层。
+1. Vector 中确认模块已启用且作用域包含 `com.android.systemui/0` 与
+   `com.android.launcher3/0`；Vector 日志中可见模块在 SystemUI 与 Launcher 进程中
+   加载（模块的 INFO 级日志会被 Vector 静默，不必依赖 `adb logcat -s ShadeFix`）。
+2. 通知栏 / QS 展开 / 收起动画：`atrace`（`binder_driver aidl`）中
+   `code=0x15` / `IContentProvider::#21::server` 的同步调用明显下降，不再每帧多次；
+   `dumpsys gfxinfo com.android.systemui` 帧统计中 Janky 明显下降。
+3. 应用抽屉 / 最近任务 / 上滑返回桌面：Launcher 设置文件中的 `pref_blur_depth`
+   可保持原值，`dumpsys gfxinfo com.android.launcher3` 帧统计中 Janky 明显下降，
+   且不再出现 Launcher 的全屏模糊层。
 4. `settings get system statusbar_colored_icons` 改变后 1 秒内状态栏图标着色仍跟随。
 
 ## 回滚
