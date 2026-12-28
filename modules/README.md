@@ -10,6 +10,7 @@
 | [brightness](xposed/pd2172f/brightness/README.md) | Xposed | 修复自动亮度曲线与手动调节 | [README](xposed/pd2172f/brightness/README.md) |
 | [battery](xposed/pd2172f/battery/README.md) | Xposed | 修复双电芯电池容量显示 | [README](xposed/pd2172f/battery/README.md) |
 | [doze](xposed/pd2172f/doze/README.md) | Xposed | 熄屏短时显示指纹图标与 AOD | [README](xposed/pd2172f/doze/README.md) |
+| [shade](xposed/pd2172f/shade/README.md) | Xposed | 缓存 SystemUI 状态栏设置读取并关闭 Launcher 全屏模糊 | [README](xposed/pd2172f/shade/README.md) |
 
 共享构建辅助位于 [`common/`](common/)；各模块的构建脚本见对应目录的 `build.sh`，
 `./dev/build-modules.sh` 会自动扫描并构建所有模块。

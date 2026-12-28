@@ -31,3 +31,4 @@
 | [PD2172F GSI 原厂相机移植（放弃）](stock-camera/notes.md) | 2026-12-23 | 多轮移植原厂相机后放弃，清理移植产物并保留 AGC 三摄基线 |
 | [PD2172F GSI 熄屏指纹图标、双击亮屏与 AOD 行为修复](aod-udfps/notes.md) | 2026-12-27 | overlay + DozeFix Xposed 模块 + udfps daemon 手势模式实现熄屏运动触发短显与 AOD 静默全黑 |
 | [PD2172F GSI 熄屏指纹图标/AOD 亮度修复](fod-brightness/notes.md) | 2026-12-27 | display overlay 支持 float dimen 并抬高 config_screenBrightnessDozeFloat，修复熄屏指纹/AOD 亮度过低 |
+| [PD2172F GSI 通知栏/QS 与 Launcher 流畅度优化（禁用模糊 + ShadeFix）](pd2172f-smoothness/notes.md) | 2026-12-28 | 定位 SystemUI 每帧 SettingsProvider binder 根因与 Launcher 模糊开销，新增 ShadeFix Xposed 模块并固化禁用模糊配置 |

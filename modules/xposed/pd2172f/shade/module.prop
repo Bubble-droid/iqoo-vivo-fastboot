@@ -1,0 +1,6 @@
+id=pd2172f_shade_fix
+name=PD2172F Shade & Launcher Smoothness Fix
+version=0.1.0
+versionCode=1
+author=<owner>
+description=Smooths SystemUI shade/QS and Launcher drawer/recents by caching status bar icon setting and disabling Launcher blur.
