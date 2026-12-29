@@ -27,7 +27,7 @@ indent_style = space
 indent_size = 2
 max_line_length = off
 
-[*.{json,yml,yaml}]
+[*.json]
 indent_size = 2
 max_line_length = off
 
@@ -35,22 +35,13 @@ max_line_length = off
 indent_size = 2
 max_line_length = off
 
-[*.{md,markdown}]
+[*.md]
 trim_trailing_whitespace = false
 max_line_length = off
 
-[*.{txt,html}]
-max_line_length = off
-
-[{Makefile, GNUmakefile, *.mk}]
-indent_style = tab
-
-[*.go]
-indent_style = tab
-
-# Repo-wide `* text=auto eol=lf` forces LF even for Windows scripts.
-[*.{bat,cmd}]
-end_of_line = lf
+# Windows scripts use CRLF; `.gitattributes` keeps them normalized on checkout.
+[*.{cmd,ps1}]
+end_of_line = crlf
 
 # Android/upstream overlay files: tabs and long single-line values.
 [*.xml]
