@@ -16,11 +16,17 @@
 # OTA, GSI or font differ. Every value can be overridden from the environment;
 # a matching ota2fastboot option on the command line still wins.
 #
-#   ./dev/build-device.sh                 # full build
+#   ./dev/build-device.sh                 # full build (GAPPS GSI)
 #   ./dev/build-device.sh --dry-run       # preview, write nothing
 #   ./dev/build-device.sh --help          # ota2fastboot help
 #   ./dev/build-device.sh --skip gsi-adapt,recovery-patch
 #   ./dev/build-device.sh --skip prepare-inputs --skip recovery-patch
+#   ./dev/build-device.sh --gsi-variant VANILLA
+#
+# --gsi-variant accepts GAPPS or VANILLA (default GAPPS; also GSI_VARIANT).
+# It selects the default GSI filename unless GSI_IMAGE is set explicitly, is
+# passed to dev/prepare-inputs.sh, and is removed before forwarding args to
+# ota2fastboot.
 #
 # --skip names a step to leave out this run. Repeat it or use a comma-separated
 # list. Available steps: prepare-inputs, gsi-adapt, recovery-patch, boot-patch.
@@ -52,7 +58,8 @@ if [[ ! -e "$ANDROID_INPUT_DIR" && -e .android ]]; then
 fi
 OTA_DIR="${OTA_DIR:-$ANDROID_INPUT_DIR/firmwares/update-full}"
 GSI_DIR="${GSI_DIR:-$ANDROID_INPUT_DIR/gsi}"
-GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/cr-droid/crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img}"
+# GSI_IMAGE and the default OUTPUT_DIR depend on --gsi-variant; resolved after
+# argument parsing below.
 
 INPUT_DIR="${INPUT_DIR:-${RESOURCES_DIR:-build/input}}"
 ADAPT_DIR="$INPUT_DIR/gsi-adapt"
@@ -64,7 +71,6 @@ BOOT_DIR="$INPUT_DIR/boot-patch"
 OVERRIDES_DIR="${OVERRIDES_DIR:-$INPUT_DIR/overrides}"
 
 OTA_PACKAGE="${OTA_PACKAGE:-$OTA_DIR/$PACKAGE_NAME-update-full}"
-OUTPUT_DIR="${OUTPUT_DIR:-./build/out/fastboot/$PACKAGE_NAME-crdroid-13.1-gsi-gapps-fastboot}"
 
 # Deliverables meant for manual installation or flashing live under build/out.
 RECOVERY_OUTPUT_DIR="${RECOVERY_OUTPUT_DIR:-./build/out/patches/recovery-patch}"
@@ -116,20 +122,55 @@ for arg in "$@"; do
   esac
 done
 
-# --skip takes a value; collect it separately so it is not mistaken for the
-# positional OTA directory. Both repeated flags and comma lists are accepted.
+# --skip and --gsi-variant take values; collect them separately so their values
+# are not mistaken for the positional OTA directory. Both repeated flags and
+# comma lists are accepted for --skip.
 skip_values=()
+gsi_variant_values=()
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
-  if [[ "${args[i]}" == "--skip" ]]; then
+  case "${args[i]}" in
+  --skip)
     ((i + 1 < ${#args[@]})) || die "--skip needs a step name"
     skip_values+=("${args[i + 1]}")
-  fi
+    i=$((i + 1))
+    ;;
+  --gsi-variant)
+    ((i + 1 < ${#args[@]})) || die "--gsi-variant needs GAPPS or VANILLA"
+    gsi_variant_values+=("${args[i + 1]}")
+    i=$((i + 1))
+    ;;
+  --gsi-variant=*) gsi_variant_values+=("${args[i]#*=}") ;;
+  esac
 done
 for value in "${skip_values[@]}"; do
   SKIP_LIST="${SKIP_LIST:+${SKIP_LIST},}${value}"
 done
 SKIP_LIST="${SKIP_STEPS:-}${SKIP_LIST:+,${SKIP_LIST}}"
+
+normalize_gsi_variant() {
+  local value
+  value="$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+  case "$value" in
+  GAPPS | VANILLA)
+    printf '%s\n' "$value"
+    return 0
+    ;;
+  *)
+    return 1
+    ;;
+  esac
+}
+
+for value in "${gsi_variant_values[@]}"; do
+  GSI_VARIANT="$(normalize_gsi_variant "$value")" ||
+    die "invalid --gsi-variant '$value' (expected GAPPS or VANILLA)"
+done
+GSI_VARIANT="$(normalize_gsi_variant "${GSI_VARIANT:-GAPPS}")" ||
+  die "invalid GSI_VARIANT '${GSI_VARIANT}' (expected GAPPS or VANILLA)"
+GSI_VARIANT_LOWER="$(printf '%s' "$GSI_VARIANT" | tr '[:upper:]' '[:lower:]')"
+GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/cr-droid/crDroid-13.1-GSI_treble_arm64-ab-$GSI_VARIANT-20261202.img}"
+OUTPUT_DIR="${OUTPUT_DIR:-./build/out/fastboot/$PACKAGE_NAME-crdroid-13.1-gsi-$GSI_VARIANT_LOWER-fastboot}"
 
 SKIPPABLE_STEPS=(
   prepare-inputs
@@ -194,6 +235,7 @@ value_options = {
 }
 value_options.add("--tool")
 value_options.add("--skip")
+value_options.add("--gsi-variant")
 args = sys.argv[1:]
 expect_value = False
 for arg in args:
@@ -238,9 +280,9 @@ fi
 if skipped prepare-inputs; then
   say "build-device: skipping prepare-inputs (--skip prepare-inputs)"
 elif [[ ! " ${TOOL_EXTRA[*]:-} " =~ " --dry-run " ]]; then
-  ./dev/prepare-inputs.sh
+  ./dev/prepare-inputs.sh --gsi-variant "$GSI_VARIANT"
 else
-  ./dev/prepare-inputs.sh --check ||
+  ./dev/prepare-inputs.sh --check --gsi-variant "$GSI_VARIANT" ||
     say "build-device: some inputs are missing; run ./dev/prepare-inputs.sh"
 fi
 
@@ -333,6 +375,10 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     ((i + 1 < ${#args[@]})) && ((i++)) || true
     ;;
   --skip=*) ;;
+  --gsi-variant)
+    ((i + 1 < ${#args[@]})) && ((i++)) || true
+    ;;
+  --gsi-variant=*) ;;
   *) FORWARD_ARGS+=("${args[i]}") ;;
   esac
 done

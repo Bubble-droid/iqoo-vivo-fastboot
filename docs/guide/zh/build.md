@@ -58,13 +58,13 @@
 | `build/out/patches/` | recovery-patch / boot-patch 生成的镜像；font-patch / gsi-adapt 的 overrides 写入 `build/input/overrides/` 作为打包输入 |
 | `build/out/modules/` | 供用户手动安装的 KernelSU 模块 zip 与 Xposed APK |
 
-`build-inputs` release 只提供一个 `build-inputs.tar.gz`：包内路径以项目根为基准，下载后在仓库根目录解压即落入 `build/input/...`。`dev/prepare-inputs.sh` 会自动下载、校验包及成员摘要并按需放入输入目录。旧的 `resources/`、`.android/` 与 `build/<包名>/` 路径仍作兼容回退，但新流程不再写入它们。
+`build-inputs` release 只提供一个 `build-inputs.tar.gz`：包内路径以项目根为基准，下载后在仓库根目录解压即落入 `build/input/...`。`dev/prepare-inputs.sh` 会自动下载、校验包及成员摘要并按需放入输入目录。原厂完整固件放在独立 release `firmware-pd2172f-a15`，按 1024 MiB 分包上传，摘要与合并方式见 `releases/firmware-pd2172f-a15/notes.md`；GSI 来源为 `Doze-off/crdroid_gsi_treble` release `2026-12-02`。旧的 `resources/`、`.android/` 与 `build/<包名>/` 路径仍作兼容回退，但新流程不再写入它们。
 
 `tools/` 下的工具不属于转换流程，清单与用途见 [`tools/README.md`](../../../tools/README.md)。
 
 `dev/build-gsi.sh` 是一个不带机型默认值的通用封装：参数原样转给 `ota2fastboot`；`--tool '工具名 参数…'` 在构建前按命令行顺序运行 `tools/<工具名>/<工具名>`，参数串里的 `{package}`、`{gsi}`、`{overrides}`、`{output}` 替换成本次构建的值。完整示例见脚本头部注释。
 
-`dev/build-device.sh` 是针对本机机型的示例封装：先调 `dev/prepare-inputs.sh` 备齐输入，再按 gsi-adapt → recovery-patch → boot-patch 的顺序运行工具，最后交给 `ota2fastboot` 打包。`font-patch` 不在此流程中，需要时单独运行 `tools/font-patch/font-patch`；KernelSU / Xposed 模块由 `dev/build-modules.sh` 单独构建（刷机后手工安装，不进 OTA）。换成自己的机型、OTA、GSI 或字体时复制它改默认值即可，所有值都能用环境变量覆盖。
+`dev/build-device.sh` 是针对本机机型的示例封装：先调 `dev/prepare-inputs.sh` 备齐输入，再按 gsi-adapt → recovery-patch → boot-patch 的顺序运行工具，最后交给 `ota2fastboot` 打包。`font-patch` 不在此流程中，需要时单独运行 `tools/font-patch/font-patch`；KernelSU / Xposed 模块由 `dev/build-modules.sh` 单独构建（刷机后手工安装，不进 OTA）。`--gsi-variant GAPPS|VANILLA`（默认 `GAPPS`，也可用 `GSI_VARIANT`）选择默认 GSI 文件名并传给 `prepare-inputs.sh`；`GSI_IMAGE` 显式覆盖仍优先。换成自己的机型、OTA、GSI 或字体时复制它改默认值即可，所有值都能用环境变量覆盖。
 
 本次只想跑部分步骤时用 `--skip`（可重复或逗号分隔，也可用环境变量 `SKIP_STEPS`）。可跳过的名字：`prepare-inputs`、`gsi-adapt`、`recovery-patch`、`boot-patch`。跳过某工具时它本应产出的镜像也不会传给 `ota2fastboot`（例如跳过 `recovery-patch` 就不加 `--recovery`）：
 
@@ -80,7 +80,7 @@
 ./dev/build-modules.sh --skip brightness --skip udfps
 ```
 
-`dev/prepare-inputs.sh` 备齐 `tools/` 各工具的输入：能从 OTA/GSI 提取或合成的现场生成，无法提取的从 release `build-inputs` 下载，结果落到 git 忽略的 `build/input/`。属性快照默认由 OTA `vendor` 与 GSI 合成，无需连接手机；`--from-device` 改为抓取真机。
+`dev/prepare-inputs.sh` 备齐 `tools/` 各工具的输入：能从 OTA/GSI 提取或合成的现场生成，无法提取的从 release `build-inputs` 下载，结果落到 git 忽略的 `build/input/`。属性快照默认由 OTA `vendor` 与 GSI 合成，无需连接手机；`--from-device` 改为抓取真机。固件与 GSI 拉取是可选步骤：`--fetch-firmware` 在 OTA 缺失时从 `firmware-pd2172f-a15` 下载分包、合并校验并解压；`--fetch-gsi GAPPS|VANILLA` 从上游 release `2026-12-02` 拉取指定变体（必须显式指定）；`--gsi-variant GAPPS|VANILLA` 选择默认 GSI 文件名，默认 `GAPPS`。
 
 `dev/clean.sh` 清理可再生成的东西：默认删除 `build/out`、`build/tmp`、旧布局产物与 Python 缓存；`--resources` 额外清理 `build/input` 下由 `prepare-inputs.sh` 生成或下载的输入，保留 `build/input/android` 以及 `.nobackup` 与 `boot-device-backup*`。必须先 `--dry-run` 看清单再执行，清除的输入用 `./dev/prepare-inputs.sh` 重新下载。
 

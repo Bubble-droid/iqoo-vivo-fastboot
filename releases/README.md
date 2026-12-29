@@ -3,30 +3,38 @@
 这里按 release tag 保存线上 release 的本地副本，用于一键修改并同步到 GitHub。
 `notes.md` 与本文入库；`assets/` 下的二进制输入由根 `.gitignore` 忽略。
 
-`assets/` 内保留基于项目根目录的可编辑输入树（`assets/build/input/...`），只在
-上传时由 `dev/release-sync.sh` 压缩成单个 `<tag>.tar.gz`。包内成员即
-`build/input/...` 路径，手动下载后在项目根解压即可落入正确位置。
+`build-inputs` 的 `assets/` 内保留基于项目根目录的可编辑输入树
+（`assets/build/input/...`），只在上传时由 `dev/release-sync.sh` 压缩成单个
+`<tag>.tar.gz`。包内成员即 `build/input/...` 路径，手动下载后在项目根解压即可
+落入正确位置。
+
+大型原厂固件使用独立 release（如 `firmware-pd2172f-a15`）：只入库 `notes.md`
+记录分包命名与摘要，不把数 GiB 分包放进 `assets/`，也不使用单包同步；分包从
+原始 OTA zip 按 1024 MiB 切分上传，`dev/prepare-inputs.sh --fetch-firmware`
+负责下载、合并、校验与解压。
 
 ## 结构
 
 ```
 releases/
 ├── README.md                    本说明
-└── <tag>/                       如 build-inputs
-    ├── notes.md                 release 正文（直接编辑它改 release notes）
-    └── assets/                  可编辑输入树，上传时打包为 <tag>.tar.gz（忽略入库）
-        └── build/
-            └── input/
-                ├── gsi-adapt/
-                ├── recovery-patch/
-                ├── font-patch/
-                ├── udfps-fix/
-                └── boot-patch/
+├── build-inputs/                小型输入镜像
+│   ├── notes.md                 release 正文（直接编辑它改 release notes）
+│   └── assets/                  可编辑输入树，上传时打包为 <tag>.tar.gz（忽略入库）
+│       └── build/
+│           └── input/
+│               ├── gsi-adapt/
+│               ├── recovery-patch/
+│               ├── font-patch/
+│               ├── udfps-fix/
+│               └── boot-patch/
+└── firmware-pd2172f-a15/        固件分包 release，仅保存 notes.md
+    └── notes.md
 ```
 
 ## 同步脚本
 
-`dev/release-sync.sh`：
+`dev/release-sync.sh` 仅用于 `build-inputs` 这类单包 `assets/` 镜像：
 
 ```sh
 # 预览改动（默认，不写 GitHub）

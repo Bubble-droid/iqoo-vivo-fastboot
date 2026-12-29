@@ -67,6 +67,8 @@ git remote 动态推导（无 remote 时用通用回退值），model 从 profil
 ./dev/prepare-inputs.sh                # 缺什么补什么
 ./dev/prepare-inputs.sh --from-device  # 属性快照改从 adb 抓取
 ./dev/prepare-inputs.sh --check        # 只检查，不写文件
+./dev/prepare-inputs.sh --fetch-firmware --fetch-gsi GAPPS  # 可选：拉取固件与 GSI
+./dev/prepare-inputs.sh --gsi-variant VANILLA                # 改用 VANILLA GSI
 ```
 
 默认落在 `build/input/gsi-adapt/`（git 忽略）：
@@ -84,11 +86,15 @@ build/input/gsi-adapt/
 `--from-device`，脚本会清空序列号与 SIM 身份后再落盘。
 
 基线默认是 `PD2172F_EX_A_15.3.19.0.W30.V000L1` 与
-`crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img`，用 `OTA_PACKAGE` /
-`GSI_IMAGE` 覆盖。IMS APK 用 `RELEASE_TAG` / `IMS_APK_NAME` 覆盖。
+`crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img`，可用
+`prepare-inputs.sh --gsi-variant GAPPS|VANILLA` 切换 GSI 变体，或用
+`OTA_PACKAGE` / `GSI_IMAGE` 覆盖路径。IMS APK 用 `RELEASE_TAG` /
+`IMS_APK_NAME` 覆盖。
 
-`org.codeaurora.ims.apk` 是唯一需要联网的输入：它由 TrebleApp 在运行时下载，
-无法从 OTA 或 GSI 里提取，所以单独发在 release 里。其余都能本地生成。
+在 `build-inputs` 资产中，`org.codeaurora.ims.apk` 是唯一需要联网下载的输入：
+它由 TrebleApp 在运行时下载，无法从 OTA 或 GSI 里提取，所以单独发在 release
+里；其余都能从本地基线生成（基线本身可用 `--fetch-firmware` / `--fetch-gsi`
+可选拉取）。
 
 ## 快速开始
 

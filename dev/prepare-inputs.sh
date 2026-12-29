@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 
-# Prepare the build-time inputs of tools/gsi-adapt, tools/recovery-patch and
-# tools/boot-patch.
+# Prepare the build-time inputs of tools/gsi-adapt, tools/recovery-patch,
+# tools/font-patch, tools/boot-patch and the modules.
 #
 # Everything that can be derived from the two baselines is derived or
 # synthesised here; only the assets that cannot be derived are downloaded from
 # the `build-inputs` release. Inputs are written to build/input/, which is
 # git-ignored, and verified against pinned sha256 values.
+#
+# The OTA and GSI baselines can also be fetched as optional steps:
+#   --fetch-firmware       download the split stock OTA release if missing
+#   --fetch-gsi VARIANT    download the crDroid GSI (GAPPS or VANILLA)
+#   --gsi-variant VARIANT  select the GSI baseline (default GAPPS)
 #
 # The device property snapshots are synthesised from the OTA vendor partition
 # and the GSI, so a build works without a connected phone. Pass --from-device
@@ -19,11 +24,19 @@
 #   ./dev/prepare-inputs.sh --from-device  # capture props from adb
 #   ./dev/prepare-inputs.sh --force        # re-derive everything
 #   ./dev/prepare-inputs.sh --check        # verify only, never write
+#   ./dev/prepare-inputs.sh --fetch-firmware --fetch-gsi GAPPS
+#   ./dev/prepare-inputs.sh --gsi-variant VANILLA
 
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
+
+say() { printf '%s\n' "$*"; }
+die() {
+  printf 'prepare-inputs: %s\n' "$*" >&2
+  exit 1
+}
 
 # Legacy `.android` is still accepted when the new location is not present.
 ANDROID_INPUT_DIR="build/input/android"
@@ -33,8 +46,14 @@ fi
 OTA_DIR="${OTA_DIR:-$ANDROID_INPUT_DIR/firmwares/update-full}"
 OTA_PACKAGE="${OTA_PACKAGE:-PD2172F_EX_A_15.3.19.0.W30.V000L1-update-full}"
 OTA_PATH="$OTA_DIR/$OTA_PACKAGE"
+OTA_ARCHIVE_NAME="${OTA_ARCHIVE_NAME:-$OTA_PACKAGE.zip}"
 GSI_DIR="${GSI_DIR:-$ANDROID_INPUT_DIR/gsi/cr-droid}"
-GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/crDroid-13.1-GSI_treble_arm64-ab-GAPPS-20261202.img}"
+GSI_BASENAME="${GSI_BASENAME:-crDroid-13.1-GSI_treble_arm64-ab}"
+GSI_RELEASE_REPO="${GSI_RELEASE_REPO:-Doze-off/crdroid_gsi_treble}"
+GSI_RELEASE_TAG="${GSI_RELEASE_TAG:-2026-12-02}"
+GSI_RELEASE_DATE="${GSI_RELEASE_DATE:-20261202}"
+FIRMWARE_RELEASE_TAG="${FIRMWARE_RELEASE_TAG:-firmware-pd2172f-a15}"
+FIRMWARE_PART_PREFIX="${FIRMWARE_PART_PREFIX:-pd2172f-a15.part-}"
 
 # RESOURCES_DIR is kept as a compatibility override for the input root.
 INPUT_DIR="${INPUT_DIR:-${RESOURCES_DIR:-build/input}}"
@@ -94,30 +113,108 @@ KSU_LKM_SHA256="${KSU_LKM_SHA256:-11373ebe84e2ff1848b0e075f6ad325b96f298f19c45db
 DEVICE_PROPS="${DEVICE_PROPS:-$ADAPT_DIR/props-pd2172f-a17.txt}"
 RECOVERY_PROPS="${RECOVERY_PROPS:-$RECOVERY_RES_DIR/props-pd2172-a15.txt}"
 
+# Pinned baseline sources. The stock OTA archive is split across the
+# firmware-pd2172f-a15 release; the GSI assets come from the crDroid upstream
+# release. Both are checked again after downloading and after extraction.
+OTA_ARCHIVE_SHA256="${OTA_ARCHIVE_SHA256:-9a6ed360aa11fc7df1aed5903178f2b2b738e3755f06959717c79466ce5dadb6}"
+
 FORCE=0
 CHECK_ONLY=0
 FROM_DEVICE=0
-for arg in "$@"; do
-  case "$arg" in
-  -f | --force) FORCE=1 ;;
-  -n | --check) CHECK_ONLY=1 ;;
-  -d | --from-device) FROM_DEVICE=1 ;;
+FETCH_FIRMWARE=0
+FETCH_GSI=""
+GSI_VARIANT_ARG=""
+
+normalize_gsi_variant() {
+  local value
+  value="$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+  case "$value" in
+  GAPPS | VANILLA)
+    printf '%s\n' "$value"
+    return 0
+    ;;
+  *)
+    return 1
+    ;;
+  esac
+}
+
+while (($#)); do
+  case "$1" in
+  -f | --force)
+    FORCE=1
+    shift
+    ;;
+  -n | --check)
+    CHECK_ONLY=1
+    shift
+    ;;
+  -d | --from-device)
+    FROM_DEVICE=1
+    shift
+    ;;
+  --fetch-firmware)
+    FETCH_FIRMWARE=1
+    shift
+    ;;
+  --fetch-gsi)
+    (($# >= 2)) || die "--fetch-gsi needs GAPPS or VANILLA"
+    FETCH_GSI="$(normalize_gsi_variant "$2")" ||
+      die "invalid --fetch-gsi '$2' (expected GAPPS or VANILLA)"
+    shift 2
+    ;;
+  --fetch-gsi=*)
+    FETCH_GSI="$(normalize_gsi_variant "${1#*=}")" ||
+      die "invalid --fetch-gsi '${1#*=}' (expected GAPPS or VANILLA)"
+    shift
+    ;;
+  --gsi-variant)
+    (($# >= 2)) || die "--gsi-variant needs GAPPS or VANILLA"
+    GSI_VARIANT_ARG="$(normalize_gsi_variant "$2")" ||
+      die "invalid --gsi-variant '$2' (expected GAPPS or VANILLA)"
+    shift 2
+    ;;
+  --gsi-variant=*)
+    GSI_VARIANT_ARG="$(normalize_gsi_variant "${1#*=}")" ||
+      die "invalid --gsi-variant '${1#*=}' (expected GAPPS or VANILLA)"
+    shift
+    ;;
   -h | --help)
-    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^$/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
-    printf 'prepare-inputs: unknown argument %s\n' "$arg" >&2
+    printf 'prepare-inputs: unknown argument %s\n' "$1" >&2
     exit 2
     ;;
   esac
 done
 
-say() { printf '%s\n' "$*"; }
-die() {
-  printf 'prepare-inputs: %s\n' "$*" >&2
-  exit 1
-}
+if [[ -n "$GSI_VARIANT_ARG" && -n "$FETCH_GSI" && "$GSI_VARIANT_ARG" != "$FETCH_GSI" ]]; then
+  die "--gsi-variant $GSI_VARIANT_ARG conflicts with --fetch-gsi $FETCH_GSI"
+fi
+if [[ -n "$GSI_VARIANT_ARG" ]]; then
+  GSI_VARIANT="$GSI_VARIANT_ARG"
+elif [[ -n "$FETCH_GSI" ]]; then
+  GSI_VARIANT="$FETCH_GSI"
+else
+  GSI_VARIANT="$(normalize_gsi_variant "${GSI_VARIANT:-GAPPS}")" ||
+    die "invalid GSI_VARIANT '${GSI_VARIANT}' (expected GAPPS or VANILLA)"
+fi
+GSI_IMAGE="${GSI_IMAGE:-$GSI_DIR/$GSI_BASENAME-$GSI_VARIANT-$GSI_RELEASE_DATE.img}"
+GSI_ARCHIVE_NAME="${GSI_ARCHIVE_NAME:-$GSI_BASENAME-$GSI_VARIANT-$GSI_RELEASE_DATE.img.xz}"
+case "$GSI_VARIANT" in
+GAPPS)
+  default_gsi_archive_sha256="308ca0628e80a731bda1f1528efe773c615f5b0ade14e3938a958f5262be9813"
+  default_gsi_image_sha256="d0f549633511134dea04ac02524c751739d75fdf4003100c85a8c6aed3c1e7af"
+  ;;
+VANILLA)
+  default_gsi_archive_sha256="3802ef2a6a56170e07afc0cd092d1492f81e5aa5e99c63c242ccfcae32267b7c"
+  default_gsi_image_sha256="23be13344446f854e20acd47e1bbae61f0043c4e01eff0d3519e6b2326f5bf6f"
+  ;;
+esac
+GSI_ARCHIVE_SHA256="${GSI_ARCHIVE_SHA256:-$default_gsi_archive_sha256}"
+GSI_IMAGE_SHA256="${GSI_IMAGE_SHA256:-$default_gsi_image_sha256}"
 
 need() {
   command -v "$1" >/dev/null 2>&1 || die "$1 not found in PATH"
@@ -145,6 +242,8 @@ prepare_dirs() {
 # on exit, including on error. The name is randomised so cleanup can never
 # touch a directory this script did not create.
 WORK_DIR=""
+OTA_STAGE=""
+GSI_TMP=""
 
 make_work_dir() {
   [[ -n "$WORK_DIR" ]] && return 0
@@ -160,6 +259,12 @@ scratch() {
 }
 
 cleanup() {
+  if [[ -n "$OTA_STAGE" && -d "$OTA_STAGE" ]]; then
+    rm -rf -- "$OTA_STAGE"
+  fi
+  if [[ -n "$GSI_TMP" && -f "$GSI_TMP" ]]; then
+    rm -f -- "$GSI_TMP"
+  fi
   if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
     rm -rf -- "$WORK_DIR"
   fi
@@ -587,6 +692,137 @@ fetch_ksu_lkm() {
     "build/input/boot-patch/$KSU_LKM_NAME" "$KSU_LKM" "$KSU_LKM_SHA256" "KernelSU LKM ($KSU_LKM_NAME)"
 }
 
+# --- optional OTA / GSI baselines -------------------------------------------
+
+ota_ready() {
+  [[ -d "$OTA_PATH" &&
+    -f "$OTA_PATH/META-INF/com/android/metadata" &&
+    -f "$OTA_PATH/vendor.transfer.list" &&
+    -f "$OTA_PATH/firmware-update/recovery.img" ]]
+}
+
+extract_ota_zip() {
+  local archive="$1" dest="$2"
+  python3 - "$archive" "$dest" <<'PY'
+import os
+import shutil
+import stat
+import sys
+import zipfile
+
+archive, dest = sys.argv[1], sys.argv[2]
+root = os.path.realpath(dest)
+os.makedirs(root, exist_ok=True)
+extracted = 0
+with zipfile.ZipFile(archive) as bundle:
+    for info in bundle.infolist():
+        name = info.filename
+        parts = [part for part in name.split("/") if part]
+        if not parts or name.startswith("/") or any(part in (".", "..") for part in parts):
+            raise SystemExit(f"unsafe member in {archive}: {name!r}")
+        target = os.path.realpath(os.path.join(root, *parts))
+        if os.path.commonpath([root, target]) != root:
+            raise SystemExit(f"member escapes extraction root: {name!r}")
+        mode = (info.external_attr >> 16) & 0xFFFF
+        if name.endswith("/") or stat.S_ISDIR(mode):
+            os.makedirs(target, exist_ok=True)
+            continue
+        if stat.S_ISLNK(mode):
+            raise SystemExit(f"symlink not supported in OTA archive: {name!r}")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with bundle.open(info) as src, open(target, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+        if mode:
+            os.chmod(target, stat.S_IMODE(mode))
+        extracted += 1
+if not extracted:
+    raise SystemExit(f"empty archive: {archive}")
+PY
+}
+
+fetch_firmware() {
+  ((FETCH_FIRMWARE)) || return 0
+  if ota_ready; then
+    say "firmware: present ($OTA_PATH)"
+    return
+  fi
+  ((CHECK_ONLY)) &&
+    die "firmware missing: $OTA_PATH (run without --check and with --fetch-firmware)"
+  [[ ! -e "$OTA_PATH" ]] ||
+    die "OTA directory exists but is incomplete: $OTA_PATH (remove it or point OTA_DIR elsewhere)"
+  need python3
+  make_work_dir
+
+  local archive="" local_archive="$OTA_DIR/$OTA_ARCHIVE_NAME"
+  if [[ -f "$local_archive" ]]; then
+    say "firmware: verifying $local_archive"
+    verify_sha256 "$local_archive" "$OTA_ARCHIVE_SHA256" "$OTA_ARCHIVE_NAME"
+    archive="$local_archive"
+  else
+    need gh
+    local parts_dir
+    parts_dir="$(scratch firmware-parts)"
+    mkdir -p "$parts_dir"
+    say "$FIRMWARE_RELEASE_TAG: downloading ${FIRMWARE_PART_PREFIX}*"
+    gh release download "$FIRMWARE_RELEASE_TAG" \
+      --pattern "${FIRMWARE_PART_PREFIX}*" --dir "$parts_dir" --clobber
+    local -a parts=() part
+    while IFS= read -r part; do
+      parts+=("$part")
+    done < <(find "$parts_dir" -maxdepth 1 -type f -name "${FIRMWARE_PART_PREFIX}*" | LC_ALL=C sort)
+    ((${#parts[@]})) ||
+      die "no assets matched ${FIRMWARE_PART_PREFIX}* in release $FIRMWARE_RELEASE_TAG"
+    archive="$(scratch "$OTA_ARCHIVE_NAME")"
+    say "  assembling ${#parts[@]} parts"
+    cat -- "${parts[@]}" >"$archive"
+    verify_sha256 "$archive" "$OTA_ARCHIVE_SHA256" "$OTA_ARCHIVE_NAME"
+    rm -rf -- "$parts_dir"
+  fi
+
+  say "firmware: extracting $OTA_ARCHIVE_NAME"
+  mkdir -p "$OTA_DIR"
+  OTA_STAGE="$(mktemp -d "$OTA_DIR/.${OTA_PACKAGE}.fetch-XXXXXX")"
+  extract_ota_zip "$archive" "$OTA_STAGE"
+  [[ -f "$OTA_STAGE/META-INF/com/android/metadata" ]] ||
+    die "extracted OTA is missing META-INF/com/android/metadata"
+  mv -- "$OTA_STAGE" "$OTA_PATH"
+  OTA_STAGE=""
+  say "  wrote $OTA_PATH"
+}
+
+fetch_gsi() {
+  [[ -n "$FETCH_GSI" ]] || return 0
+  if [[ -s "$GSI_IMAGE" ]] && ((!FORCE)); then
+    say "GSI ($GSI_VARIANT): present ($GSI_IMAGE)"
+    return
+  fi
+  ((CHECK_ONLY)) &&
+    die "GSI image missing: $GSI_IMAGE (run without --check and with --fetch-gsi $GSI_VARIANT)"
+  need gh
+  need xz
+  make_work_dir
+
+  local download_dir archive
+  download_dir="$(scratch gsi-download)"
+  mkdir -p "$download_dir"
+  archive="$download_dir/$GSI_ARCHIVE_NAME"
+  say "$GSI_RELEASE_REPO@$GSI_RELEASE_TAG: downloading $GSI_ARCHIVE_NAME"
+  gh release download "$GSI_RELEASE_TAG" --repo "$GSI_RELEASE_REPO" \
+    --pattern "$GSI_ARCHIVE_NAME" --dir "$download_dir" --clobber
+  verify_sha256 "$archive" "$GSI_ARCHIVE_SHA256" "$GSI_ARCHIVE_NAME"
+
+  say "GSI ($GSI_VARIANT): decompressing to $GSI_IMAGE"
+  mkdir -p "$(dirname "$GSI_IMAGE")"
+  GSI_TMP="$(mktemp "$(dirname "$GSI_IMAGE")/.${GSI_IMAGE##*/}.fetch-XXXXXX")"
+  xz -dc -- "$archive" >"$GSI_TMP"
+  verify_sha256 "$GSI_TMP" "$GSI_IMAGE_SHA256" "${GSI_VARIANT} GSI image"
+  chmod 0644 "$GSI_TMP"
+  mv -f -- "$GSI_TMP" "$GSI_IMAGE"
+  GSI_TMP=""
+  say "  wrote $GSI_IMAGE"
+  say "  sha256 $GSI_IMAGE_SHA256"
+}
+
 # --- reporting ---------------------------------------------------------------
 
 summary() {
@@ -616,6 +852,8 @@ summary() {
 }
 
 prepare_dirs
+fetch_firmware
+fetch_gsi
 fetch_font
 fetch_framework_res
 link_stock_recovery

@@ -74,7 +74,7 @@ script details.
 | [Safety and troubleshooting](docs/guide/en/troubleshooting.md) | Flashing risks, data wipe, common errors |
 | [Helper tools](tools/README.md) | `ota-sync`, `font-patch`, `gsi-adapt`, `recovery-patch`, `boot-patch` |
 | [KernelSU / Xposed modules](modules/README.md) | UDFPS & double-tap gesture, display color, auto-brightness, dual-cell battery info, bright screen-off fingerprint & AOD, shade/Launcher smoothness |
-| [Release inputs](releases/README.md) | `build-inputs` release and local mirror layout |
+| [Release inputs](releases/README.md) | `build-inputs`, split firmware release and local mirror layout |
 | [Development notes](docs/notes/README.md) | Archived task goals, designs, process and verification |
 
 Chinese: [中文 README](README.md) · [中文文档索引](docs/README.md)

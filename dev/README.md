@@ -9,7 +9,7 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 | [build-device.sh](#devbuild-devicesh) | 本机 PD2172F 示例封装：备齐输入，串起工具链与 `ota2fastboot` |
 | [build-modules.sh](#devbuild-modulessh) | 自动扫描并构建 `modules/` 下的 KernelSU / Xposed 模块 |
 | [build-gsi.sh](#devbuild-gsish) | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 `tools/` 步骤 |
-| [prepare-inputs.sh](#devprepare-inputssh) | 备齐 `build/input/` 输入：从 OTA/GSI 提取或合成，下载并校验 `build-inputs` release |
+| [prepare-inputs.sh](#devprepare-inputssh) | 备齐 `build/input/` 输入：从 OTA/GSI 提取或合成，下载并校验 `build-inputs` release；可选拉取固件与 GSI |
 | [generate-keys.sh](#devgenerate-keyssh) | 生成本地 AVB 密钥、APK 签名 keystore 与 `identity.txt` |
 | [clean.sh](#devcleansh) | 清理可再生成的构建产物、临时目录与缓存 |
 | [release-sync.sh](#devrelease-syncsh) | 将 `releases/<tag>/` 镜像同步到 GitHub release，并签名移动 tag |
@@ -46,13 +46,19 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 ./dev/build-device.sh --dry-run
 ./dev/build-device.sh --skip gsi-adapt,recovery-patch
 ./dev/build-device.sh --skip prepare-inputs --skip recovery-patch
+./dev/build-device.sh --gsi-variant VANILLA
 ```
 
 `--skip` 可重复或逗号分隔，也可用环境变量 `SKIP_STEPS`。可跳过的步骤：
 `prepare-inputs`、`gsi-adapt`、`recovery-patch`、`boot-patch`。
 跳过某工具时，它本应产出的镜像也不会传给 `ota2fastboot`。
 
-主要环境变量：`PACKAGE_NAME`、`OTA_PACKAGE`、`GSI_IMAGE`、`AVB_KEY`、
+`--gsi-variant GAPPS|VANILLA`（默认 `GAPPS`，也可用环境变量 `GSI_VARIANT`）
+选择默认 GSI 文件名；它同时传给 `dev/prepare-inputs.sh`，并从转发给
+`ota2fastboot` 的参数中剔除。显式设置 `GSI_IMAGE` 时以 `GSI_IMAGE` 为准。
+未设置 `OUTPUT_DIR` 时，默认输出目录按 GSI 变体使用 `gapps` 或 `vanilla`。
+
+主要环境变量：`PACKAGE_NAME`、`OTA_PACKAGE`、`GSI_IMAGE`、`GSI_VARIANT`、`AVB_KEY`、
 `OUTPUT_DIR`、`RECOVERY_*`、`BOOT_IMAGE`、`GSI_ADAPT_*`、
 `INPUT_DIR`、`OVERRIDES_DIR`。命令行参数原样转发给 `ota2fastboot`，
 同名选项以命令行为准；`--help` 转发其帮助。完整默认值与说明见脚本头部注释。
@@ -105,16 +111,31 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 - 生成设备属性快照：默认由 OTA `vendor` 与 GSI 合成，无需连接手机；
   `--from-device` 改为读取 `adb shell getprop` 并清除序列号与 SIM 标识
 
+基线 OTA 与 GSI 的拉取是可选步骤，不指定时仍要求本地已有：
+
+- `--fetch-firmware`：OTA 解包目录缺失时，优先用同目录原始 zip（校验整包
+  sha256），否则从 `firmware-pd2172f-a15` release 下载全部分包、合并校验后
+  解压到标准 OTA 目录；已有完整 OTA 目录时跳过，残缺目录直接报错。
+- `--fetch-gsi GAPPS|VANILLA`：从 `Doze-off/crdroid_gsi_treble` release
+  `2026-12-02` 下载指定变体的 `.img.xz`，校验压缩包与解压镜像 sha256 后落到
+  默认 GSI 路径；必须显式给 `GAPPS` 或 `VANILLA`。
+- `--gsi-variant GAPPS|VANILLA`（或环境变量 `GSI_VARIANT`，默认 `GAPPS`）
+  选择基线 GSI 文件名；`--fetch-gsi` 会同时选中对应变体，两者冲突时报错，
+  显式设置 `GSI_IMAGE` 仍以 `GSI_IMAGE` 为准。
+
 ```sh
 ./dev/prepare-inputs.sh                # 只补齐缺失输入
 ./dev/prepare-inputs.sh --check        # 只检查，不写入
 ./dev/prepare-inputs.sh --force        # 重新生成/下载全部输入
 ./dev/prepare-inputs.sh --from-device  # 用已连接手机的 getprop
+./dev/prepare-inputs.sh --fetch-firmware --fetch-gsi GAPPS
+./dev/prepare-inputs.sh --gsi-variant VANILLA
 ```
 
-依赖 `gh`、`python3`、`debugfs` / `dump.erofs`、`tar`；需要合成 vendor 时
-还会用到转换器的解包代码。临时文件在 `build/tmp/prepare-inputs/`，退出即删。
-资产摘要与来源见 `releases/build-inputs/notes.md`。
+依赖 `gh`、`python3`、`debugfs` / `dump.erofs`、`tar`，可选拉取还会用到
+`xz`；需要合成 vendor 时还会用到转换器的解包代码。临时文件在
+`build/tmp/prepare-inputs/`，退出即删。资产摘要与来源见
+`releases/build-inputs/notes.md` 与 `releases/firmware-pd2172f-a15/notes.md`。
 
 ## dev/generate-keys.sh
 
