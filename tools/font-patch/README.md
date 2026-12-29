@@ -66,25 +66,32 @@ Android：
 | 拉丁 `serif` | Noto Serif | Medium 500（默认）、Bold 700，均含 Italic |
 | 拉丁 `monospace` | DejaVu Sans Mono | Bold 700 + Bold Oblique |
 | `system-ui` | Noto Sans CJK SC | Medium 500、Bold 700 |
+| Android product 默认 UI（`google-sans*`、`variable-*`） | Roboto | Medium 500（默认）、Bold 700，均含 Italic |
 | CJK 无衬线（zh-Hans / zh-Hant / ja / ko） | Noto Sans CJK SC / TC / JP / KR | Medium 500、Bold 700 |
 | CJK 衬线（同上语言） | Noto Serif CJK SC / TC / JP / KR | Medium 500、Bold 700 |
 | CJK 等宽回退（`fallbackFor="monospace"`） | Noto Sans Mono CJK SC / TC / JP / KR | Bold 700 |
 
 同时为 `system-ui` 补 named family，并添加 `ui-sans-serif`、`ui-serif`、
-`ui-monospace`、`-apple-system` 等别名。字体通过 `fc-match` 从宿主机解析；
-宿主机缺少对应字体或斜体时直接报错，不会静默替换成其他字体。
+`ui-monospace`、`-apple-system` 等别名；在 product `fonts_customization.xml`
+中把 `google-sans*` / `variable-*` 默认 UI 族替换为 Roboto，装饰主题字体仍默认
+跳过，需要时加 `--theme-fonts`。字体通过 `fc-match` 从宿主机解析；宿主机缺少
+对应字体或斜体时直接报错，不会静默替换成其他字体。
 
 ### 能力边界
 
 Android 与 Linux fontconfig 的差异：
 
 - 可复现：named family（`sans-serif` / `serif` / `monospace` / 自定义
-  `system-ui`）、按语言标签的 CJK 回退家族、`fallbackFor`（包括
+  `system-ui`，以及 product `fonts_customization.xml` 中的 `google-sans*` /
+  `variable-*` 默认 UI 族）、按语言标签的 CJK 回退家族、`fallbackFor`（包括
   `fallbackFor="monospace"`）、每个 `<font>` 的 weight / style / index、
   `<alias>` 名称别名、可变字体轴。
 - 不能由字体 XML 复现：KDE 桌面字号（如 12pt / 10pt）、fontconfig 的
   hinting / antialias / rgba / 合成粗斜体策略，以及按请求动态匹配的桌面级
   规则；这些由 Android framework / Skia / 应用和系统设置决定。
+- profile 替换 product 默认 UI 时按角色提供的字重 / 样式展开；原可变字体的
+  100–900 字重会收敛到角色字重（`linux-fontconfig` 为 500 / 700）。不同 OEM
+  的 product 默认 UI 族名可能不同，需在 profile 中配置匹配规则。
 
 ### profile.json
 
@@ -126,11 +133,15 @@ Android 与 Linux fontconfig 的差异：
   的字体文件、face index、weight、style。
 - `rules`：按 `family`、`lang`（支持逗号分隔语言标签与 glob）、
   `fallback_for`（`*` 匹配任意值）与 `filename` 匹配 Android `<font>` 引用；
-  `filename` 也会匹配去掉 `font-patch-` 前缀的输出名，便于重复修补。
+  `family` 匹配所属 `<family name>`，匿名 `<family>` 位于
+  `<family-list name>` 下时匹配该 `family-list` 名；`filename` 也会匹配去掉
+  `font-patch-` 前缀的输出名，便于重复修补。
 - `fallbacks`：为指定语言补建 `fallbackFor` 字体项（例如 CJK 等宽回退）；
   仅在生效的 `font_fallback.xml`（没有时回退 `fonts.xml`）中添加。
-- `add_families`：追加 named family（如 `system-ui`）。
-- `aliases`：追加 `<alias>`；可用 `config` glob 限定生效配置。
+- `add_families`：追加 named family（如 `system-ui`）；作用于
+  `fonts_customization.xml` 时自动写入 `customizationType="new-named-family"`。
+- `aliases`：追加 `<alias>`；`aliases` 与 `add_families` 都可用 `config` glob
+  限定生效配置（例如 `product/etc/fonts_customization.xml`）。
 - profile 输出字体统一以 `font-patch-` 前缀命名，不改写源字体；所有输出字体
   的 `head.fontRevision` 设为上限，TTC 会更新全部 face；单 face 字体按系统
   emoji / 符号回退字体过滤 cmap；XML 中替换项移除 `postScriptName` 并按角色
@@ -481,7 +492,7 @@ Manager 或 KernelSU Manager 中选择从存储安装 zip 并重启；卸载或�
 | `--face N` | `--font` 是 TTC 时选第几个 face，默认 0；不能与 `--profile` 同用 |
 | `--ttc wrap\|reference` | `--font` 模式下 `.ttc` 槽位填法，默认 `wrap`；profile 自行管理 TTC 引用 |
 | `--name-clone` | 复制目标字体的 name 表；默认关闭，与 `--module-zip`、`--profile` 互斥 |
-| `--theme-fonts` | 同时替换 `fonts_customization.xml` 中的主题字体目录 |
+| `--theme-fonts` | 同时替换 `fonts_customization.xml` 中的主题字体目录；profile 下仍受规则匹配限制 |
 | `--include GLOB` | 额外纳入槽位，可重复 |
 | `--exclude GLOB` | 排除槽位，可重复 |
 | `--partitions LIST` | 处理哪些分区，默认 `system,product,system_ext` |
@@ -511,8 +522,10 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - 混合来源的 `skip_mount.cfg` 解析与 GSI 内嵌 product / system_ext 选择；
 - mock adb 的设备选择、root 探测回退、缓存树与符号链接解析、设备分区前缀映射、
   设备侧 updatable APK 字体探测；
-- profile 加载校验、`fc-match` 解析与错误处理、角色规则匹配、CJK monospace
-  fallback、`system-ui` 与别名添加、重复修补幂等性、多字体输出与 TTC revision；
+- profile 加载校验、`fc-match` 解析与错误处理、角色规则匹配、family-list 匹配、
+  product `fonts_customization.xml` 默认 UI 替换与主题字体跳过、`add_families`
+  的 `customizationType`、CJK monospace fallback、`system-ui` 与别名添加、
+  重复修补幂等性、多字体输出与 TTC revision；
 - `--from-device` / 本地来源 / `--module-zip` / 模块元数据参数校验、单字体与
   profile 多字体模块 zip、离线 build props 元数据推导与无属性回退、
   省略 `--output` 的仅模块生成与 dry-run、临时 overrides 清理、

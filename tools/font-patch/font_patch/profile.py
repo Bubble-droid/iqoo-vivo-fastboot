@@ -47,10 +47,11 @@ class Rule:
 
     def matches(self, ref: FontRef) -> bool:
         if self.family is not None:
-            if not ref.family_name:
+            candidate = ref.family_name or ref.family_list_name
+            if not candidate:
                 return False
             if not fnmatch.fnmatchcase(
-                ref.family_name.lower(), self.family.lower()
+                candidate.lower(), self.family.lower()
             ):
                 return False
         if self.langs:

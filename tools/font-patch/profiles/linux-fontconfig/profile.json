@@ -1,6 +1,6 @@
 {
   "name": "linux-fontconfig",
-  "description": "Host Linux fontconfig recipe: Roboto sans-serif (Medium default, Bold), Noto Serif serif (Medium default, Bold), DejaVu Sans Mono Bold monospace, Noto Sans CJK SC for system-ui, and language-specific Noto Sans/Serif CJK Medium/Bold and Noto Sans Mono CJK Bold fallbacks.",
+  "description": "Host Linux fontconfig recipe: Roboto sans-serif (Medium default, Bold), Noto Serif serif (Medium default, Bold), DejaVu Sans Mono Bold monospace, Noto Sans CJK SC for system-ui, Roboto for Android product default UI families (google-sans*, variable-*), and language-specific Noto Sans/Serif CJK Medium/Bold and Noto Sans Mono CJK Bold fallbacks.",
   "roles": {
     "sans": {
       "family": "Roboto",
@@ -181,6 +181,14 @@
       "role": "ui",
       "family": "system-ui",
       "fallback_for": "*"
+    },
+    {
+      "role": "sans",
+      "family": "google-sans*"
+    },
+    {
+      "role": "sans",
+      "family": "variable-*"
     },
     {
       "role": "cjk_sans_zh_hans",

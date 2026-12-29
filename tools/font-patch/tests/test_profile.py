@@ -64,6 +64,30 @@ PROFILE_XML = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 
+PRODUCT_CUSTOMIZATION_XML = """<?xml version="1.0" encoding="utf-8"?>
+<fonts-modification version="1">
+    <family customizationType="new-named-family" name="google-sans">
+        <font weight="400" style="normal">GoogleSans-Regular.ttf</font>
+        <font weight="700" style="normal">GoogleSans-Regular.ttf</font>
+    </family>
+    <family-list customizationType="new-named-family" name="google-sans-flex" fallback="google-sans">
+        <family>
+            <font weight="400" style="normal">GoogleSansFlex-Regular.ttf</font>
+        </family>
+    </family-list>
+    <family customizationType="new-named-family" name="variable-body-large" fallback="google-sans">
+        <font weight="400" style="normal">GoogleSansFlex-Regular.ttf</font>
+    </family>
+    <family customizationType="new-named-family" name="google-sans-clock">
+        <font weight="400" style="normal">GoogleSansClock-Regular.ttf</font>
+    </family>
+    <family customizationType="new-named-family" name="fancy">
+        <font weight="400" style="normal">Fancy.ttf</font>
+    </family>
+</fonts-modification>
+"""
+
+
 class ProfileFixture:
     """Synthetic source tree plus a profile with explicit face files."""
 
@@ -207,6 +231,23 @@ class ProfileFixture:
             json.dumps(data, ensure_ascii=False, indent=2),
         )
 
+    def write_product_customization(self) -> None:
+        self._write(
+            self.source / "system/product/etc/fonts_customization.xml",
+            PRODUCT_CUSTOMIZATION_XML,
+        )
+        fonts = {
+            "GoogleSans-Regular.ttf": "Google Sans",
+            "GoogleSansFlex-Regular.ttf": "Google Sans Flex",
+            "GoogleSansClock-Regular.ttf": "Google Sans Clock",
+            "Fancy.ttf": "Fancy",
+        }
+        for name, family in fonts.items():
+            self._write(
+                self.source / "system/product/fonts" / name,
+                make_font(family),
+            )
+
 
 class ProfileLoadTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -230,6 +271,18 @@ class ProfileLoadTest(unittest.TestCase):
         self.assertTrue(profile.fallbacks)
         self.assertTrue(profile.aliases)
         self.assertTrue(profile.add_families)
+        self.assertTrue(
+            any(
+                rule.role == "sans" and rule.family == "google-sans*"
+                for rule in profile.rules
+            )
+        )
+        self.assertTrue(
+            any(
+                rule.role == "sans" and rule.family == "variable-*"
+                for rule in profile.rules
+            )
+        )
 
     def test_explicit_profile_loads(self) -> None:
         profile = load_profile(self.fixture.profile_dir)
@@ -441,6 +494,38 @@ class ProfilePlanTest(unittest.TestCase):
             log=_EMPTY_LOG,
         )
 
+    def _load_profile_with_rules(self, *rules: dict) -> tuple[profile_module.Profile, dict]:
+        self.fixture.manifest["rules"].extend(rules)
+        self.fixture._write_manifest(self.fixture.manifest)
+        profile = load_profile(self.fixture.profile_dir)
+        return profile, resolve_roles(profile, _EMPTY_LOG)
+
+    def _plan_product(
+        self,
+        profile: profile_module.Profile,
+        roles: dict,
+        theme_fonts: bool = False,
+    ):
+        source = open_source(
+            self.fixture.source,
+            None,
+            None,
+            {"system", "product", "system_ext"},
+            self.root / "work-product",
+            _EMPTY_LOG,
+        )
+        self.addCleanup(source.close)
+        return make_profile_plan(
+            source=source,
+            profile=profile,
+            roles=roles,
+            scope="main",
+            include=[],
+            exclude=[],
+            theme_fonts=theme_fonts,
+            log=_EMPTY_LOG,
+        )
+
     def test_plan_matches_roles_and_adds_fallbacks(self) -> None:
         plan = self._plan()
         actions = [
@@ -629,6 +714,131 @@ class ProfilePlanTest(unittest.TestCase):
         self.assertEqual(replaced, {"sans-serif", "monospace"})
         self.assertIn("excluded", plan.skipped)
         self.assertIn("scope cjk", plan.skipped)
+
+    def test_profile_replaces_product_default_ui_and_skips_theme_fonts(self) -> None:
+        self.fixture.write_product_customization()
+        profile, roles = self._load_profile_with_rules(
+            {"role": "sans", "family": "*"}
+        )
+        plan = self._plan_product(profile, roles)
+        replaced = {
+            item.family
+            for item in plan.replacements
+            if item.action == "replace"
+        }
+        self.assertIn("google-sans", replaced)
+        self.assertIn("google-sans-flex", replaced)
+        self.assertIn("variable-body-large", replaced)
+        self.assertNotIn("fancy", replaced)
+        self.assertNotIn("google-sans-clock", replaced)
+        self.assertIn("protected", plan.skipped)
+        self.assertIn("theme catalog", plan.skipped)
+
+        output = self.root / "overrides-product"
+        report = write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        self.assertIn("product/etc/fonts_customization.xml", report.configs)
+        patched = parse_config(
+            "product",
+            "etc/fonts_customization.xml",
+            (
+                output / "product/etc/fonts_customization.xml"
+            ).read_text(encoding="utf-8"),
+        )
+        by_family: dict[str, list] = {}
+        by_family_list: dict[str, list] = {}
+        for ref in patched.fonts:
+            if ref.family_name is not None:
+                by_family.setdefault(ref.family_name, []).append(ref)
+            if ref.family_list_name is not None:
+                by_family_list.setdefault(ref.family_list_name, []).append(ref)
+        self.assertTrue(
+            all(
+                ref.filename.startswith("font-patch-")
+                for ref in by_family["google-sans"]
+            )
+        )
+        self.assertTrue(
+            all(
+                ref.filename.startswith("font-patch-")
+                for ref in by_family["variable-body-large"]
+            )
+        )
+        self.assertTrue(
+            all(
+                ref.filename.startswith("font-patch-")
+                for ref in by_family_list["google-sans-flex"]
+            )
+        )
+        self.assertEqual(
+            [ref.filename for ref in by_family["fancy"]], ["Fancy.ttf"]
+        )
+        self.assertEqual(
+            [ref.filename for ref in by_family["google-sans-clock"]],
+            ["GoogleSansClock-Regular.ttf"],
+        )
+
+    def test_profile_theme_fonts_opt_in_replaces_product_theme_family(self) -> None:
+        self.fixture.write_product_customization()
+        profile, roles = self._load_profile_with_rules(
+            {"role": "sans", "family": "*"}
+        )
+        plan = self._plan_product(profile, roles, theme_fonts=True)
+        replaced = {
+            item.family
+            for item in plan.replacements
+            if item.action == "replace"
+        }
+        self.assertIn("fancy", replaced)
+        self.assertNotIn("google-sans-clock", replaced)
+        self.assertIn("protected", plan.skipped)
+
+    def test_profile_add_families_on_fonts_modification_sets_customization_type(
+        self,
+    ) -> None:
+        self.fixture.write_product_customization()
+        self.fixture.manifest["add_families"].append(
+            {
+                "name": "product-ui",
+                "role": "sans",
+                "config": "product/etc/fonts_customization.xml",
+            }
+        )
+        self.fixture.manifest["aliases"].append(
+            {
+                "name": "product-ui-alias",
+                "to": "product-ui",
+                "config": "product/etc/fonts_customization.xml",
+            }
+        )
+        self.fixture._write_manifest(self.fixture.manifest)
+        profile = load_profile(self.fixture.profile_dir)
+        roles = resolve_roles(profile, _EMPTY_LOG)
+        plan = self._plan_product(profile, roles)
+        output = self.root / "overrides-add-family"
+        report = write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        self.assertIn("product/etc/fonts_customization.xml", report.configs)
+        patched = parse_config(
+            "product",
+            "etc/fonts_customization.xml",
+            (
+                output / "product/etc/fonts_customization.xml"
+            ).read_text(encoding="utf-8"),
+        )
+        families = [
+            element
+            for element in patched.root
+            if element.tag == "family" and element.get("name") == "product-ui"
+        ]
+        self.assertEqual(len(families), 1)
+        self.assertEqual(
+            families[0].get("customizationType"), "new-named-family"
+        )
+        aliases = {
+            element.get("name"): element.get("to")
+            for element in patched.root
+            if element.tag == "alias"
+        }
+        self.assertEqual(aliases.get("product-ui-alias"), "product-ui")
 
 
 class ProfileCliTest(unittest.TestCase):
@@ -1117,6 +1327,70 @@ class ProfileModuleTest(unittest.TestCase):
             len((install_dir / "font.sha256").read_text().splitlines()),
             len(module_plan.fonts),
         )
+
+    def test_profile_module_includes_product_customization_targets(self) -> None:
+        self.fixture.write_product_customization()
+        self.fixture.manifest["rules"].append(
+            {"role": "sans", "family": "*"}
+        )
+        self.fixture._write_manifest(self.fixture.manifest)
+        profile = load_profile(self.fixture.profile_dir)
+        roles = resolve_roles(profile, _EMPTY_LOG)
+        work = self.root / "work-product-module"
+        work.mkdir()
+        source = open_source(
+            self.fixture.source,
+            None,
+            None,
+            {"system", "product", "system_ext"},
+            work,
+            _EMPTY_LOG,
+        )
+        self.addCleanup(source.close)
+        plan = make_profile_plan(
+            source=source,
+            profile=profile,
+            roles=roles,
+            scope="main",
+            include=[],
+            exclude=[],
+            theme_fonts=False,
+            log=_EMPTY_LOG,
+        )
+        target = self.root / "out" / "font-product-module.zip"
+        module_plan = module_module.plan_module(
+            plan, target, None, "Test Author", REPO_ROOT
+        )
+        self.assertIn(
+            "system/product/etc/fonts_customization.xml",
+            [entry.path for entry in module_plan.configs],
+        )
+        product_targets = [
+            entry
+            for entry in module_plan.targets
+            if entry.path.startswith("system/product/fonts/")
+        ]
+        self.assertEqual(len(product_targets), 3)
+        font_list = module_plan.font_list.decode()
+        self.assertTrue(all(entry.path in font_list for entry in product_targets))
+        output = self.root / "overrides-product-module"
+        report = write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        module_module.write_module(
+            module_plan, output, report, force=False, log=_EMPTY_LOG
+        )
+        with zipfile.ZipFile(target) as archive:
+            names = set(archive.namelist())
+            self.assertIn(
+                "system/product/etc/fonts_customization.xml", names
+            )
+            self.assertIsNone(archive.testzip())
+            xml = archive.read(
+                "system/product/etc/fonts_customization.xml"
+            ).decode("utf-8")
+            self.assertIn("font-patch-", xml)
+            self.assertIn("Fancy.ttf", xml)
+            self.assertIn("GoogleSansClock-Regular.ttf", xml)
+            self.assertNotIn("GoogleSans-Regular.ttf", xml)
 
     def test_offline_profile_without_props_id_fallback(self) -> None:
         work = self.root / "work-fallback"

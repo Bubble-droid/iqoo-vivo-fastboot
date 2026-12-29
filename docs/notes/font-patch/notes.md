@@ -1243,3 +1243,83 @@ exec "./dev/build-gsi.sh" \
   仍无属性时使用字体 / profile 名作为 id 基础并在 README 明示未读取到设备属性。
 - 离线模块只反映生成时来源的分区布局与字体配置；刷入其他 ROM、分区布局或字体
   配置不同的设备前仍需重新生成。实际模块挂载与字体效果需在目标设备确认。
+
+---
+
+## font-patch profile 支持 product fonts_customization.xml 默认 UI
+
+日期：2026-12-30 00:21
+状态：实现、单测与真实 OTA + GSI 离线验证完成。
+
+### 目标
+
+- 让 font profile 规则可以命中 product `fonts_customization.xml` 中的默认 UI
+  命名族，尤其是 `google-sans*` 与 `variable-*`。
+- 支持规则匹配 `<family-list name="...">` 内部的匿名 `<family>`。
+- 保持装饰主题字体默认不替换，继续由 `--theme-fonts` 显式开启。
+- 修正 profile `add_families` 作用于 `fonts-modification` 根时缺少
+  `customizationType="new-named-family"` 的问题。
+- 更新内置 `linux-fontconfig` 配方、README、测试与开发记录。
+
+### 实现
+
+- `font_patch/profile.py`：
+  - `Rule.matches()` 的 `family` 匹配在 `ref.family_name` 为空时回退到
+    `ref.family_list_name`；直接 `<family name>` 保持原有匹配语义。
+  - 这样 `google-sans-flex` 等 `<family-list>` 下无 name 的内层 `<family>`
+    可以通过 family-list 名命中规则。
+- `font_patch/profile_plan.py`：
+  - 替换报告中的 `family` 在 `family_name` 为空时记录 `family_list_name`，
+    便于识别 family-list 替换。
+  - `add_families` 作用于 `fonts-modification` 根时写入
+    `customizationType="new-named-family"`；`aliases` / `add_families` 仍可通过
+    `config` glob 限定到 product 配置。
+- `profiles/linux-fontconfig/profile.json`：
+  - 新增 `google-sans*`、`variable-*` 到 `sans` 角色的规则；不映射到 `ui`
+    （Noto Sans CJK SC），避免拉丁 UI 使用 CJK 字体和模块体积膨胀。
+  - 时钟类 `google-sans-clock` / `google-sans-flex-clock` 仍受文件名 `clock`
+    保护，不会替换。
+- 文档同步 `tools/font-patch/README.md`：补充默认 UI 规则、family-list 匹配、
+  `add_families` 的 `customizationType`、`config` 限定与字重收敛边界。
+
+### 验证
+
+- 单测：`python3 -m unittest discover -s tools/font-patch/tests -v` 共 123 项通过。
+  - `test_profile.py`：新增 product `fonts_customization.xml` 合成 fixture；
+    验证规则替换 `google-sans`、`google-sans-flex`（family-list）、
+    `variable-body-large`，默认跳过装饰主题族与受保护时钟族；验证
+    `--theme-fonts` 显式开启后主题族被替换；验证 `add_families` 在
+    `fonts-modification` 下写入 `customizationType="new-named-family"` 且
+    `aliases` 可按 `config` 作用于 product；验证 profile 模块 zip 包含
+    `system/product/etc/fonts_customization.xml` 与 product 字体目标；验证内置
+    `linux-fontconfig` 包含 `google-sans*` / `variable-*` 规则。
+- 真实 OTA + GSI 离线验证：使用本地 update-full OTA 与 crDroid GSI 执行
+  `--profile linux-fontconfig --ota ... --gsi ... --module-zip ... --dry-run --json`
+  与实际写出：
+  - dry-run：`source.device` 为 `None`，模块 id 为 `fontpatch_2022`，名称为
+    `Font Patch: linux-fontconfig (2022)`；product `fonts_customization.xml` 有
+    38 个默认 UI 族替换，2 个时钟族受保护跳过；共 18 个字体输出（14 个 system
+    字体 + 4 个 product Roboto 字体）。
+  - 实际写出：模块 zip 24 个条目、78,099,667 字节，`testzip()` 通过，sha256 与
+    报告一致，脚本权限均为 `0755`；`fonts.list` 18 行、其中 4 个
+    `system/product/fonts/font-patch-Roboto-*.ttf` 目标，`fonts.files` 14 行；
+    模块打包字体 14 个，system 与 product 目标共享同一份打包字体。
+  - product XML 含 152 处 `font-patch-` 引用；`GoogleSans-Regular.ttf` /
+    `GoogleSansFlex-Regular.ttf` 不再被默认 UI 族引用，
+    `GoogleSansClock-Regular.ttf`、`ios.ttf`、`ELRIOTT2.ttf` 等时钟 / 主题字体
+    保持不变。
+  - 解压到临时目录模拟安装：`customize.sh` 创建 18 个目标硬链接并写出 14 行
+    `font.sha256`；`post-fs-data.sh` 返回 0，全部目标存在，其中 4 个 product
+    目标存在。
+- 未在实机安装新模块、未刷机、未修改设备或用户数据；设备当前仍运行此前安装的
+  旧版 `fontpatch_2022` 模块。
+
+### 结论与边界
+
+- 现有 `fonts_customization.xml` 解析、规划与修补能力已可复用；本次仅补 profile
+  规则匹配 family-list、`add_families` 的 `fonts-modification` 属性与内置配方
+  规则，没有新增独立解析器。
+- 默认 UI 映射到 Roboto 后，原可变字体 100–900 字重会按角色收敛为 500 / 700；
+  装饰主题字体仍需 `--theme-fonts` 显式开启，且受规则匹配限制。
+- 不同 OEM 的 product 默认 UI 族名可能不同，需要在 profile 中配置对应规则；
+  新模块的实际挂载与字体显示效果仍需在目标设备安装并重启后确认。

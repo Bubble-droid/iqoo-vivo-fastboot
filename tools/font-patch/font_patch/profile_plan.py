@@ -494,7 +494,7 @@ def make_profile_plan(
                     config=config_key,
                     action="replace",
                     role=role_name,
-                    family=first_ref.family_name,
+                    family=first_ref.family_name or first_ref.family_list_name,
                     lang=first_ref.family_lang,
                     fallback_for=fallback_for,
                     old_filenames=sorted(
@@ -589,7 +589,10 @@ def make_profile_plan(
             role_faces = roles.get(spec.role, [])
             if not role_faces:
                 continue
-            new_family = ET.Element("family", {"name": spec.name})
+            new_family_attrs = {"name": spec.name}
+            if config.root_tag == "fonts-modification":
+                new_family_attrs["customizationType"] = "new-named-family"
+            new_family = ET.Element("family", new_family_attrs)
             new_report = []
             for face in role_faces:
                 output_name = output_names[face.path]
