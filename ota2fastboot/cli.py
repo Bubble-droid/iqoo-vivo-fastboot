@@ -7,7 +7,6 @@ from pathlib import Path
 
 from common.util import parse_size
 
-from . import __doc__ as TOOL_DOC
 from .builder import build
 from .constants import DEFAULT_DEVICE_SIZE
 
@@ -15,8 +14,6 @@ from .constants import DEFAULT_DEVICE_SIZE
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Convert an extracted vivo/iQOO full OTA into a fastboot package",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=TOOL_DOC,
     )
     parser.add_argument("package", type=Path, help="extracted OTA directory")
     parser.add_argument("--output", type=Path, help="output directory")
