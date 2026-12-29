@@ -42,6 +42,8 @@ set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
+HELPER_DIR="$ROOT_DIR/dev/helper/build-device"
+COMMON_HELPER_DIR="$ROOT_DIR/dev/helper/common"
 
 # --- personal inputs ---------------------------------------------------------
 
@@ -217,40 +219,13 @@ skipped() { [[ -n "${SKIP[$1]:-}" ]]; }
 # dev/build-gsi.sh splits every --tool string with shlex; quote the tokens here so
 # paths with spaces or shell metacharacters survive that round trip.
 tool_string() {
-  python3 -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' "$@"
+  python3 "$COMMON_HELPER_DIR/shell_join.py" "$@"
 }
 
 # Print the caller's positional OTA directory, if any. --tool is a dev/build-gsi.sh
 # option, so its value must not be mistaken for the OTA directory.
 find_positional() {
-  python3 - "$@" <<'PY'
-import sys
-from ota2fastboot.cli import make_parser
-
-value_options = {
-    option
-    for action in make_parser()._actions
-    if action.nargs != 0
-    for option in action.option_strings
-}
-value_options.add("--tool")
-value_options.add("--skip")
-value_options.add("--gsi-variant")
-args = sys.argv[1:]
-expect_value = False
-for arg in args:
-    if expect_value:
-        expect_value = False
-    elif arg.startswith("--") and "=" in arg:
-        continue
-    elif arg.startswith("-"):
-        if arg in value_options:
-            expect_value = True
-    else:
-        print(arg)
-        sys.exit(0)
-sys.exit(1)
-PY
+  python3 "$HELPER_DIR/find_positional.py" "$@"
 }
 
 # --- checks ------------------------------------------------------------------

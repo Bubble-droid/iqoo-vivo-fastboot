@@ -26,6 +26,7 @@ set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
+HELPER_DIR="$ROOT_DIR/dev/helper/build-gsi"
 
 die() {
   printf 'build.sh: %s\n' "$*" >&2
@@ -57,14 +58,7 @@ done
 # Options that consume a following value, read from ota2fastboot so the list
 # cannot drift. Needed to tell a positional OTA directory from an option value.
 mapfile -t VALUE_OPTIONS < <(
-  python3 - <<'PY'
-from ota2fastboot.cli import make_parser
-
-for action in make_parser()._actions:
-    if action.nargs != 0:
-        for option in action.option_strings:
-            print(option)
-PY
+  python3 "$HELPER_DIR/value_options.py"
 )
 ((${#VALUE_OPTIONS[@]})) || die "cannot read the ota2fastboot options"
 
@@ -114,16 +108,7 @@ declare -A PLACEHOLDERS=(
 
 for raw in "${TOOL_STRINGS[@]}"; do
   mapfile -d '' -t tokens < <(
-    python3 -c '
-import os, shlex, sys
-
-try:
-    parts = shlex.split(sys.argv[1])
-except ValueError as exc:
-    sys.stderr.write(f"build.sh: cannot parse --tool string: {exc}\n")
-    sys.exit(2)
-sys.stdout.write("\0".join(os.path.expanduser(a) for a in parts))
-' "$raw"
+    python3 "$HELPER_DIR/split_tool.py" "$raw"
   )
   ((${#tokens[@]})) || die "empty --tool string"
 

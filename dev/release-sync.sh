@@ -25,6 +25,8 @@ set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
+HELPER_DIR="$ROOT_DIR/dev/helper/release-sync"
+COMMON_HELPER_DIR="$ROOT_DIR/dev/helper/common"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { printf 'release-sync: %s\n' "$*" >&2; exit 2; }
@@ -44,7 +46,7 @@ ASSETS_DIR="$MIRROR/assets"
 ARCHIVE_NAME="${TAG}.tar.gz"
 ARCHIVE_DIR="$ROOT_DIR/build/tmp/release-sync"
 ARCHIVE="$ARCHIVE_DIR/$ARCHIVE_NAME"
-ARCHIVE_SCRIPT="$ROOT_DIR/dev/release-archive.py"
+ARCHIVE_SCRIPT="$COMMON_HELPER_DIR/release-archive.py"
 
 # The archive is scratch input for upload/verification only; remove it and
 # any empty scratch directories when the script exits, including on error.
@@ -66,7 +68,7 @@ command -v python3 >/dev/null || die "python3 not found"
 # Run a command, or only print it in dry-run mode. Quote each argument in the
 # preview so messages with spaces read back as a copy-pasteable command.
 preview() {
-  python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' "$@"
+  python3 "$COMMON_HELPER_DIR/shell_join.py" "$@"
 }
 run() {
   if [[ "$APPLY" -eq 1 ]]; then
@@ -92,15 +94,7 @@ MEMBER_ARGS=()
 while IFS= read -r pair; do
   [[ -n "$pair" ]] || continue
   MEMBER_ARGS+=("$pair")
-done < <(python3 - "$MIRROR/notes.md" <<'PY'
-import re, sys
-line_re = re.compile(r'^\|\s*`([^`]+)`\s*\|\s*`([0-9a-f]{64})`\s*\|')
-for line in open(sys.argv[1], encoding='utf-8'):
-    m = line_re.match(line.rstrip('\n'))
-    if m and m.group(1).startswith('build/input/'):
-        print(f'{m.group(2)}  {m.group(1)}')
-PY
-)
+done < <(python3 "$HELPER_DIR/notes_members.py" "$MIRROR/notes.md")
 python3 "$ARCHIVE_SCRIPT" verify "$ARCHIVE" "$ARCHIVE_SHA" "${MEMBER_ARGS[@]}" ||
   die "archive verification failed"
 # --- current state -----------------------------------------------------------
@@ -124,33 +118,7 @@ say ""
 # corrected notes are written back to notes.md before publishing.
 say "== notes =="
 sync_notes_sha() {
-  python3 - "$MIRROR/notes.md" "$ARCHIVE_SHA" "$@" <<'PY'
-import sys, re
-notes, archive_sha = sys.argv[1], sys.argv[2]
-write = '--write' in sys.argv[3:]
-line_re = re.compile(r'^(\|\s*`([^`]+)`\s*\|\s*`)([0-9a-f]{64})(`\s*\|)')
-changed = []
-out = []
-with open(notes, encoding='utf-8') as f:
-    for line in f.read().split('\n'):
-        m = line_re.match(line)
-        if m:
-            name = m.group(2)
-            new = archive_sha if name.endswith('.tar.gz') else None
-            if new and m.group(3) != new:
-                changed.append((name, m.group(3), new))
-                line = line_re.sub(lambda x: x.group(1) + new + x.group(4), line, count=1)
-        out.append(line)
-
-for name, old, new in changed:
-    print(f'  ~ {name}: {old} -> {new}', file=sys.stderr)
-if not changed:
-    print('  = notes sha256 already in sync', file=sys.stderr)
-
-if write and changed:
-    with open(notes, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(out))
-PY
+  python3 "$HELPER_DIR/sync_notes.py" "$MIRROR/notes.md" "$ARCHIVE_SHA" "$@"
 }
 
 if [[ "$APPLY" -eq 1 ]]; then

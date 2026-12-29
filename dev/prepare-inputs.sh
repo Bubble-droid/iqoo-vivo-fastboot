@@ -35,6 +35,7 @@ set -euo pipefail
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
 HELPER_DIR="$ROOT_DIR/dev/helper/prepare-inputs"
+COMMON_HELPER_DIR="$ROOT_DIR/dev/helper/common"
 
 say() { printf '%s\n' "$*"; }
 die() {
@@ -472,7 +473,7 @@ RELEASE_MEMBERS=(
   "build/input/boot-patch/$KSUINIT_NAME|$KSUINIT|$KSUINIT_SHA256|KernelSU init stub"
   "build/input/boot-patch/$KSU_LKM_NAME|$KSU_LKM|$KSU_LKM_SHA256|KernelSU LKM"
 )
-RELEASE_ARCHIVE_TOOL="$ROOT_DIR/dev/release-archive.py"
+RELEASE_ARCHIVE_TOOL="$COMMON_HELPER_DIR/release-archive.py"
 
 # Print owner/repo for releases hosted in this repository. RELEASE_REPO (or
 # GITHUB_REPOSITORY) wins; otherwise derive it from origin so the gh-less

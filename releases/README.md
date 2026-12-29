@@ -46,7 +46,7 @@ releases/
 
 脚本行为：
 
-- 用 `dev/release-archive.py` 把 `assets/` 确定性打成 `<tag>.tar.gz`，成员为
+- 用 `dev/helper/common/release-archive.py` 把 `assets/` 确定性打成 `<tag>.tar.gz`，成员为
   `build/input/...`，并打印包与每个成员的 sha256
 - 资产文件变更后，自动按真实字节校正 `notes.md` 中 Assets 表格的包摘要与成员表
   摘要（只改表格行，不动 provenance 文字），再把 notes 发布到 release
@@ -58,6 +58,6 @@ releases/
 本机手动校验单包：
 
 ```sh
-python3 dev/release-archive.py verify build/tmp/release-sync/build-inputs.tar.gz
-python3 dev/release-archive.py members build/tmp/release-sync/build-inputs.tar.gz
+python3 dev/helper/common/release-archive.py verify build/tmp/release-sync/build-inputs.tar.gz
+python3 dev/helper/common/release-archive.py members build/tmp/release-sync/build-inputs.tar.gz
 ```

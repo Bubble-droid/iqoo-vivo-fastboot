@@ -13,7 +13,7 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 | [generate-keys.sh](#devgenerate-keyssh) | 生成本地 AVB 密钥、APK 签名 keystore 与 `identity.txt` |
 | [clean.sh](#devcleansh) | 清理可再生成的构建产物、临时目录与缓存 |
 | [release-sync.sh](#devrelease-syncsh) | 将 `releases/<tag>/` 镜像同步到 GitHub release，并签名移动 tag |
-| [release-archive.py](#devrelease-archivepy) | 创建、校验确定性 release 归档 |
+| [helper/common/release-archive.py](#devhelpercommonrelease-archivepy) | 创建、校验确定性 release 归档 |
 
 ## 通用约定
 
@@ -28,6 +28,9 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 - 涉及写入或删除的脚本默认只预览或要求显式参数：`build-device.sh --dry-run`、
   `clean.sh --dry-run`、`release-sync.sh` 默认 dry-run。设备侧操作只有
   `prepare-inputs.sh --from-device` 的只读 `adb shell getprop`；脚本本身不刷机。
+- Python 辅助脚本统一放在 `dev/helper/`：`dev/helper/<所属脚本>/` 放该 shell 脚本
+  专用的拆分脚本，`dev/helper/common/` 放跨脚本共用工具（`shell_join.py`、
+  `ota2fastboot_cli.py`、`release-archive.py`）。
 
 ## dev/build-device.sh
 
@@ -196,15 +199,15 @@ vendor 组装、属性合成与脱敏、release 下载、OTA zip 解压），由
 把签名 tag 强制移到当前 `HEAD` 并推送，最后更新 release target commitish。
 需要 `gh`、`git`、`sha256sum`、`python3`，以及已配置的签名 key。
 
-## dev/release-archive.py
+## dev/helper/common/release-archive.py
 
-`release-sync.sh` 使用的归档工具，也可单独校验：
+`release-sync.sh` 与 `prepare-inputs.sh` 共用的归档工具，也可单独校验：
 
 ```sh
-python3 dev/release-archive.py create releases/build-inputs/assets build/tmp/release-sync/build-inputs.tar.gz
-python3 dev/release-archive.py sha256 build/tmp/release-sync/build-inputs.tar.gz
-python3 dev/release-archive.py members build/tmp/release-sync/build-inputs.tar.gz
-python3 dev/release-archive.py verify <archive> <sha256> "<member-sha>  <member>"
+python3 dev/helper/common/release-archive.py create releases/build-inputs/assets build/tmp/release-sync/build-inputs.tar.gz
+python3 dev/helper/common/release-archive.py sha256 build/tmp/release-sync/build-inputs.tar.gz
+python3 dev/helper/common/release-archive.py members build/tmp/release-sync/build-inputs.tar.gz
+python3 dev/helper/common/release-archive.py verify <archive> <sha256> "<member-sha>  <member>"
 ```
 
 归档固定 mtime / 权限 / 属主 / 压缩参数，成员按路径排序，因此同一输入树
