@@ -1098,6 +1098,32 @@ class ProfileTest(unittest.TestCase):
             "ro.vivo.lte.voice.type",
         ):
             self.assertNotIn(key, stock)
+        helper = str(directory / "scripts" / "treble-pref.sh")
+        self.assertEqual(
+            props["ims"]["boot_completed"],
+            [
+                {
+                    "seclabel": "u:r:phhsu_daemon:s0",
+                    "user": "root",
+                    "args": [
+                        "/product/bin/gsi-adapt-ims-prefs.sh",
+                        "boolean",
+                        "key_ims_force_enable_setting",
+                        "true",
+                    ],
+                }
+            ],
+        )
+        self.assertEqual(
+            props["ims"]["scripts"],
+            [
+                {
+                    "relative": "product/bin/gsi-adapt-ims-prefs.sh",
+                    "path": helper,
+                    "mode": 0o755,
+                }
+            ],
+        )
         self.assertEqual(props["camera"]["restore"], {})
         self.assertEqual(
             props["camera"]["boot_completed"],
@@ -1107,6 +1133,9 @@ class ProfileTest(unittest.TestCase):
                     "user": "root",
                     "args": [
                         "/product/bin/gsi-adapt-camera-prefs.sh",
+                        "boolean",
+                        "key_misc_multi_camera",
+                        "true",
                     ],
                 }
             ],
@@ -1116,9 +1145,7 @@ class ProfileTest(unittest.TestCase):
             [
                 {
                     "relative": "product/bin/gsi-adapt-camera-prefs.sh",
-                    "path": str(
-                        directory / "scripts" / "camera-prefs.sh"
-                    ),
+                    "path": helper,
                     "mode": 0o755,
                 }
             ],
@@ -1149,6 +1176,26 @@ class ProfileTest(unittest.TestCase):
                         "/system/bin/phh-prop-handler.sh",
                         "persist.sys.phh.sf.background_blur",
                     ],
+                },
+                {
+                    "seclabel": "u:r:phhsu_daemon:s0",
+                    "user": "root",
+                    "args": [
+                        "/product/bin/gsi-adapt-blur-prefs.sh",
+                        "string",
+                        "key_display_sf_blur_algorithm",
+                        "disabled",
+                    ],
+                },
+            ],
+        )
+        self.assertEqual(
+            props["blur"]["scripts"],
+            [
+                {
+                    "relative": "product/bin/gsi-adapt-blur-prefs.sh",
+                    "path": helper,
+                    "mode": 0o755,
                 }
             ],
         )
@@ -1924,19 +1971,27 @@ class CliTest(unittest.TestCase):
             self.assertIn(
                 "on property:sys.boot_completed=1\n"
                 "    exec u:r:phhsu_daemon:s0 root -- "
-                "/product/bin/gsi-adapt-camera-prefs.sh\n",
+                "/product/bin/gsi-adapt-camera-prefs.sh "
+                "boolean key_misc_multi_camera true\n",
                 camera,
             )
             self.assertNotIn(
                 "on property:persist.sys.phh.include_all_cameras=false",
                 camera,
             )
-            script = output / "product/bin/gsi-adapt-camera-prefs.sh"
-            self.assertTrue(script.is_file())
-            self.assertTrue(script.stat().st_mode & 0o111)
             self.assertIn(
-                "key_misc_multi_camera", script.read_text(encoding="utf-8")
+                "on property:sys.boot_completed=1\n"
+                "    exec u:r:phhsu_daemon:s0 root -- "
+                "/product/bin/gsi-adapt-ims-prefs.sh "
+                "boolean key_ims_force_enable_setting true\n",
+                ims,
             )
+            for name in ("camera", "blur", "ims"):
+                script = output / f"product/bin/gsi-adapt-{name}-prefs.sh"
+                self.assertTrue(script.is_file())
+                self.assertTrue(script.stat().st_mode & 0o111)
+                text = script.read_text(encoding="utf-8")
+                self.assertIn("<boolean|string> <key> <value>", text)
             self.assertIn(
                 "setprop persist.sys.phh.sf.background_blur disabled", blur
             )
@@ -1944,7 +1999,10 @@ class CliTest(unittest.TestCase):
                 "on property:sys.boot_completed=1\n"
                 "    exec u:r:phhsu_daemon:s0 root -- "
                 "/system/bin/phh-prop-handler.sh "
-                "persist.sys.phh.sf.background_blur\n",
+                "persist.sys.phh.sf.background_blur\n"
+                "    exec u:r:phhsu_daemon:s0 root -- "
+                "/product/bin/gsi-adapt-blur-prefs.sh "
+                "string key_display_sf_blur_algorithm disabled\n",
                 blur,
             )
             for value in (

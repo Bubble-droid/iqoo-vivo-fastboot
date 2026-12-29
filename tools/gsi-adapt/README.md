@@ -145,6 +145,8 @@ overrides/
 ├── product/app/org.codeaurora.ims/
 │   └── org.codeaurora.ims.apk
 ├── product/bin/gsi-adapt-camera-prefs.sh
+├── product/bin/gsi-adapt-blur-prefs.sh
+├── product/bin/gsi-adapt-ims-prefs.sh
 ├── product/etc/init/gsi-adapt-ims.rc
 ├── product/etc/init/gsi-adapt-camera.rc
 ├── product/etc/init/gsi-adapt-blur.rc
@@ -152,9 +154,10 @@ overrides/
 ```
 
 `product/etc/init` 下的脚本跟随 profile 的 `props` 组件分类：内置 profile 的 IMS、
-相机、模糊开关、通用原厂属性各生成一个 rc 文件，互不混写。`props.camera` 的
-`scripts` 另发布 `product/bin/gsi-adapt-camera-prefs.sh`，供相机 rc 在
-`sys.boot_completed=1` 后调用。
+相机、模糊开关、通用原厂属性各生成一个 rc 文件，互不混写。`props.ims`、
+`props.camera`、`props.blur` 的 `scripts` 各发布一份
+`product/bin/gsi-adapt-<name>-prefs.sh`，供对应 rc 在 `sys.boot_completed=1` 后
+更新 TrebleApp 偏好。
 
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
 包名由 git 推导的 `<owner>.<project>` 与机型、功能段组成（可用
@@ -186,7 +189,7 @@ profiles/pd2172f-a16-crdroid/
 │   ├── blur.json
 │   └── stock.json
 └── scripts/
-    └── camera-prefs.sh
+    └── treble-pref.sh
 ```
 
 ```jsonc
@@ -221,10 +224,10 @@ profiles/pd2172f-a16-crdroid/
     },
     {
       "type": "props",
-      "name": "camera",
-      "source": "props/camera.json",
+      "name": "blur",
+      "source": "props/blur.json",
       "restore": {            // 可选：属性被写成这些值时，用 on property 触发器改回目标值
-        "persist.sys.phh.include_all_cameras": ["false"]
+        "persist.sys.phh.sf.background_blur": ["kawase"]
       },
       "boot_completed": [     // 可选：sys.boot_completed=1 后执行的 init exec 命令
         {
@@ -234,10 +237,20 @@ profiles/pd2172f-a16-crdroid/
             "/system/bin/phh-prop-handler.sh",
             "persist.sys.phh.sf.background_blur"
           ]
+        },
+        {
+          "seclabel": "u:r:phhsu_daemon:s0",
+          "user": "root",
+          "args": [
+            "/product/bin/gsi-adapt-blur-prefs.sh",
+            "string",
+            "key_display_sf_blur_algorithm",
+            "disabled"
+          ]
         }
       ],
       "scripts": {            // 可选：overrides 内目标路径 -> profile 内脚本路径，输出 0755
-        "product/bin/gsi-adapt-camera-prefs.sh": "scripts/camera-prefs.sh"
+        "product/bin/gsi-adapt-blur-prefs.sh": "scripts/treble-pref.sh"
       }
     },
     {
@@ -489,15 +502,32 @@ TrebleApp 的 “Request IMS network” **没有预设**：它是 SharedPreferen
 | `ro.telephony.default_network` | `33,33` | GSI `RILConstants` 读取默认网络模式（8+8 DSDS 的 NR+LTE 等全制式）；缺失时回退 0，已有订阅记录不会被自动改写 |
 | `persist.sys.phh.sf.background_blur` | `disabled` | 由 PHH `phh-prop-handler.sh` 应用为关闭全局窗口模糊（`supports_background_blur=0`、`disable_window_blurs=1`），避免 SurfaceFlinger 模糊合成拖慢 120Hz 动画 |
 
-TrebleApp 的 “Expose Aux cameras” 勾选状态来自其 SharedPreferences
-`key_misc_multi_camera`，init 只写属性无法改变 UI；关闭该开关时
-`include_all_cameras=false`，但 init 写入的 `vendor.camera.aux.packagelist` 仍在，
-系统相机会把辅助摄像头逐个暴露成重复镜头。因此 `props.camera` 不再使用 `restore`
-强拉属性，而是在 `sys.boot_completed=1`（早于 `BOOT_COMPLETED` 广播拉起的
-TrebleApp Starter）执行 `product/bin/gsi-adapt-camera-prefs.sh`：偏好文件不存在或
-缺少该键时写入 `true`，已有值保持不变（尊重用户手动关闭），并修正属主、权限与
-SELinux 标签。TrebleApp 启动后读到 `true`，自己设置属性、保持 UI 勾选，系统相机
-走逻辑多摄。
+TrebleApp 的偏好存在
+`/data/data/me.phh.treble.app/shared_prefs/me.phh.treble.app_preferences.xml`，
+init 只写属性无法改变 UI。profile 属性与偏好项对应如下：
+
+| 属性 | TrebleApp 偏好 | 设置项 |
+| --- | --- | --- |
+| `persist.sys.phh.include_all_cameras=true` | `key_misc_multi_camera=true` | Expose Aux cameras |
+| `persist.sys.phh.sf.background_blur=disabled` | `key_display_sf_blur_algorithm=disabled` | Blur Mecanism |
+| `persist.dbg.volte_avail_ovr` / `persist.dbg.wfc_avail_ovr` / `persist.dbg.allow_ims_off`=`1` | `key_ims_force_enable_setting=true` | Force the presence of 4G Calling setting |
+
+TrebleApp 开机启动会重放 `key_misc_multi_camera`，但不会重放 blur 与 IMS
+force-enable 偏好；且偏好只在其自身变化时写属性。因此 `props.ims`、`props.camera`、
+`props.blur` 各配一个 `boot_completed` 命令，在 `sys.boot_completed=1`（早于
+`BOOT_COMPLETED` 广播拉起的 TrebleApp Starter）执行
+`product/bin/gsi-adapt-<name>-prefs.sh`，把对应偏好写成 profile 值；脚本会替换已有
+旧值，并修正属主、权限与 SELinux 标签。profile 的 init rc 每次开机都会重设属性，
+UI 手动修改在当次会话可能生效，但重启后回到 profile 值（blur 另有 `restore`
+触发器把属性拉回 `disabled`）；要长期改变需同时修改 profile 属性并重新构建
+overrides。
+
+`props.camera` 不使用 `restore` 强拉 `include_all_cameras`：偏好为 `true` 时
+TrebleApp 会自行写回 `true`，并把 `vendor.camera.aux.packagelist` /
+`camera.aux.packagelist` 设为 `nothing`，系统相机走逻辑多摄；偏好为 `false` 时则写
+`false` 并清空辅助相机列表，但 init 写入的原厂 `vendor.camera.aux.packagelist` 仍在，
+把辅助摄像头逐个暴露成重复镜头。开机预置 `true` 后 TrebleApp 启动读到正确状态并
+自己完成上述属性与重启操作。
 
 TrebleApp 也可能按 `key_display_sf_blur_algorithm` 偏好把
 `persist.sys.phh.sf.background_blur` 写成启用算法，因此 `props.blur` 对
@@ -506,8 +536,8 @@ TrebleApp 也可能按 `key_display_sf_blur_algorithm` 偏好把
 此时 SettingsProvider 可能尚未就绪，导致 `settings put global
 disable_window_blurs 1` 失败；因此 `props.blur` 另配 `boot_completed`，在
 `sys.boot_completed=1` 后以 `u:r:phhsu_daemon:s0 root` 重新执行同一 handler，
-确保全局窗口模糊开关最终生效。如需在设备上重新启用全局模糊，应从 profile 删除
-`props.blur` 组件后重新构建 overrides。
+并把偏好写成 `disabled`，确保全局窗口模糊开关与 UI 最终生效。如需在设备上重新启用
+全局模糊，应从 profile 删除 `props.blur` 组件后重新构建 overrides。
 
 回滚：从 profile 删除对应 `props` 组件或属性，重新构建 overrides。
 详细调研与验证记录见 [camera-aux 开发记录](../../docs/notes/camera-aux/notes.md) 与

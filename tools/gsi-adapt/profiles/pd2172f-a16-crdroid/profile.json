@@ -58,7 +58,22 @@
     {
       "type": "props",
       "name": "ims",
-      "source": "props/ims.json"
+      "source": "props/ims.json",
+      "boot_completed": [
+        {
+          "seclabel": "u:r:phhsu_daemon:s0",
+          "user": "root",
+          "args": [
+            "/product/bin/gsi-adapt-ims-prefs.sh",
+            "boolean",
+            "key_ims_force_enable_setting",
+            "true"
+          ]
+        }
+      ],
+      "scripts": {
+        "product/bin/gsi-adapt-ims-prefs.sh": "scripts/treble-pref.sh"
+      }
     },
     {
       "type": "props",
@@ -69,12 +84,15 @@
           "seclabel": "u:r:phhsu_daemon:s0",
           "user": "root",
           "args": [
-            "/product/bin/gsi-adapt-camera-prefs.sh"
+            "/product/bin/gsi-adapt-camera-prefs.sh",
+            "boolean",
+            "key_misc_multi_camera",
+            "true"
           ]
         }
       ],
       "scripts": {
-        "product/bin/gsi-adapt-camera-prefs.sh": "scripts/camera-prefs.sh"
+        "product/bin/gsi-adapt-camera-prefs.sh": "scripts/treble-pref.sh"
       }
     },
     {
@@ -97,8 +115,21 @@
             "/system/bin/phh-prop-handler.sh",
             "persist.sys.phh.sf.background_blur"
           ]
+        },
+        {
+          "seclabel": "u:r:phhsu_daemon:s0",
+          "user": "root",
+          "args": [
+            "/product/bin/gsi-adapt-blur-prefs.sh",
+            "string",
+            "key_display_sf_blur_algorithm",
+            "disabled"
+          ]
         }
-      ]
+      ],
+      "scripts": {
+        "product/bin/gsi-adapt-blur-prefs.sh": "scripts/treble-pref.sh"
+      }
     },
     {
       "type": "props",

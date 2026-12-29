@@ -141,3 +141,7 @@ TrebleApp 确认：
 
 - 下次刷入包含新 overrides 的镜像后，开机 `sys.boot_completed=1` 会执行 `props.camera` 的 exec；可通过 Treble Settings “Expose Aux cameras” 勾选状态、`persist.sys.phh.include_all_cameras=true`、`camera.aux.packagelist=nothing` 与 `dumpsys media.camera` 设备数确认。
 - 回滚：从 profile 删除 `props.camera` 的 `scripts`/`boot_completed` 或整个组件后重新构建 overrides。
+
+## 2026-12-29 后续：偏好预置脚本泛化
+
+- `scripts/camera-prefs.sh` 已泛化为 `scripts/treble-pref.sh`，并改为每次开机按 profile 覆盖 `key_misc_multi_camera`；同一脚本同时同步 blur 与 IMS 偏好，详见 [PD2172F Treble Settings UI 与属性一致性](../pd2172f-ui-prefs/notes.md)。
