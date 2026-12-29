@@ -82,7 +82,7 @@ unzip -q <full-ota>.zip -d <full-ota>
 ## 功能
 
 - 重建全部动态分区：`system`、`vendor`、`product`、`system_ext`、`odm`、`vendor_dlkm`
-- `--gsi`：用 GSI 的 `system.img` 替换 OTA 的 `system`，自动展开 sparse、按需放大逻辑分区、重算并重签 AVB；构建时比较 GSI 与 OTA `boot.img` 的内核基线
+- `--gsi`：用 GSI 的 `system.img` 替换 OTA 的 `system`，自动展开 sparse、按需放大逻辑分区、重算并重签 AVB；默认清理仍挂载原厂分区中失效的 ART 预编译产物、不可用 overlay/APK 并按实际大小重建分区（`--keep-stock-files` 可关闭）；构建时比较 GSI 与 OTA `boot.img` 的内核基线
 - `--recovery IMG`：用 `IMG` 整体替换物理 `recovery` 分区，自动展开 sparse、按 OTA recovery 分区大小校验、重算 hash footer 并重签 AVB
 - `--overrides DIR`：构建期把文件覆盖进动态分区镜像，支持 ext4 与 EROFS，覆盖后重算 hashtree 并重签 AVB
 - 支持完整 `*.new.dat`、分段 `*.new.dat.1..N` 与 Brotli `*.new.dat.br`
@@ -114,6 +114,9 @@ unzip -q <full-ota>.zip -d <full-ota>
 | `brotli` | 解压 `*.new.dat.br` |
 | `lpmake` / `lpdump` | 生成并校验 `super.img` |
 | `e2fsck` | 校验 ext4 分区镜像 |
+| `debugfs` / `resize2fs` | 修改 ext4 分区镜像，并在 GSI 清理后缩容 |
+| `dump.erofs` / `fsck.erofs` / `mkfs.erofs` | 读取、校验并重建 EROFS 分区镜像 |
+| `aapt2` / `apksigner` | 可选：GSI 清理时比较 overlay 资源与 APK 签名；缺失时跳过对应检查并告警 |
 | `avbtool` | 校验并重签 AVB 链、重算 hashtree；`--skip-avb` 可跳过校验 |
 | `liblz4` | 修改 vendor_boot ramdisk 与 EROFS fstab 时重压缩；`--keep-avb` 可跳过 |
 | `adb` / `fastboot` | 仅在 `--probe-device` / `--require-device` 时探测；刷机时使用 |

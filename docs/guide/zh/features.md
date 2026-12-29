@@ -20,6 +20,19 @@
 
 参考：AOSP [GSI 刷写要求](https://source.android.com/setup/build/gsi#flashing-gsis) 与 [crDroid GSI Treble README](https://github.com/Doze-off/crdroid_gsi_treble/blob/16.2/README.mkdn)。
 
+### GSI 原厂分区自动清理
+
+`--gsi` 默认在提取仍挂载的原厂分区后、应用 `--overrides` 与重签 AVB 前执行清理；`--keep-stock-files` 可关闭。规则只删除能从镜像内容证明在 GSI 上无效的路径：
+
+- 删除 `<partition>/{app,priv-app}/**/oat` 目录中的原厂 ART 预编译产物（保留 APK）。
+- 删除目标包在 GSI 与保留原厂分区中均不存在的 overlay APK；目标为 `android` 且仍有资源在 GSI `framework-res` 中存在的 overlay、目标包存在且部分资源有效的 overlay 保留。资源对比使用 `aapt2`。
+- 删除硬性不可用的原厂 APK：`minSdkVersion` 高于 GSI SDK、平台共享 UID 签名冲突、缺失 required `<uses-library>`、与 GSI 同包名且签名不同且版本不高于 GSI 版本而被遮蔽；签名比较使用 `apksigner`。缺少 `aapt2` / `apksigner` 时跳过对应检查并记录警告，不删除无法判定的 APK。
+- lib/bin 不自动删除；只扫描并记录可疑项（ELF 解释器路径缺失、未解析的 `DT_NEEDED`、悬空内部符号链接）到日志与 `meta/build.json` 的 `stock_cleanup.candidates.lib_bin`，因为静态依赖分析无法可靠覆盖 APEX、VNDK 与链接命名空间。
+- 未挂载或已从 `super` 删除的分区、vendor HAL/固件、`vendor_dlkm` 模块、`etc` 配置、可能生效的 overlay 不会被清理；用户 `--overrides` 优先于自动清理，冲突路径跳过自动清理。
+- 清理并入 overrides 的删除计划，修改过的分区按清理后的实际镜像大小重建并缩容到 AVB 所需最小分区大小：EROFS 走整树重建，ext4 在可用时执行 `resize2fs -M`。新大小写回 `super` 计划，用于 `lpmake`、AVB hashtree 与报告；`meta/BUILD.md` / `meta/build.json` 记录删除清单、字节数与分区大小变化。启用清理时会忽略 `--reuse-raw` 重新提取原厂分区。
+- `--dry-run` 不提取 OTA 分区，无法预览清理结果，只记录清理会在提取后执行。
+- 与 `--overrides` 同时使用时，用户新增/替换内容仍按 `--overrides` 规则处理；清理只追加删除项。需要保留全部原厂文件时使用 `--keep-stock-files`。
+
 ## 替换 recovery 分区（--recovery）
 
 `--recovery IMG` 用整块镜像替换 OTA 的物理 `recovery` 分区，和 `--gsi` 对称：

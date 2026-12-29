@@ -38,6 +38,7 @@ from .overrides import (
     detect_gsi_skipped_partitions,
     load_overrides,
 )
+from .stock_cleanup import detect_stock_cleanup, merge_cleanup_plan
 from .package import check_script_contract, copy_scripts, write_package_env
 from .recovery import RecoveryImage, inspect_recovery, prepare_recovery
 from .report import (
@@ -882,9 +883,18 @@ def _run(
         )
 
     skipped: set[str] = set()
+    runtime_skipped: set[str] = set()
+    keep_skipped = getattr(args, "keep_skipped_partitions", False)
+    cleanup_enabled = gsi is not None and not getattr(
+        args, "keep_stock_files", False
+    )
     if gsi is not None:
-        if getattr(args, "keep_skipped_partitions", False):
+        if keep_skipped:
             log("  GSI skip_mount.cfg: ignored (--keep-skipped-partitions)")
+            if not gsi.sparse:
+                runtime_skipped = detect_gsi_skipped_partitions(
+                    gsi.image, log, quiet=True
+                )
         elif gsi.sparse:
             if args.dry_run:
                 log(
@@ -895,6 +905,7 @@ def _run(
                 log("  GSI skip_mount.cfg: inspecting after sparse expansion")
         else:
             skipped = detect_gsi_skipped_partitions(gsi.image, log)
+            runtime_skipped = set(skipped)
 
     recovery: RecoveryImage | None = None
     if args.recovery is not None:
@@ -989,6 +1000,14 @@ def _run(
     log(f"disk space estimate: {fmt_size(need)}")
 
     if args.dry_run:
+        if gsi is not None:
+            if cleanup_enabled:
+                log(
+                    "GSI stock cleanup: runs after partition extraction; "
+                    "not previewed in --dry-run"
+                )
+            else:
+                log("GSI stock cleanup: disabled (--keep-stock-files)")
         log("dry-run: plan validated, no partition images written")
         return 0
 
@@ -1005,18 +1024,22 @@ def _run(
 
     if gsi is not None:
         prepare_gsi(gsi, raw_dir / "system.img", log)
-        if gsi.sparse and not getattr(args, "keep_skipped_partitions", False):
-            extra = detect_gsi_skipped_partitions(raw_dir / "system.img", log)
-            new = _drop_skipped(plan.sizes, plan.groups, extra, log)
-            if new:
-                plan.dropped.update(new)
-                log(
-                    "super partitions after GSI skips: "
-                    + ", ".join(
-                        f"{name}={fmt_size(size)}"
-                        for name, size in sorted(plan.sizes.items())
+        if gsi.sparse:
+            extra = detect_gsi_skipped_partitions(
+                raw_dir / "system.img", log, quiet=keep_skipped
+            )
+            runtime_skipped |= extra
+            if not keep_skipped:
+                new = _drop_skipped(plan.sizes, plan.groups, extra, log)
+                if new:
+                    plan.dropped.update(new)
+                    log(
+                        "super partitions after GSI skips: "
+                        + ", ".join(
+                            f"{name}={fmt_size(size)}"
+                            for name, size in sorted(plan.sizes.items())
+                        )
                     )
-                )
         if gsi_kernel is None or gsi_kernel.get("required") is None:
             # A sparse image without a sidecar build.prop can only be read
             # after simg2img has expanded it.
@@ -1027,16 +1050,66 @@ def _run(
     log("=== copying physical images ===")
     firmware_copied = copy_firmware(package, out_fw, log, devcfg_type)
 
-    if overrides_plan is not None and args.reuse_raw:
-        log("overrides: --reuse-raw disabled so overrides are not applied twice")
+    if (overrides_plan is not None or cleanup_enabled) and args.reuse_raw:
+        if overrides_plan is not None:
+            log("overrides: --reuse-raw disabled so overrides are not applied twice")
+        if cleanup_enabled:
+            log("stock cleanup: --reuse-raw disabled so cleanup is recomputed")
         args.reuse_raw = False
     raw_parts = extract_partitions(package, out_fw, raw_dir, plan, args, log)
     packaged_oem = extract_oem_variants(
         package, out_fw, raw_parts, plan, args, log
     )
 
+    stock_cleanup_plan = None
+    stock_cleanup_report: dict | None = None
+    if gsi is not None:
+        log("=== GSI stock cleanup ===")
+        if not cleanup_enabled:
+            log("  disabled (--keep-stock-files)")
+        else:
+            stock_cleanup_plan = detect_stock_cleanup(
+                raw_parts,
+                plan.sizes,
+                runtime_skipped,
+                tmp_root(),
+                log,
+                gsi.sdk,
+            )
+            if stock_cleanup_plan.items:
+                overrides_plan, accepted = merge_cleanup_plan(
+                    overrides_plan,
+                    stock_cleanup_plan,
+                    set(plan.sizes),
+                    log,
+                )
+                stock_cleanup_plan.items = accepted
+                for item in accepted:
+                    log(
+                        f"  remove {item.partition}/{item.path} "
+                        f"({item.category}, {fmt_size(item.size)}): {item.reason}"
+                    )
+                log(
+                    "  removed "
+                    f"{len(stock_cleanup_plan.items)} paths, "
+                    f"{fmt_size(stock_cleanup_plan.total_bytes())} of file data"
+                )
+            else:
+                log("  no invalid stock files found")
+            for warning in stock_cleanup_plan.warnings:
+                log(f"  warning: {warning}")
+            for candidate in stock_cleanup_plan.candidates:
+                log(
+                    f"  candidate {candidate.partition}/{candidate.path}: "
+                    f"{candidate.reason} (not removed)"
+                )
+            stock_cleanup_report = stock_cleanup_plan.to_dict()
+
     overridden: set[str] = set()
     overrides_report: dict = {}
+    cleanup_partitions = (
+        stock_cleanup_plan.partitions() if stock_cleanup_plan else set()
+    )
     if overrides_plan is not None:
         overrides_report = apply_overrides(
             overrides_plan,
@@ -1045,20 +1118,34 @@ def _run(
             tmp_root(),
             log,
             grow=not getattr(args, "no_grow_overrides", False),
+            shrink=cleanup_partitions,
             device_size=plan.device_size,
         )
         overridden = set(overrides_report.get("partitions", {}))
         updated_sizes = overrides_report.get("sizes")
         if updated_sizes:
             plan.sizes.update(updated_sizes)
-        if overrides_report.get("grown"):
+        if overrides_report.get("grown") or overrides_report.get("shrunk"):
             log(
-                "super partitions after overrides: "
+                "super partitions after overrides/cleanup: "
                 + ", ".join(
                     f"{name}={fmt_size(size)}"
                     for name, size in sorted(plan.sizes.items())
                 )
             )
+        if stock_cleanup_report is not None:
+            stock_cleanup_report["size_changes"] = {
+                "grown": [
+                    item
+                    for item in overrides_report.get("grown", [])
+                    if item.get("partition") in cleanup_partitions
+                ],
+                "shrunk": [
+                    item
+                    for item in overrides_report.get("shrunk", [])
+                    if item.get("partition") in cleanup_partitions
+                ],
+            }
 
     log("=== filesystem check ===")
     fsck_targets = {
@@ -1170,7 +1257,7 @@ def _run(
             boot_size=boot.partition_size if boot else None,
             temp_dir=tmp_root(),
         )
-        if overrides_report:
+        if overrides_report and args.overrides is not None:
             avb_patch["overrides"] = overrides_report
     else:
         log("  skipped (--keep-avb)")
@@ -1226,6 +1313,7 @@ def _run(
                 avb_stripped=avb_stripped,
                 gsi=gsi,
                 gsi_skipped=plan.dropped,
+                stock_cleanup=stock_cleanup_report,
             ),
             encoding="utf-8",
         )
@@ -1265,7 +1353,10 @@ def _run(
             gsi=gsi,
             gsi_kernel=gsi_kernel,
             gsi_skipped=plan.dropped,
-            overrides=overrides_report,
+            overrides=(
+                overrides_report if args.overrides is not None else None
+            ),
+            stock_cleanup=stock_cleanup_report,
             recovery=recovery,
             boot=boot,
         ),
@@ -1308,7 +1399,10 @@ def _run(
         "avb": avb_results,
         "avb_stripped": avb_stripped,
         "avb_patch": avb_patch,
-        "overrides": overrides_report,
+        "overrides": (
+            overrides_report if args.overrides is not None else None
+        ),
+        "stock_cleanup": stock_cleanup_report,
     }
     build_json = meta_dir / "build.json"
     build_json.write_text(

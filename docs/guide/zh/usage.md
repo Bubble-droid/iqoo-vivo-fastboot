@@ -180,6 +180,7 @@ OEM 修复：
 | `--device-size SIZE` | 设备 `super` 分区大小。默认 `15032385536`（14 GiB，iQOO 9 / 9 Pro）；`--probe-device` 时改用手机报告值 |
 | `--gsi PATH` | 用 GSI 替换 `system`：`PATH` 可以是 `system.img`，也可以是包含 `system.img` 的目录。自动展开 sparse、按需放大 `system` 逻辑分区、重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
 | `--keep-skipped-partitions` | 配合 `--gsi`：保留 `skip_mount.cfg` 声明不挂载的 OTA 逻辑分区，不删除 |
+| `--keep-stock-files` | 配合 `--gsi`：关闭仍挂载原厂分区的自动清理（失效 ART 预编译产物、不可用 overlay/APK 等）；默认启用 |
 | `--recovery IMG` | 用 `IMG` 整体替换物理 `recovery` 分区：`IMG` 可以是 recovery 镜像，也可以是包含 `recovery.img` 的目录。自动展开 sparse、按 OTA recovery 分区大小校验、重算 hash footer 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
 | `--boot IMG` | 用 `IMG` 整体替换物理 `boot` 分区：`IMG` 可以是 boot 镜像，也可以是包含 `boot.img` 的目录。按 OTA boot 分区大小校验，重算 hash footer 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
 | `--overrides DIR` | 构建期文件覆盖目录：`DIR` 下按 `system/`、`system_ext/`、`product/`、`vendor/`、`vendor_dlkm/`、`odm/` 组织文件；支持 `.replace` / `.remove` 标记和 `remove.txt` / `replace.txt` 清单。修改后的分区会重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb`、`--no-super` 同用 |

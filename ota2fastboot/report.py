@@ -72,6 +72,7 @@ def render_package_readme(
     avb_stripped: bool,
     gsi: GsiInfo | None = None,
     gsi_skipped: dict[str, int] | None = None,
+    stock_cleanup: dict | None = None,
 ) -> str:
     version = props.get("post-version", props.get("post-build-incremental", "unknown"))
     device = props.get("pre-device", "unknown")
@@ -251,6 +252,21 @@ def render_package_readme(
         "`*#06#` 为准。"
     )
 
+    cleanup_line = ""
+    if gsi is not None and stock_cleanup is not None:
+        removed = stock_cleanup.get("removed") or {}
+        count = removed.get("items", 0)
+        if count:
+            cleanup_line = (
+                f"\n- 已自动清理仍挂载原厂分区中的 {count} 个无效文件"
+                f"（{fmt_size(removed.get('bytes', 0))}），并按清理后的实际"
+                "镜像大小重建受影响分区。"
+            )
+        else:
+            cleanup_line = (
+                "\n- 已检查仍挂载的原厂分区，未发现需要清理的无效文件。"
+            )
+
     if gsi is None:
         gsi_note = ""
         gsi_line = ""
@@ -284,7 +300,7 @@ def render_package_readme(
             f"（SDK `{gsi.sdk if gsi.sdk is not None else 'unknown'}`）\n"
             "- 构建时已按需展开 sparse 镜像，并按 `super` 目标尺寸重算 "
             "AVB hashtree，再用包内密钥重签整条校验链。\n"
-            f"{mount_note}"
+            f"{mount_note}{cleanup_line}\n"
             "- GSI 与厂商分区版本不匹配时可能无法开机；首次启动前建议清空 "
             "`userdata`。\n"
         )
@@ -391,6 +407,7 @@ def render_build_md(
     gsi_kernel: dict | None = None,
     gsi_skipped: dict[str, int] | None = None,
     overrides: dict | None = None,
+    stock_cleanup: dict | None = None,
     recovery: RecoveryImage | None = None,
     boot: BootImage | None = None,
 ) -> str:
@@ -525,6 +542,77 @@ def render_build_md(
                 "listed in the GSI `skip_mount.cfg`.",
                 "",
             ]
+
+    if stock_cleanup is not None:
+        removed = stock_cleanup.get("removed") or {}
+        items = removed.get("paths") or []
+        lines += [
+            "",
+            "## GSI stock cleanup",
+            "",
+            "Known-invalid files in still-mounted stock partitions were removed",
+            "before AVB re-signing; affected images were rebuilt at their actual",
+            "cleaned size.",
+            "",
+            f"Removed {removed.get('items', 0)} paths, "
+            f"{removed.get('bytes', 0)} bytes "
+            f"({fmt_size(removed.get('bytes', 0))}).",
+            "",
+        ]
+        partitions = removed.get("partitions") or {}
+        if partitions:
+            lines += [
+                "| partition | items | bytes | categories |",
+                "|-----------|-------|-------|------------|",
+            ]
+            for name in sorted(partitions):
+                entry = partitions[name]
+                categories = ", ".join(
+                    f"`{key}`: {value}"
+                    for key, value in sorted((entry.get("categories") or {}).items())
+                )
+                lines.append(
+                    f"| `{name}` | {entry.get('items', 0)} | "
+                    f"{entry.get('bytes', 0)} | {categories} |"
+                )
+            lines.append("")
+        if items:
+            lines += [
+                "Removed paths are recorded in `meta/build.json`; each entry",
+                "includes the partition, path, category, reason and size.",
+                "",
+            ]
+        changes = stock_cleanup.get("size_changes") or {}
+        for label, key in (("grown", "grown"), ("shrunk", "shrunk")):
+            entries = changes.get(key) or []
+            if not entries:
+                continue
+            lines += [
+                f"Partition size changes ({label}):",
+                "",
+                "| partition | previous (bytes) | new (bytes) | filesystem (bytes) |",
+                "|-----------|------------------|-------------|--------------------|",
+            ]
+            for item in entries:
+                lines.append(
+                    f"| `{item.get('partition', 'unknown')}` | "
+                    f"{item.get('from', 0)} | "
+                    f"{item.get('to', 0)} | "
+                    f"{item.get('fs', 0)} |"
+                )
+            lines.append("")
+        candidates = (
+            (stock_cleanup.get("candidates") or {}).get("lib_bin") or []
+        )
+        if candidates:
+            lines += [
+                f"lib/bin report-only candidates: {len(candidates)} "
+                "(not removed; see `meta/build.json`).",
+                "",
+            ]
+        warnings = stock_cleanup.get("warnings") or []
+        if warnings:
+            lines += ["Warnings: " + "; ".join(str(item) for item in warnings), ""]
 
     if boot is not None:
         lines += [

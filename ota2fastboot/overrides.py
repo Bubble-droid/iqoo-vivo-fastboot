@@ -1279,6 +1279,7 @@ def _apply_erofs(
     log: Log,
     *,
     grow: bool = True,
+    shrink: bool = False,
     device_size: int | None = None,
 ) -> dict:
     log(f"  {partition}: reading EROFS metadata")
@@ -1338,13 +1339,15 @@ def _apply_erofs(
     _verify_erofs_output(new_path, overridden, tree, resolver, partition, log)
     new_size = new_path.stat().st_size
     grown = None
+    shrunk = None
     if sizes and partition in sizes:
         required = _min_avb_partition_size(new_size)
-        if required > sizes[partition]:
+        old_size = sizes[partition]
+        if required > old_size:
             if not grow:
                 raise ToolError(
                     f"rebuilt {partition} needs {required} bytes, larger than "
-                    f"the {sizes[partition]}-byte partition; rerun without "
+                    f"the {old_size}-byte partition; rerun without "
                     "--no-grow-overrides or reduce the override payload"
                 )
             limit = (
@@ -1358,7 +1361,6 @@ def _apply_erofs(
                     f"only allows {limit}; enlarge --device-size or reduce the "
                     "override payload"
                 )
-            old_size = sizes[partition]
             sizes[partition] = required
             grown = {
                 "partition": partition,
@@ -1368,6 +1370,18 @@ def _apply_erofs(
             }
             log(
                 f"  {partition}: partition grown {fmt_size(old_size)} -> "
+                f"{fmt_size(required)} for the rebuilt EROFS image"
+            )
+        elif shrink and required < old_size:
+            sizes[partition] = required
+            shrunk = {
+                "partition": partition,
+                "from": old_size,
+                "to": required,
+                "fs": new_size,
+            }
+            log(
+                f"  {partition}: partition shrunk {fmt_size(old_size)} -> "
                 f"{fmt_size(required)} for the rebuilt EROFS image"
             )
     new_path.replace(path)
@@ -1386,6 +1400,8 @@ def _apply_erofs(
     }
     if grown:
         report["grown"] = grown
+    if shrunk:
+        report["shrunk"] = shrunk
     return report
 
 
@@ -1843,6 +1859,8 @@ def _apply_ext4(
     work: Path,
     resolver: ContextResolver | None,
     log: Log,
+    *,
+    shrink: bool = False,
 ) -> dict:
     if shutil.which("debugfs") is None or shutil.which("e2fsck") is None:
         raise ToolError("debugfs and e2fsck are required for ext4 overrides")
@@ -1930,8 +1948,57 @@ def _apply_ext4(
         raise ToolError(f"e2fsck -fn {partition} failed: {detail[-2000:]}")
 
     _verify_ext4_output(path, overridden, staging, resolver, partition, log)
+    shrunk = None
+    rebuilt_size = None
+    if shrink and sizes and partition in sizes:
+        if command_missing("resize2fs"):
+            log(
+                f"  {partition}: resize2fs not found; keeping the original "
+                "partition size after cleanup"
+            )
+        else:
+            if _has_footer(path):
+                _run(
+                    ["avbtool", "erase_footer", "--image", str(path)],
+                    what=f"avbtool erase_footer {partition}",
+                )
+            _run(
+                ["resize2fs", "-M", str(path)],
+                what=f"resize2fs -M {partition}",
+            )
+            fs_size = _ext4_block_count(path) * BLOCK
+            if fs_size > 0:
+                _truncate_file(path, fs_size)
+                rebuilt_size = fs_size
+                check = subprocess.run(
+                    ["e2fsck", "-fn", str(path)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                if check.returncode != 0:
+                    detail = (check.stderr or check.stdout).decode(
+                        "utf-8", "replace"
+                    )
+                    raise ToolError(
+                        f"e2fsck -fn {partition} failed after shrink: "
+                        f"{detail[-2000:]}"
+                    )
+                required = _min_avb_partition_size(fs_size)
+                if required < sizes[partition]:
+                    old_size = sizes[partition]
+                    sizes[partition] = required
+                    shrunk = {
+                        "partition": partition,
+                        "from": old_size,
+                        "to": required,
+                        "fs": fs_size,
+                    }
+                    log(
+                        f"  {partition}: partition shrunk {fmt_size(old_size)} -> "
+                        f"{fmt_size(required)} after cleanup"
+                    )
     shutil.rmtree(staging, ignore_errors=True)
-    return {
+    report = {
         "files": sum(1 for item in overridden.values() if item["kind"] == "file"),
         "dirs": sum(1 for item in overridden.values() if item["kind"] == "dir"),
         "symlinks": sum(
@@ -1941,6 +2008,11 @@ def _apply_ext4(
         "replaced": stats["replaced"],
         "fs": "ext4",
     }
+    if rebuilt_size is not None:
+        report["rebuilt_size"] = rebuilt_size
+    if shrunk:
+        report["shrunk"] = shrunk
+    return report
 
 
 def _sha256(path: Path) -> str:
@@ -2108,7 +2180,12 @@ def _link_destination(target: str) -> str:
     return posixpath.normpath(posixpath.join("/", target))
 
 
-def detect_gsi_skipped_partitions(system: Path, log: Log) -> set[str]:
+def detect_gsi_skipped_partitions(
+    system: Path,
+    log: Log,
+    *,
+    quiet: bool = False,
+) -> set[str]:
     """Partitions the GSI's ``skip_mount.cfg`` tells first-stage init to skip.
 
     AOSP reads ``/system_ext/etc/init/config/skip_mount.cfg`` after switching
@@ -2140,7 +2217,8 @@ def detect_gsi_skipped_partitions(system: Path, log: Log) -> set[str]:
             config = "/" + rel
             break
     if text is None:
-        log("  GSI skip_mount.cfg: not found; keeping all OTA partitions")
+        if not quiet:
+            log("  GSI skip_mount.cfg: not found; keeping all OTA partitions")
         return set()
 
     patterns = [
@@ -2154,13 +2232,16 @@ def detect_gsi_skipped_partitions(system: Path, log: Log) -> set[str]:
         if name != "system"
         and any(fnmatch.fnmatchcase(f"/{name}", pattern) for pattern in patterns)
     }
-    if skipped:
-        log(
-            f"  GSI skip_mount.cfg ({config}): "
-            + ", ".join("/" + name for name in sorted(skipped))
-        )
-    else:
-        log(f"  GSI skip_mount.cfg ({config}): no matching logical partitions")
+    if not quiet:
+        if skipped:
+            log(
+                f"  GSI skip_mount.cfg ({config}): "
+                + ", ".join("/" + name for name in sorted(skipped))
+            )
+        else:
+            log(
+                f"  GSI skip_mount.cfg ({config}): no matching logical partitions"
+            )
     return skipped
 
 
@@ -2633,6 +2714,7 @@ def apply_overrides(
     log: Log,
     *,
     grow: bool = True,
+    shrink: set[str] | None = None,
     device_size: int | None = None,
 ) -> dict:
     """Apply the plan to the raw partition images and return a report."""
@@ -2657,6 +2739,7 @@ def apply_overrides(
         return {
             "partitions": {},
             "grown": [],
+            "shrunk": [],
             "grow": grow,
             "layout": {
                 "system_as_root": layout.system_as_root,
@@ -2669,6 +2752,7 @@ def apply_overrides(
     report: dict = {
         "partitions": {},
         "grown": [],
+        "shrunk": [],
         "grow": grow,
         "layout": {
             "system_as_root": layout.system_as_root,
@@ -2706,7 +2790,14 @@ def apply_overrides(
                 log=log,
             )
             details = _apply_ext4(
-                partition, path, plan, sizes, work, resolver, log
+                partition,
+                path,
+                plan,
+                sizes,
+                work,
+                resolver,
+                log,
+                shrink=bool(shrink and partition in shrink),
             )
             if grown:
                 details["grown"] = grown
@@ -2720,10 +2811,13 @@ def apply_overrides(
                 resolver,
                 log,
                 grow=grow,
+                shrink=bool(shrink and partition in shrink),
                 device_size=device_size,
             )
         if details.get("grown"):
             report["grown"].append(details["grown"])
+        if details.get("shrunk"):
+            report["shrunk"].append(details["shrunk"])
         report["partitions"][partition] = details
     if sizes is not None:
         report["sizes"] = dict(sizes)

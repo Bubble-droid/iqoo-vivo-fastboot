@@ -45,7 +45,9 @@ chmod +x ./*.sh
 - 重建 `super.img` 中的动态分区；支持完整、分段与 Brotli `new.dat`，以及
   ext4 / EROFS、boot v3/v4、vendor_boot v3/v4。
 - 支持 `--gsi` 替换 `system`、`--recovery` / `--boot` 替换物理分区、`--overrides`
-  构建期覆盖文件，并自动重算 hashtree / 重签 AVB。
+  构建期覆盖文件，并自动重算 hashtree / 重签 AVB；`--gsi` 构建默认清理仍挂载
+  原厂分区中失效的 ART 预编译产物、不可用 overlay/APK 并按实际镜像大小重建分区，
+  可用 `--keep-stock-files` 关闭。
 - 可探测已连接的 ADB 设备，读取 `super` 大小、OEM/VGC 身份与机型；默认关闭以保证
   构建可复现。
 - 生成安全/完整/含 modem 三类刷机清单，支持 Linux、macOS 与 Windows 目标平台。

@@ -124,3 +124,143 @@ OTA 仍把 `product`（约 1.4 GiB）、`system_ext`（约 285 MiB）、`oem`（
    dry-run、真实构建与实机刷入通过。
 2. 2026-12-02：实机发现删除 `oem` 后 `repair_oem` 失败；改为始终保留 `oem`，
    重建整包并从 bootloader 实机刷入通过。
+
+---
+
+## 7. GSI 原厂分区自动清理（2026-12-29）
+
+日期：2026-12-29
+状态：实现、单元测试与真实 OTA + GSI 构建验证完成；未做实机刷入验证。
+
+### 7.1 背景与目标
+
+GSI 只替换 `system`，仍挂载的原厂 `vendor` / `odm` / `vendor_dlkm` 中保留着面向原厂
+framework 预编译的 ART 产物、目标应用已不存在的 overlay APK，以及与 GSI 冲突或
+无法加载的 APK。目标是让 `--gsi` 构建默认清理能由镜像内容证明在 GSI 上无效的文件，
+并按清理后的实际内容重建、缩容受影响分区；普通原厂构建行为不变。
+
+用户确认的决策：
+
+- 仅在 `--gsi` 构建默认启用；新增 `--keep-stock-files` 关闭。
+- 默认 R1–R3；R4 lib/bin 只扫描报告，不自动删除，不做 opt-in 自动删除。
+- 清理后重建真实镜像大小：EROFS 按实际内容重建并缩容逻辑分区到 AVB 所需最小尺寸；
+  ext4 用 `resize2fs -M` 缩容并截断到文件系统大小；新大小写入 `super` 计划、AVB
+  hashtree 与报告。
+- 自动清理并入 `OverridePlan` removals，经现有 `apply_overrides()` 统一处理；
+  用户 `--overrides` 优先，冲突路径跳过自动清理。
+- 清理导致分区变化时禁用 `--reuse-raw`；`--dry-run` 不提取 OTA 分区，只记录清理会在
+  提取后执行，不预览结果。
+- 实机刷入、解锁、清数据前必须另行询问。
+
+### 7.2 最终行为
+
+- **R1 ART 预编译产物**：删除仍挂载原厂分区 `<partition>/{app,priv-app}/**/oat`
+  目录，保留 APK 本体。
+- **R2 不可适用 overlay**：解析 AXML manifest 的 `targetPackage`、`isStatic`；
+  目标包在 GSI 与保留原厂分区中均不存在时删除。目标为 `android` 且资源仍存在于
+  GSI `framework-res` 的 overlay、目标包存在且部分资源有效的 overlay 保留；资源对比
+  使用 `aapt2 dump resources`。无法解析或工具缺失时记录告警并保留。
+- **R3 不可用原厂 APK**：删除 `minSdkVersion` 高于 GSI SDK、平台共享 UID 签名冲突、
+  缺失 required `<uses-library>`、与 GSI 同包名且签名不同且版本不高于 GSI 的遮蔽 APK；
+  签名比较使用 `apksigner`。同包名版本未知、工具缺失或证据不足时保守不删。
+- **R4 lib/bin 只报告**：扫描 ELF `DT_INTERP` 目标缺失、未解析 `DT_NEEDED`、悬空内部
+  符号链接，写入日志与 `meta/build.json` 的 `stock_cleanup.candidates.lib_bin`，不删除。
+  静态依赖分析无法可靠覆盖 APEX、VNDK/LLNDK 命名空间、dlopen 与运行时配置。
+- 不清理未挂载/已从 `super` 删除的分区、vendor HAL/固件、`vendor_dlkm` 模块、`etc`
+  配置和仍可能生效的 overlay；不按 OEM 包名前缀或单次崩溃记录删除 APP。
+- 清理分区按清理后的实际镜像重建并缩容；报告 `meta/build.json` 记录删除路径、分类、
+  原因、字节数、分区大小变化与候选/告警；`meta/BUILD.md` 与包 README 给出摘要。
+- 清理启用时禁用 `--reuse-raw` 并重新提取原厂分区；`--keep-skipped-partitions` 下仍
+  静默探测 GSI `skip_mount.cfg` 的运行时跳过分区，用于过滤不清理的分区。
+
+### 7.3 实现
+
+- 新增 `ota2fastboot/stock_cleanup.py`：
+  - 纯 Python AXML manifest 解析（package、versionCode、minSdk、sharedUserId、
+    uses-library、overlay target/isStatic/priority）；
+  - 只读 EROFS/ext4 镜像遍历与读取，EROFS 读取失败时回退 `dump.erofs --cat`，
+    ext4 回退 `debugfs`；
+  - GSI 包索引扫描 system APK 与 APEX 内 APK（APEX payload 经 `_ImageView` 支持
+    ext4/erofs，APK 物化到临时文件避免内存膨胀）；
+  - 实现 R1/R2/R3/R4；`aapt2` 资源对比与 `apksigner` 证书比较带缓存，失败/缺失时
+    告警且不删除；
+  - `merge_cleanup_plan()` 合并进 `OverridePlan` removals，用户 removals/replacements
+    冲突时跳过自动清理。
+- `ota2fastboot/overrides.py`：`_apply_erofs()` 重建后按 `_min_avb_partition_size()`
+  缩容并写回 `sizes[partition]`；`_apply_ext4()` 支持 `resize2fs -M`、按文件系统大小
+  截断、`e2fsck -fn` 校验；`apply_overrides(shrink=...)` 汇总 `shrunk`；
+  `detect_gsi_skipped_partitions(quiet=...)` 支持静默探测。
+- `ota2fastboot/builder.py`：`--gsi` 且未 `--keep-stock-files` 时在
+  `extract_partitions()` 后调用检测并合并清理计划；清理分区集合传给
+  `apply_overrides(shrink=...)` 并更新 `plan.sizes`；清理报告写入 `build.json`、
+  `BUILD.md` 与包 README；启用清理时禁用 `--reuse-raw`；`--dry-run` 记录无法预览；
+  `avb_patch["overrides"]` 仅在用户传入 `--overrides` 时写入。
+- `ota2fastboot/cli.py`：新增 `--keep-stock-files`。
+- `ota2fastboot/report.py`：BUILD.md 增加清理清单、精确字节数分区大小变化、lib/bin
+  候选数与告警；包 README 增加清理摘要。
+- 文档：同步 `README.md`、`README.en.md`、`docs/guide/zh/features.md`、
+  `docs/guide/en/features.md`、`docs/guide/zh/usage.md`、`docs/guide/en/usage.md`、
+  `docs/guide/zh/scope.md`、`docs/guide/en/scope.md`、`ota2fastboot/__init__.py`。
+
+### 7.4 单元测试
+
+新增 `tests/test_stock_cleanup.py`，覆盖：
+
+- AXML manifest 解析字段与非法输入；
+- R1 删除 `oat` 保留 APK；
+- R2 目标包缺失删除、资源全部失效删除、部分有效保留、工具缺失保留并告警；
+- R3 `minSdk` 过高、required uses-library 缺失、平台共享 UID 签名冲突、同包名遮蔽
+  版本规则、已有 library 不误删；
+- R4 lib/bin 只报告不删除；
+- `merge_cleanup_plan()` 用户 removal/file 优先、无既有 plan 时创建；
+- CLI `--keep-stock-files` 解析；
+- 合成 ext4 镜像 `apply_overrides(shrink=...)` 缩容与 `e2fsck -fn`；
+- BUILD.md 清理报告显示精确分区字节数。
+
+`python3 -m compileall -q ota2fastboot common` 通过；`python3 -m unittest discover -s tests`
+62 项全部通过。
+
+### 7.5 真实样本只读检测
+
+样本：`PD2172F_EX_A_15.3.19.0.W30.V000L1` + `crDroid-13.1-GSI_treble_arm64-ab-VANILLA-20261202.img`，
+只读检测约 38 秒：
+
+- `vendor` 检测到 13 项清理（6 个 `app/*/oat` 共约 528KB 和 7 个失效 overlay APK），
+  保留 `VivoFrameworksResRRO.apk`、`FrameworksResTarget_Vendor.apk`、`WifiResTarget*.apk`。
+- lib/bin 报告 91 个候选（90 个 ELF 未解析 `DT_NEEDED` + 1 个悬空符号链接），未删除。
+- GSI APK 843 个，APEX 44 个；`com.android.wifi.resources` 通过 APEX 索引解析成功。
+- 样本镜像：`vendor`、`odm`、`vendor_dlkm` 均为 EROFS；GSI 为 ext4 system-as-root。
+
+### 7.6 真实构建验证
+
+- 默认清理构建退出码 0；检测约 48 秒，删除 13 项、527048 字节（6 个 `oat` + 7 个
+  失效 overlay）；`build.json` 中 `overrides` 为 `null`，`stock_cleanup` 记录完整路径、
+  分类、原因、字节数、91 个 lib/bin 候选和告警。
+- `vendor` EROFS 整树重建成功，实际文件系统大小 1652367360 字节；分区大小从
+  1704067072 缩容到 1665556480 字节；`super_partitions` 与 `lpdump` 中 `vendor` 的
+  extent（3253040 × 512 = 1665556480）一致。
+- 从 `super.img` 解包复核：`fsck.erofs -p` 校验重建后的 `vendor`、`odm`、
+  `vendor_dlkm` 全部通过；`e2fsck -fn` 校验 `system` 通过；包内 `verify.sh` 53 个文件
+  通过；`avbtool verify_image` 校验 `vendor`、`system`、`odm`、`vendor_dlkm` 以及
+  `vbmeta.img --follow_chain_partitions` 全链通过。
+- 重建后的 `vendor` 中确认 `VivoFrameworksResRRO.apk`、`FrameworksResTarget_Vendor.apk`、
+  `WifiResTarget*.apk` 保留；`VivoResRRO.apk`、`VivoOfficeOverlay.apk`、
+  `BBKAccountOverlay.apk` 与 `app/CneApp/oat` 等已删除，`CneApp.apk` 保留。
+- `--dry-run`（默认与 `--keep-stock-files`）退出码均 0，日志分别说明清理会在提取后
+  执行/被关闭；非 GSI dry-run 不出现清理日志。
+- `--keep-stock-files` 完整构建退出码 0，`stock_cleanup` 与 `overrides` 均为 `null`，
+  `vendor` 保持原分区大小 1704067072 字节。
+- 报告表格使用精确字节数列；`meta/BUILD.md`、包 README 与 `meta/build.json` 均包含
+  清理与缩容信息。
+- 未做：实机刷入验证（按约定需另行征得用户同意）。
+
+### 7.7 风险与限制
+
+- `vendor` 等 EROFS 分区只要发生删除就会整树解包、PAX tar 与 `mkfs.erofs` 重打包；
+  本样本使用 LZ4HC level=9 重建约需数分钟，并占用临时磁盘空间。
+- R2/R3 依赖 `aapt2` / `apksigner`；工具缺失时对应检查跳过并告警，不删除无法判定的 APK。
+- R4 静态依赖分析存在大量假阳性，只报告不删除。
+- ext4 缩容依赖 `resize2fs`；缺失时保留原分区大小并记录日志。
+- 仅验证本样本 OTA 与 crDroid GSI；其他机型、GSI 与长期运行稳定性未验证；清理规则
+  可能随 GSI 实现差异出现漏报/保守保留。
+- 实机启动、overlay 生效、ART 重新编译与 vendor HAL 行为仍需另行实机验证。

@@ -67,6 +67,15 @@ def make_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--keep-stock-files",
+        action="store_true",
+        help=(
+            "with --gsi: disable automatic cleanup of known-invalid stock "
+            "files (stale ART artifacts, inapplicable overlays, unusable APKs) "
+            "in still-mounted OTA partitions"
+        ),
+    )
+    parser.add_argument(
         "--recovery",
         type=Path,
         metavar="IMG",
