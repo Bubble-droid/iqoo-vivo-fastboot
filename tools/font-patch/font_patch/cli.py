@@ -23,6 +23,8 @@ from .module import (
 )
 from .patch import write_overrides
 from .plan import Plan, make_plan
+from .profile import list_profiles, load_profile, resolve_roles
+from .profile_plan import ProfilePlan, make_profile_plan
 from .sfnt import describe_axes, parse_faces
 from .sources import cleanup_work, open_device_source, open_source
 
@@ -42,8 +44,21 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--font",
         type=Path,
-        required=True,
         help="custom TTF / OTF / TTC file (TTC: choose a face with --face)",
+    )
+    parser.add_argument(
+        "--profile",
+        metavar="NAME|DIR",
+        help=(
+            "apply a font profile (built-in name under tools/font-patch/profiles "
+            "or a directory containing profile.json); mutually exclusive with "
+            "--font"
+        ),
+    )
+    parser.add_argument(
+        "--list-profiles",
+        action="store_true",
+        help="list built-in font profiles and exit",
     )
     parser.add_argument(
         "--output",
@@ -387,6 +402,149 @@ def _print_plan(plan: Plan, json_mode: bool) -> None:
             print(f"  mapped: {len(mapping.post_script_names)}")
 
 
+def _profile_plan_dict(plan: ProfilePlan) -> dict:
+    return {
+        "profile": {
+            "name": plan.profile.name,
+            "description": plan.profile.description,
+            "manifest": str(plan.profile.manifest),
+            "roles": {
+                name: [
+                    {
+                        "file": str(face.path),
+                        "index": face.index,
+                        "weight": face.weight,
+                        "style": face.style,
+                        "family": face.family,
+                    }
+                    for face in faces
+                ]
+                for name, faces in plan.roles.items()
+            },
+        },
+        "source": {
+            "kind": plan.source.kind,
+            "partitions": sorted(plan.source.partitions),
+            "notes": plan.source.notes,
+            "device": (
+                plan.source.device.as_dict()
+                if plan.source.device is not None
+                else None
+            ),
+        },
+        "scope": plan.scope,
+        "theme_fonts": plan.theme_fonts,
+        "fallback_codepoints": len(plan.fallback_codepoints),
+        "updatable": {
+            "detected": plan.updatable_names,
+            "mapped": (
+                list(plan.updatable_family.post_script_names)
+                if plan.updatable_family is not None
+                else []
+            ),
+            "config": (
+                plan.updatable_family.config_key
+                if plan.updatable_family is not None
+                else None
+            ),
+            "family": (
+                plan.updatable_family.family_name
+                if plan.updatable_family is not None
+                else None
+            ),
+            "font": (
+                plan.updatable_family.font_filename
+                if plan.updatable_family is not None
+                else None
+            ),
+        },
+        "configs": [
+            {
+                "path": config.logical_path,
+                "families": config.family_count,
+                "fonts": len(config.fonts),
+            }
+            for config in plan.configs
+        ],
+        "outputs": [
+            {
+                "path": output.logical_path,
+                "source": str(output.source_path),
+                "size": output.size,
+                "ttc": output.is_ttc,
+                "faces": output.face_count,
+                "roles": sorted(output.roles),
+                "indexes": sorted(output.face_indexes),
+            }
+            for output in plan.outputs
+        ],
+        "replacements": [
+            replacement.as_dict() for replacement in plan.replacements
+        ],
+        "skipped": dict(sorted(plan.skipped.items())),
+    }
+
+
+def _print_profile_plan(plan: ProfilePlan, json_mode: bool) -> None:
+    if json_mode:
+        return
+    print("=== profile ===")
+    print(f"  name: {plan.profile.name}")
+    if plan.profile.description:
+        print(f"  description: {plan.profile.description}")
+    print(
+        f"  roles: {len(plan.roles)}, faces: "
+        f"{sum(len(faces) for faces in plan.roles.values())}"
+    )
+    print(f"  scope: {plan.scope}")
+    print("=== source ===")
+    for line in plan.source.describe():
+        print(f"  {line}")
+    print("=== configs ===")
+    for config in plan.configs:
+        print(
+            f"  {config.logical_path}: {config.family_count} families, "
+            f"{len(config.fonts)} font references"
+        )
+    print("=== replacements ===")
+    for replacement in plan.replacements:
+        target = replacement.family or replacement.lang or ""
+        if replacement.fallback_for:
+            target += f" (fallbackFor={replacement.fallback_for})"
+        old = ", ".join(replacement.old_filenames)
+        print(
+            f"  {replacement.action}: {replacement.config} [{replacement.role}] "
+            f"{target}"
+            + (f": {old}" if old else "")
+            + f" -> {len(replacement.new_fonts)} font(s)"
+        )
+    for reason, count in sorted(plan.skipped.items()):
+        print(f"  - {count} skipped: {reason}")
+    print("=== outputs ===")
+    for output in plan.outputs:
+        print(
+            f"  + {output.logical_path} [{', '.join(sorted(output.roles))}] "
+            f"({fmt_size(output.size)}"
+            + (f", {output.face_count} faces" if output.is_ttc else "")
+            + ")"
+        )
+    if plan.fallback_codepoints:
+        print(
+            f"  fallback codepoints kept on system fonts: "
+            f"{len(plan.fallback_codepoints)}"
+        )
+    if plan.updatable_names:
+        print("=== updatable fonts ===")
+        print(f"  detected: {len(plan.updatable_names)}")
+        if plan.updatable_family is not None:
+            mapping = plan.updatable_family
+            print(
+                f"  hidden family: {mapping.family_name} in "
+                f"{mapping.config_key} -> {mapping.font_filename}"
+            )
+            print(f"  mapped: {len(mapping.post_script_names)}")
+
+
 def _print_module_plan(
     module_plan: ModulePlan, dry_run: bool, json_mode: bool
 ) -> None:
@@ -401,10 +559,16 @@ def _print_module_plan(
     print(f"  path: {module_plan.target}")
     for name, prefix in sorted(module_plan.prefixes.items()):
         print(f"  {name}: /{prefix}")
-    print(
-        f"  font: {module_plan.font.path} <- {module_plan.font.logical} "
-        "(single packaged copy)"
-    )
+    fonts = module_plan.fonts or [module_plan.font]
+    if module_plan.multi_font:
+        print(f"  fonts: {len(fonts)} (packaged once each)")
+        for font in fonts:
+            print(f"    {font.path} <- {font.logical}")
+    else:
+        print(
+            f"  font: {module_plan.font.path} <- {module_plan.font.logical} "
+            "(single packaged copy)"
+        )
     print(
         f"  targets: {len(module_plan.targets)} "
         "(hardlinked by customize.sh at install time)"
@@ -412,7 +576,8 @@ def _print_module_plan(
     print(
         f"  files: {len(module_plan.planned_paths())} "
         "(module.prop, README.md, common.sh, customize.sh, "
-        f"post-fs-data.sh, fonts.list, 1 font, {len(module_plan.configs)} config(s))"
+        f"post-fs-data.sh, fonts.list, {len(fonts)} font(s), "
+        f"{len(module_plan.configs)} config(s))"
     )
     if dry_run:
         print("  dry-run: zip not written")
@@ -478,17 +643,57 @@ def main(argv: list[str] | None = None) -> int:
     log = Log(verbose=args.verbose, stderr_info=args.json)
 
     try:
-        if not args.font.is_file():
-            raise FontPatchError(f"custom font not found: {args.font}")
-        faces = parse_faces(args.font.read_bytes())
-        if args.face < 0 or args.face >= len(faces):
+        if args.list_profiles:
+            names = list_profiles()
+            if args.json:
+                print(
+                    json.dumps(
+                        {"profiles": names}, ensure_ascii=False, indent=2
+                    )
+                )
+            else:
+                if not names:
+                    print("(no built-in profiles)")
+                for name in names:
+                    profile = load_profile(name)
+                    suffix = (
+                        f" - {profile.description}"
+                        if profile.description
+                        else ""
+                    )
+                    print(f"{name}{suffix}")
+            return 0
+        if args.font is None and args.profile is None:
+            raise FontPatchError("pass --font or --profile")
+        if args.font is not None and args.profile is not None:
             raise FontPatchError(
-                f"{args.font}: face {args.face} does not exist "
-                f"(file has {len(faces)})"
+                "--font and --profile are mutually exclusive"
             )
-        custom = faces[args.face]
-        if custom.family_name() is None and not custom.name_records():
-            log.warn(f"{args.font}: no font name table found")
+        if args.profile is not None and args.name_clone:
+            raise FontPatchError(
+                "--profile cannot be combined with --name-clone"
+            )
+        if args.profile is not None and args.face != 0:
+            raise FontPatchError(
+                "--face only applies to --font; profile roles select their own faces"
+            )
+        if args.profile is not None and args.ttc != "wrap":
+            raise FontPatchError(
+                "--ttc only applies to --font; profile manages TTC references"
+            )
+        custom = None
+        if args.font is not None:
+            if not args.font.is_file():
+                raise FontPatchError(f"custom font not found: {args.font}")
+            faces = parse_faces(args.font.read_bytes())
+            if args.face < 0 or args.face >= len(faces):
+                raise FontPatchError(
+                    f"{args.font}: face {args.face} does not exist "
+                    f"(file has {len(faces)})"
+                )
+            custom = faces[args.face]
+            if custom.family_name() is None and not custom.name_records():
+                log.warn(f"{args.font}: no font name table found")
 
         partitions = _parse_partitions(args.partitions)
         from_device = args.from_device is not None
@@ -528,6 +733,12 @@ def main(argv: list[str] | None = None) -> int:
                 args.module_zip, args.output, args.force, args.dry_run
             )
 
+        profile = None
+        roles = None
+        if args.profile is not None:
+            profile = load_profile(args.profile)
+            roles = resolve_roles(profile, log)
+
         auto_work = args.work_dir is None
         _check_output_location(
             args.output, [args.source, args.ota, args.gsi], args.dry_run
@@ -544,18 +755,36 @@ def main(argv: list[str] | None = None) -> int:
                 source = open_source(
                     args.source, args.ota, args.gsi, partitions, work, log
                 )
-            plan = make_plan(
-                source=source,
-                custom=custom,
-                custom_path=args.font,
-                scope=args.scope,
-                ttc_mode=args.ttc,
-                include=args.include,
-                exclude=args.exclude,
-                name_clone=args.name_clone,
-                theme_fonts=args.theme_fonts,
-                log=log,
-            )
+            if profile is not None:
+                assert roles is not None
+                plan = make_profile_plan(
+                    source=source,
+                    profile=profile,
+                    roles=roles,
+                    scope=args.scope,
+                    include=args.include,
+                    exclude=args.exclude,
+                    theme_fonts=args.theme_fonts,
+                    log=log,
+                )
+                plan_data = _profile_plan_dict(plan)
+                print_plan = _print_profile_plan
+            else:
+                assert custom is not None
+                plan = make_plan(
+                    source=source,
+                    custom=custom,
+                    custom_path=args.font,
+                    scope=args.scope,
+                    ttc_mode=args.ttc,
+                    include=args.include,
+                    exclude=args.exclude,
+                    name_clone=args.name_clone,
+                    theme_fonts=args.theme_fonts,
+                    log=log,
+                )
+                plan_data = _plan_dict(plan)
+                print_plan = _print_plan
             module_plan = None
             if args.module_zip is not None:
                 module_plan = plan_module(
@@ -565,12 +794,11 @@ def main(argv: list[str] | None = None) -> int:
                     args.module_author,
                     _repo_root(),
                 )
-            plan_data = _plan_dict(plan)
             if module_plan is not None:
                 plan_data["module"] = module_plan.as_dict(dry_run=True)
 
             if args.dry_run:
-                _print_plan(plan, args.json)
+                print_plan(plan, args.json)
                 if module_plan is not None:
                     _print_module_plan(module_plan, True, args.json)
                 plan_data["dry_run"] = True
@@ -580,7 +808,7 @@ def main(argv: list[str] | None = None) -> int:
                     _write_report(args.report, plan_data, args.output)
                 return 0
 
-            _print_plan(plan, args.json)
+            print_plan(plan, args.json)
             plan_data["dry_run"] = False
             temp_output: Path | None = None
             output = args.output
@@ -645,10 +873,18 @@ def main(argv: list[str] | None = None) -> int:
                             f"  sha256: {module_result.sha256}, "
                             f"{len(module_result.files)} files"
                         )
-                        print(
-                            f"  font: {module_result.plan.font.path} "
-                            f"({len(module_result.plan.targets)} hardlink target(s))"
-                        )
+                        if module_result.plan.multi_font:
+                            print(
+                                f"  fonts: {len(module_result.plan.fonts)} "
+                                f"packaged, "
+                                f"{len(module_result.plan.targets)} "
+                                "hardlink target(s)"
+                            )
+                        else:
+                            print(
+                                f"  font: {module_result.plan.font.path} "
+                                f"({len(module_result.plan.targets)} hardlink target(s))"
+                            )
                         print(
                             "  install: Magisk Manager / KernelSU Manager -> "
                             "install from storage"

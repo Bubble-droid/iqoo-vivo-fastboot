@@ -29,6 +29,7 @@ class FontRef:
     supported_axes: str | None
     axes: list[tuple[str, str | None]]
     element: ET.Element = field(repr=False, compare=False)
+    fallback_for: str | None = None
     hidden_mapping: bool = False
 
 
@@ -139,6 +140,7 @@ def parse_config(partition: str, rel: str, text: str) -> ConfigFile:
                 post_script_name=post_script_name,
                 supported_axes=element.get("supportedAxes"),
                 axes=axes,
+                fallback_for=element.get("fallbackFor"),
                 element=element,
                 hidden_mapping=hidden_mapping,
             )

@@ -1,15 +1,17 @@
-# font-patch — 用指定字体生成 overrides
+# font-patch — 用指定字体或字体 profile 生成 overrides
 
-把一款自定义字体铺进 Android 系统的字体槽位，产出一个可直接交给
-[`ota2fastboot --overrides`](../../README.md) 的目录。工具只读分析来源、只写
-overrides，不直接修改镜像、GSI 或 OTA。来源可以是本地 OTA / GSI / 目录树，也可以
-是已连接的 adb 设备；从设备读取时还可同时生成可直接安装的 Magisk / KernelSU 字体
-模块 zip。
+把一款自定义字体，或按角色分配的多款字体（字体 profile），铺进 Android 系统的
+字体槽位，产出一个可直接交给 [`ota2fastboot --overrides`](../../README.md) 的目录。
+工具只读分析来源、只写 overrides，不直接修改镜像、GSI 或 OTA。来源可以是本地
+OTA / GSI / 目录树，也可以是已连接的 adb 设备；从设备读取时还可同时生成可直接
+安装的 Magisk / KernelSU 字体模块 zip。
 
 ## 依赖
 
 - Python 3.8+（仅标准库；sfnt / TTC 解析由工具自行实现）
 - 无第三方字体工具依赖
+- profile 中使用 `family` 角色的字体需要宿主机提供 `fc-match`（fontconfig）；
+  使用 `faces` 显式字体文件路径的 profile 不依赖 fontconfig
 - 从 `update-full` OTA 提取分区时，与转换器相同：`simg2img`、`brotli` 等按需提供
 - `--from-device` 需要 `adb`，且目标设备已授权 USB 调试并在线；设备侧使用
   `getprop`、`pm`、`stat`、`readlink`、`zipinfo`、`unzip` 读取资源。读取受 SELinux
@@ -42,6 +44,98 @@ multi/911/gt3）。上游失败时依次回退本机可能存在的 `releases/bu
 字体本身未随上游仓库声明许可，`name` 表为 `PorscheSans-Regular`，属于专有字体；
 随 release 分发沿用上游项目的条件，不要假定可商用。换字体只需改 `--font`。
 
+## 字体 profile
+
+`--profile NAME|DIR` 使用 profile 按角色（无衬线、衬线、等宽、CJK 各语言等）
+分配不同字体、字重、样式，并重写字体配置。`--profile` 与 `--font` 互斥；
+`--list-profiles` 列出内置 profile。
+
+- 内置 profile 位于 `tools/font-patch/profiles/<name>/profile.json`；
+- 也可传一个包含 `profile.json` 的目录；
+- `--profile` 不能与 `--name-clone`、`--face` 同用；`--ttc` 仅用于 `--font`
+  单字体模式。
+
+### 内置 `linux-fontconfig`
+
+`linux-fontconfig` 把本机 Linux fontconfig / KDE 配方的核心字体选择移植到
+Android：
+
+| 角色 | 宿主字体 | 字重 / 样式 |
+| --- | --- | --- |
+| 拉丁 `sans-serif` | Roboto | Medium 500（默认）、Bold 700，均含 Italic |
+| 拉丁 `serif` | Noto Serif | Medium 500（默认）、Bold 700，均含 Italic |
+| 拉丁 `monospace` | DejaVu Sans Mono | Bold 700 + Bold Oblique |
+| `system-ui` | Noto Sans CJK SC | Medium 500、Bold 700 |
+| CJK 无衬线（zh-Hans / zh-Hant / ja / ko） | Noto Sans CJK SC / TC / JP / KR | Medium 500、Bold 700 |
+| CJK 衬线（同上语言） | Noto Serif CJK SC / TC / JP / KR | Medium 500、Bold 700 |
+| CJK 等宽回退（`fallbackFor="monospace"`） | Noto Sans Mono CJK SC / TC / JP / KR | Bold 700 |
+
+同时为 `system-ui` 补 named family，并添加 `ui-sans-serif`、`ui-serif`、
+`ui-monospace`、`-apple-system` 等别名。字体通过 `fc-match` 从宿主机解析；
+宿主机缺少对应字体或斜体时直接报错，不会静默替换成其他字体。
+
+### 能力边界
+
+Android 与 Linux fontconfig 的差异：
+
+- 可复现：named family（`sans-serif` / `serif` / `monospace` / 自定义
+  `system-ui`）、按语言标签的 CJK 回退家族、`fallbackFor`（包括
+  `fallbackFor="monospace"`）、每个 `<font>` 的 weight / style / index、
+  `<alias>` 名称别名、可变字体轴。
+- 不能由字体 XML 复现：KDE 桌面字号（如 12pt / 10pt）、fontconfig 的
+  hinting / antialias / rgba / 合成粗斜体策略，以及按请求动态匹配的桌面级
+  规则；这些由 Android framework / Skia / 应用和系统设置决定。
+
+### profile.json
+
+```json
+{
+  "name": "example",
+  "description": "optional",
+  "roles": {
+    "sans": {
+      "family": "Roboto",
+      "weights": [500, 700],
+      "styles": ["normal", "italic"]
+    },
+    "mono": {
+      "faces": [
+        {"path": "fonts/mono-bold.ttf", "face": 0, "weight": 700, "style": "normal"}
+      ]
+    }
+  },
+  "rules": [
+    {"role": "sans", "family": "sans-serif", "fallback_for": "*"},
+    {"role": "mono", "family": "monospace"}
+  ],
+  "fallbacks": [
+    {
+      "lang": "zh-Hans",
+      "role": "mono",
+      "fallback_for": "monospace",
+      "match_filename": ["NotoSansCJK*"]
+    }
+  ],
+  "add_families": [{"name": "system-ui", "role": "sans"}],
+  "aliases": [{"name": "ui-sans-serif", "to": "system-ui"}]
+}
+```
+
+- `roles`：`family` 通过 `fc-match` 解析 `weights`（默认 `[400, 700]`）与
+  `styles`（默认 `["normal"]`）；`faces` 直接指定相对 profile 目录（或绝对）
+  的字体文件、face index、weight、style。
+- `rules`：按 `family`、`lang`（支持逗号分隔语言标签与 glob）、
+  `fallback_for`（`*` 匹配任意值）与 `filename` 匹配 Android `<font>` 引用；
+  `filename` 也会匹配去掉 `font-patch-` 前缀的输出名，便于重复修补。
+- `fallbacks`：为指定语言补建 `fallbackFor` 字体项（例如 CJK 等宽回退）；
+  仅在生效的 `font_fallback.xml`（没有时回退 `fonts.xml`）中添加。
+- `add_families`：追加 named family（如 `system-ui`）。
+- `aliases`：追加 `<alias>`；可用 `config` glob 限定生效配置。
+- profile 输出字体统一以 `font-patch-` 前缀命名，不改写源字体；所有输出字体
+  的 `head.fontRevision` 设为上限，TTC 会更新全部 face；单 face 字体按系统
+  emoji / 符号回退字体过滤 cmap；XML 中替换项移除 `postScriptName` 并按角色
+  展开为对应 weight / style。
+
 ## 快速开始
 
 ```bash
@@ -73,7 +167,15 @@ multi/911/gt3）。上游失败时依次回退本机可能存在的 `releases/bu
   --from-device \
   --module-zip build/out/modules/kernelsu/font-patch.zip
 
-# 4. 交给转换器
+# 4. 使用内置 profile（宿主机 fontconfig 配方）区分无衬线 / 衬线 / 等宽与 CJK
+./tools/font-patch/font-patch --list-profiles
+./tools/font-patch/font-patch \
+  --profile linux-fontconfig \
+  --gsi path/to/gsi.img \
+  --output build/input/overrides-profile \
+  --dry-run --json
+
+# 5. 交给转换器
 python3 -m ota2fastboot path/to/PD2172F-...-update-full \
   --gsi path/to/gsi.img \
   --overrides build/input/overrides \
@@ -260,6 +362,8 @@ family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映�
 覆盖，`--dry-run` 不写 overrides 或 zip。`--name-clone` 会为每个目标生成不同 name
 表，无法共用一份字体，因此与 `--module-zip` 互斥并在打开设备前报错。
 
+单字体模块（`--font`）：
+
 ```
 font-module.zip
 ├── module.prop
@@ -274,21 +378,41 @@ font-module.zip
 └── system/product/etc/fonts_customization.xml  # /product -> /system/product
 ```
 
+profile 模块（`--profile`，每个输出字体单独打包）：
+
+```
+font-module.zip
+├── module.prop
+├── README.md
+├── common.sh
+├── customize.sh
+├── post-fs-data.sh
+├── fonts.list            # 每行：模块内目标路径<TAB>打包字体相对路径
+├── fonts.files           # 打包字体相对路径清单
+├── fonts/font-patch-...  # 每个输出字体一份，按目标路径硬链接
+├── system/etc/font_fallback.xml
+└── ...
+```
+
 若设备的 `/product`、`/system_ext` 是独立顶层分区，则配置对应模块顶层
-`product/...`、`system_ext/...`。zip 不再为每个字体槽位重复打包字体，只包含一份
-修补后的字体（已设置 `head.fontRevision`、过滤 cmap；有 `.ttc` wrap 槽位时为最大
-face 数的 TTC 包装，`--ttc reference` 时为普通 sfnt）、修补后的 `*.xml` 配置、
-`fonts.list`、`common.sh`、`customize.sh`、`post-fs-data.sh`、`module.prop` 与
-`README.md`；脚本由 `tools/font-patch/templates/` 下的模板渲染，共享函数在
-`common.sh`；不含 `service.sh`、Xposed 或运行时 hook，也不使用 `/data/fonts`。
+`product/...`、`system_ext/...`。单字体模块只包含一份修补后的字体（已设置
+`head.fontRevision`、过滤 cmap；有 `.ttc` wrap 槽位时为最大 face 数的 TTC 包装，
+`--ttc reference` 时为普通 sfnt）；profile 模块按输出字体打包 `fonts/` 下的文件，
+`fonts.list` 用制表符映射每个目标路径到对应打包字体，`fonts.files` 列出需要校验
+的打包字体。两类模块都包含修补后的 `*.xml` 配置、`common.sh`、`customize.sh`、
+`post-fs-data.sh`、`module.prop` 与 `README.md`；脚本由
+`tools/font-patch/templates/` 下的模板渲染，共享函数在 `common.sh`；不含
+`service.sh`、Xposed 或运行时 hook，也不使用 `/data/fonts`。
 
 `customize.sh` 在 Magisk / KernelSU 安装模块时执行：读取 `fonts.list` 中的目标
-路径，在 `$MODPATH` 下创建目录，然后为每个目标路径创建指向唯一字体文件的硬链接，
+路径，在 `$MODPATH` 下创建目录，然后为每个目标路径创建指向对应打包字体文件的硬链接，
 并把打包字体的 sha256 记录到模块目录的 `font.sha256`（不在 zip 内，安装时生成）。
+单字体模块的 `font.sha256` 为单行摘要；profile 模块为多行 `<sha256><TAB><字体路径>`。
 因此必须在 Magisk Manager 或 KernelSU Manager 中安装 zip，不能只手工解压；`/data`
-文件系统需支持硬链接。`fonts.list` 列出所有要替换的模块内字体路径；若单一字体为
-TTC 包装，普通 `.ttf` 目标路径也指向同一 TTC 内容（face 0），依赖 Android 按字体
-内容解析。
+文件系统需支持硬链接。单字体 `fonts.list` 列出所有要替换的模块内字体路径；若单一
+字体为 TTC 包装，普通 `.ttf` 目标路径也指向同一 TTC 内容（face 0），依赖 Android
+按字体内容解析。profile 模块的 `fonts.list` 为 `目标路径<TAB>打包字体路径`，
+`fonts.files` 列出每个打包字体。
 
 ### 简单更换字体
 
@@ -300,8 +424,8 @@ TTC 包装，普通 `.ttf` 目标路径也指向同一 TTC 内容（face 0），
 
 因此更换字体只需：
 
-1. 在已安装模块目录中用新字体替换打包字体文件（如 `font-patch.ttc`），保持文件名
-   不变；
+1. 在已安装模块目录中用新字体替换打包字体文件（单字体模块如 `font-patch.ttc`，
+   profile 模块如 `fonts/font-patch-...`），保持文件名不变；
 2. 重启设备，`post-fs-data.sh` 会在挂载前自动重建清单中所有目标字体的硬链接。
 
 新字体需与原字体格式兼容：生成时使用 `.ttc` 包装的模块配置里可能含 `index`，
@@ -329,19 +453,21 @@ TTC 包装，普通 `.ttf` 目标路径也指向同一 TTC 内容（face 0），
 
 | 参数 | 说明 |
 | --- | --- |
-| `--font FILE` | 必填；TTF / OTF / TTC |
+| `--font FILE` | 单字体模式；TTF / OTF / TTC；与 `--profile` 二选一 |
+| `--profile NAME\|DIR` | 使用字体 profile；内置名称或含 `profile.json` 的目录；与 `--font` 互斥 |
+| `--list-profiles` | 列出内置 profile 后退出 |
 | `--output DIR` | overrides 输出目录；未使用 `--module-zip` 时必填，空目录或不存在，非空需 `--force` |
 | `--source PATH` | 自动识别 OTA / GSI / 镜像目录 / 已解出目录树 |
 | `--ota DIR` | 显式指定 `update-full` OTA |
 | `--gsi IMG` | 显式指定 GSI；与 `--ota` 组合时只提供 system |
 | `--from-device [SERIAL]` | 以已连接 adb 设备为只读来源；与 `--source` / `--ota` / `--gsi` 互斥 |
-| `--module-zip FILE` | 写出紧凑的 Magisk / KernelSU 模块 zip（单字体 + 安装时硬链接 + 开机按 sha256 校验重建）；仅支持 `--from-device`，必须在 `--output` 之外，且与 `--name-clone` 互斥；可省略 `--output` |
+| `--module-zip FILE` | 写出紧凑的 Magisk / KernelSU 模块 zip（单字体或 profile 多字体 + 安装时硬链接 + 开机按 sha256 校验重建）；仅支持 `--from-device`，必须在 `--output` 之外，且与 `--name-clone` 互斥；可省略 `--output` |
 | `--module-id ID` | 覆盖模块 `module.prop` 的 id；依赖 `--module-zip` |
 | `--module-author NAME` | 覆盖模块 `module.prop` 的 author；依赖 `--module-zip` |
 | `--scope main\|latin\|cjk\|all` | 替换范围，默认 `main` |
-| `--face N` | `--font` 是 TTC 时选第几个 face，默认 0 |
-| `--ttc wrap\|reference` | `.ttc` 槽位填法，默认 `wrap` |
-| `--name-clone` | 复制目标字体的 name 表；默认关闭，与 `--module-zip` 互斥 |
+| `--face N` | `--font` 是 TTC 时选第几个 face，默认 0；不能与 `--profile` 同用 |
+| `--ttc wrap\|reference` | `--font` 模式下 `.ttc` 槽位填法，默认 `wrap`；profile 自行管理 TTC 引用 |
+| `--name-clone` | 复制目标字体的 name 表；默认关闭，与 `--module-zip`、`--profile` 互斥 |
 | `--theme-fonts` | 同时替换 `fonts_customization.xml` 中的主题字体目录 |
 | `--include GLOB` | 额外纳入槽位，可重复 |
 | `--exclude GLOB` | 排除槽位，可重复 |
@@ -372,7 +498,10 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - 混合来源的 `skip_mount.cfg` 解析与 GSI 内嵌 product / system_ext 选择；
 - mock adb 的设备选择、root 探测回退、缓存树与符号链接解析、设备分区前缀映射、
   设备侧 updatable APK 字体探测；
-- `--from-device` / `--module-zip` / 模块元数据参数校验、单字体模块 zip、
+- profile 加载校验、`fc-match` 解析与错误处理、角色规则匹配、CJK monospace
+  fallback、`system-ui` 与别名添加、重复修补幂等性、多字体输出与 TTC revision；
+- `--from-device` / `--module-zip` / 模块元数据参数校验、单字体与 profile
+  多字体模块 zip、
   省略 `--output` 的仅模块生成与 dry-run、临时 overrides 清理、
   `common.sh` / `customize.sh` / `post-fs-data.sh` 模板渲染、`fonts.list` 与
   `customize.sh` 安装时硬链接模拟、`font.sha256` 记录与 `post-fs-data.sh`
@@ -442,5 +571,11 @@ python3 -m unittest discover -s tools/font-patch/tests -v
   与模块生成时的字体格式 / TTC face 数兼容，否则应重新生成模块。
 - 单一模块字体为 TTC 包装时，普通 `.ttf` 目标路径会指向 TTC 内容（face 0），实际
   挂载效果需在目标设备确认；不接受该做法时可用 `--ttc reference` 生成普通 sfnt。
+- profile 的 `fc-match` 解析依赖宿主机字体与 fontconfig 配置；换宿主机或缺少对应
+  字体 / 斜体时会报错，需要在运行环境安装相应字体。
+- profile 输出的 TTC 只更新全部 face 的 `fontRevision`，不重建 TTC 的 cmap；
+  emoji / 符号 cmap 过滤只作用于单 face 输出字体。
+- profile 无法复现 Linux fontconfig / KDE 的桌面字号、hinting / antialias / rgba
+  与动态匹配策略；只能复现字体家族、字重、样式、语言回退与别名。
 - TTC 包装、name 克隆和轴钳制效果需在目标设备上确认；实现与验证记录见
   [font-patch 开发记录](../../docs/notes/font-patch/notes.md)。

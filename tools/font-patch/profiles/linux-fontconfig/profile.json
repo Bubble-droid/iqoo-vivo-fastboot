@@ -1,0 +1,334 @@
+{
+  "name": "linux-fontconfig",
+  "description": "Host Linux fontconfig recipe: Roboto sans-serif (Medium default, Bold), Noto Serif serif (Medium default, Bold), DejaVu Sans Mono Bold monospace, Noto Sans CJK SC for system-ui, and language-specific Noto Sans/Serif CJK Medium/Bold and Noto Sans Mono CJK Bold fallbacks.",
+  "roles": {
+    "sans": {
+      "family": "Roboto",
+      "weights": [
+        500,
+        700
+      ],
+      "styles": [
+        "normal",
+        "italic"
+      ]
+    },
+    "serif": {
+      "family": "Noto Serif",
+      "weights": [
+        500,
+        700
+      ],
+      "styles": [
+        "normal",
+        "italic"
+      ]
+    },
+    "mono": {
+      "family": "DejaVu Sans Mono",
+      "weights": [
+        700
+      ],
+      "styles": [
+        "normal",
+        "italic"
+      ]
+    },
+    "ui": {
+      "family": "Noto Sans CJK SC",
+      "weights": [
+        500,
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_sans_zh_hans": {
+      "family": "Noto Sans CJK SC",
+      "weights": [
+        500,
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_sans_zh_hant": {
+      "family": "Noto Sans CJK TC",
+      "weights": [
+        500,
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_sans_ja": {
+      "family": "Noto Sans CJK JP",
+      "weights": [
+        500,
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_sans_ko": {
+      "family": "Noto Sans CJK KR",
+      "weights": [
+        500,
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_serif_zh_hans": {
+      "family": "Noto Serif CJK SC",
+      "weights": [
+        500,
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_serif_zh_hant": {
+      "family": "Noto Serif CJK TC",
+      "weights": [
+        500,
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_serif_ja": {
+      "family": "Noto Serif CJK JP",
+      "weights": [
+        500,
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_serif_ko": {
+      "family": "Noto Serif CJK KR",
+      "weights": [
+        500,
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_mono_zh_hans": {
+      "family": "Noto Sans Mono CJK SC",
+      "weights": [
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_mono_zh_hant": {
+      "family": "Noto Sans Mono CJK TC",
+      "weights": [
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_mono_ja": {
+      "family": "Noto Sans Mono CJK JP",
+      "weights": [
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    },
+    "cjk_mono_ko": {
+      "family": "Noto Sans Mono CJK KR",
+      "weights": [
+        700
+      ],
+      "styles": [
+        "normal"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "role": "sans",
+      "family": "sans-serif",
+      "fallback_for": "*"
+    },
+    {
+      "role": "serif",
+      "family": "serif",
+      "fallback_for": "*"
+    },
+    {
+      "role": "mono",
+      "family": "monospace",
+      "fallback_for": "*"
+    },
+    {
+      "role": "ui",
+      "family": "system-ui",
+      "fallback_for": "*"
+    },
+    {
+      "role": "cjk_sans_zh_hans",
+      "lang": [
+        "zh-Hans"
+      ],
+      "fallback_for": "*",
+      "filename": [
+        "NotoSansCJK*"
+      ]
+    },
+    {
+      "role": "cjk_serif_zh_hans",
+      "lang": [
+        "zh-Hans"
+      ],
+      "fallback_for": "serif",
+      "filename": [
+        "NotoSerifCJK*"
+      ]
+    },
+    {
+      "role": "cjk_sans_zh_hant",
+      "lang": [
+        "zh-Hant",
+        "zh-Bopo"
+      ],
+      "fallback_for": "*",
+      "filename": [
+        "NotoSansCJK*"
+      ]
+    },
+    {
+      "role": "cjk_serif_zh_hant",
+      "lang": [
+        "zh-Hant",
+        "zh-Bopo"
+      ],
+      "fallback_for": "serif",
+      "filename": [
+        "NotoSerifCJK*"
+      ]
+    },
+    {
+      "role": "cjk_sans_ja",
+      "lang": [
+        "ja"
+      ],
+      "fallback_for": "*",
+      "filename": [
+        "NotoSansCJK*"
+      ]
+    },
+    {
+      "role": "cjk_serif_ja",
+      "lang": [
+        "ja"
+      ],
+      "fallback_for": "serif",
+      "filename": [
+        "NotoSerifCJK*"
+      ]
+    },
+    {
+      "role": "cjk_sans_ko",
+      "lang": [
+        "ko"
+      ],
+      "fallback_for": "*",
+      "filename": [
+        "NotoSansCJK*"
+      ]
+    },
+    {
+      "role": "cjk_serif_ko",
+      "lang": [
+        "ko"
+      ],
+      "fallback_for": "serif",
+      "filename": [
+        "NotoSerifCJK*"
+      ]
+    }
+  ],
+  "fallbacks": [
+    {
+      "lang": "zh-Hans",
+      "fallback_for": "monospace",
+      "role": "cjk_mono_zh_hans",
+      "match_filename": [
+        "NotoSansCJK*"
+      ]
+    },
+    {
+      "lang": "zh-Hant",
+      "fallback_for": "monospace",
+      "role": "cjk_mono_zh_hant",
+      "match_filename": [
+        "NotoSansCJK*"
+      ]
+    },
+    {
+      "lang": "ja",
+      "fallback_for": "monospace",
+      "role": "cjk_mono_ja",
+      "match_filename": [
+        "NotoSansCJK*"
+      ]
+    },
+    {
+      "lang": "ko",
+      "fallback_for": "monospace",
+      "role": "cjk_mono_ko",
+      "match_filename": [
+        "NotoSansCJK*"
+      ]
+    }
+  ],
+  "add_families": [
+    {
+      "name": "system-ui",
+      "role": "ui"
+    }
+  ],
+  "aliases": [
+    {
+      "name": "-apple-system",
+      "to": "system-ui"
+    },
+    {
+      "name": "BlinkMacSystemFont",
+      "to": "system-ui"
+    },
+    {
+      "name": "ui-sans-serif",
+      "to": "system-ui"
+    },
+    {
+      "name": "ui-rounded",
+      "to": "system-ui"
+    },
+    {
+      "name": "ui-serif",
+      "to": "serif"
+    },
+    {
+      "name": "ui-monospace",
+      "to": "monospace"
+    }
+  ]
+}

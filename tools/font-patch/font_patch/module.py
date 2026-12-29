@@ -17,7 +17,7 @@ import stat
 import subprocess
 import tempfile
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__
@@ -29,10 +29,13 @@ from .plan import Plan, Slot
 _MODULE_ID = re.compile(r"^[a-zA-Z][a-zA-Z0-9._-]+$")
 _PLACEHOLDER = "<owner>"
 _FONT_LIST = "fonts.list"
+_FONT_FILES = "fonts.files"
 _FONT_SHA = "font.sha256"
 _COMMON_SCRIPT = "common.sh"
 _INSTALLER = "customize.sh"
 _BOOT_SCRIPT = "post-fs-data.sh"
+_INSTALLER_MULTI = "customize-multi.sh"
+_BOOT_SCRIPT_MULTI = "post-fs-data-multi.sh"
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 
 
@@ -82,19 +85,28 @@ class ModulePlan:
     installer: bytes
     boot_script: bytes
     font_list: bytes
+    fonts: list[ModuleFontPlan] = field(default_factory=list)
+    multi_font: bool = False
+    font_files: bytes = b""
 
     def planned_paths(self) -> list[str]:
-        return [
+        fonts = self.fonts or [self.font]
+        paths = [
             "module.prop",
             "README.md",
             _COMMON_SCRIPT,
             _INSTALLER,
             _BOOT_SCRIPT,
             _FONT_LIST,
-            self.font.path,
-        ] + [entry.path for entry in self.configs]
+        ]
+        if self.multi_font:
+            paths.append(_FONT_FILES)
+        paths += [font.path for font in fonts]
+        paths += [entry.path for entry in self.configs]
+        return paths
 
     def as_dict(self, dry_run: bool) -> dict[str, object]:
+        fonts = self.fonts or [self.font]
         data: dict[str, object] = {
             "path": str(self.target),
             "dry_run": dry_run,
@@ -105,6 +117,10 @@ class ModulePlan:
                 "path": self.font.path,
                 "source": self.font.logical,
             },
+            "fonts": [
+                {"path": font.path, "source": font.logical}
+                for font in fonts
+            ],
             "targets": [
                 {"path": target.path, "source": target.logical}
                 for target in self.targets
@@ -112,55 +128,35 @@ class ModulePlan:
         }
         data.update(self.metadata.as_dict())
         if dry_run:
-            data["files"] = [
+            generated = [
+                ("module.prop", self.module_prop),
+                ("README.md", self.readme),
+                (_COMMON_SCRIPT, self.common_script),
+                (_INSTALLER, self.installer),
+                (_BOOT_SCRIPT, self.boot_script),
+                (_FONT_LIST, self.font_list),
+            ]
+            if self.multi_font:
+                generated.append((_FONT_FILES, self.font_files))
+            files: list[dict[str, object]] = [
                 {
-                    "path": "module.prop",
+                    "path": name,
                     "source": None,
                     "generated": True,
-                    "size": len(self.module_prop),
-                    "sha256": hashlib.sha256(self.module_prop).hexdigest(),
-                },
+                    "size": len(data_bytes),
+                    "sha256": hashlib.sha256(data_bytes).hexdigest(),
+                }
+                for name, data_bytes in generated
+            ]
+            files += [
                 {
-                    "path": "README.md",
-                    "source": None,
-                    "generated": True,
-                    "size": len(self.readme),
-                    "sha256": hashlib.sha256(self.readme).hexdigest(),
-                },
-                {
-                    "path": _COMMON_SCRIPT,
-                    "source": None,
-                    "generated": True,
-                    "size": len(self.common_script),
-                    "sha256": hashlib.sha256(self.common_script).hexdigest(),
-                },
-                {
-                    "path": _INSTALLER,
-                    "source": None,
-                    "generated": True,
-                    "size": len(self.installer),
-                    "sha256": hashlib.sha256(self.installer).hexdigest(),
-                },
-                {
-                    "path": _BOOT_SCRIPT,
-                    "source": None,
-                    "generated": True,
-                    "size": len(self.boot_script),
-                    "sha256": hashlib.sha256(self.boot_script).hexdigest(),
-                },
-                {
-                    "path": _FONT_LIST,
-                    "source": None,
-                    "generated": True,
-                    "size": len(self.font_list),
-                    "sha256": hashlib.sha256(self.font_list).hexdigest(),
-                },
-                {
-                    "path": self.font.path,
-                    "source": self.font.logical,
+                    "path": font.path,
+                    "source": font.logical,
                     "generated": False,
-                },
-            ] + [
+                }
+                for font in fonts
+            ]
+            files += [
                 {
                     "path": entry.path,
                     "source": entry.logical,
@@ -168,6 +164,7 @@ class ModulePlan:
                 }
                 for entry in self.configs
             ]
+            data["files"] = files
         return data
 
 
@@ -400,6 +397,26 @@ def _render_font_list(targets: list[ModuleEntryPlan]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _render_font_list_multi(
+    targets: list[ModuleEntryPlan], mapping: dict[str, str]
+) -> bytes:
+    if not targets:
+        raise FontPatchError("module has no font targets")
+    lines: list[str] = []
+    seen: set[str] = set()
+    for target in targets:
+        _validate_module_path(target.path)
+        if target.path in seen:
+            raise FontPatchError(f"duplicate font target: {target.path}")
+        seen.add(target.path)
+        package = mapping.get(target.path)
+        if not package:
+            raise FontPatchError(f"missing packaged font for target: {target.path}")
+        _validate_module_path(package)
+        lines.append(f"{target.path}\t{package}")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
 def _load_template(name: str) -> str:
     path = _TEMPLATES_DIR / name
     try:
@@ -432,6 +449,17 @@ def _render_installer(font_path: str) -> bytes:
 
 def _render_boot_script(font_path: str) -> bytes:
     return _render_script(_BOOT_SCRIPT + ".in", font_path)
+
+
+def _render_multi_script(template_name: str) -> bytes:
+    template = _load_template(template_name)
+    return (
+        template.replace("@FONT_LIST@", shlex.quote(_FONT_LIST))
+        .replace("@FONT_FILES@", shlex.quote(_FONT_FILES))
+        .replace("@FONT_SHA@", shlex.quote(_FONT_SHA))
+        .replace("@COMMON_SCRIPT@", shlex.quote(_COMMON_SCRIPT))
+        .encode("utf-8")
+    )
 
 
 def _render_readme(
@@ -526,6 +554,93 @@ def _render_readme(
     return "\n".join(lines).encode("utf-8")
 
 
+def _render_profile_readme(
+    plan,
+    metadata: ModuleMetadata,
+    configs: list[ModuleEntryPlan],
+    fonts: list[ModuleFontPlan],
+    targets: list[ModuleEntryPlan],
+    prefixes: dict[str, str],
+) -> bytes:
+    info = plan.source.device
+    model = _one_line(
+        (info.model if info else "")
+        or (info.name if info else "")
+        or (info.device if info else "")
+        or "Android device"
+    )
+    device = _one_line((info.device or info.name) if info else "")
+    label = model if not device or device == model else f"{model} ({device})"
+    profile = _one_line(plan.profile.name)
+    lines = [
+        f"# {metadata.name}",
+        "",
+        f"- 模块 ID：`{metadata.id}`",
+        f"- 版本：`{metadata.version}`（versionCode {metadata.version_code}）",
+        f"- 作者：{metadata.author}",
+        f"- 来源设备：{label}",
+        f"- 字体方案：{profile}",
+        f"- 打包字体数：{len(fonts)}",
+        "",
+        "## 分区映射",
+        "",
+    ]
+    for name in sorted(prefixes):
+        prefix = prefixes[name]
+        lines.append(f"- `{name}` → `/{prefix}`（模块内 `{prefix}/`）")
+    lines += [
+        "",
+        "## 包含文件",
+        "",
+        "- `module.prop`",
+        "- `README.md`",
+        f"- `{_COMMON_SCRIPT}`（脚本共享的 sha256 与硬链接函数）",
+        f"- `{_INSTALLER}`（安装时按映射创建字体硬链接并记录字体 sha256）",
+        f"- `{_BOOT_SCRIPT}`（开机挂载前校验打包字体 sha256，变化时重建硬链接）",
+        f"- `{_FONT_LIST}`（目标字体路径与打包字体的对应表）",
+        f"- `{_FONT_FILES}`（打包字体文件清单）",
+        f"- `{_FONT_SHA}`（打包字体 sha256 记录，安装时生成）",
+    ]
+    for font in fonts:
+        lines.append(f"- `{font.path}`（打包字体，来自 `{font.logical}`）")
+    for entry in configs:
+        lines.append(f"- `{entry.path}`（修补后的字体配置，来自 `{entry.logical}`）")
+    lines += [
+        "",
+        "## 替换目标（安装时创建硬链接）",
+        "",
+    ]
+    for target in targets:
+        lines.append(f"- `{target.path}`（来自 `{target.logical}`）")
+    lines += [
+        "",
+        "## 安装",
+        "",
+        "1. 在 Magisk Manager 或 KernelSU Manager 中选择从存储安装该 zip。",
+        "2. 安装器执行 `customize.sh`，按 `fonts.list` 为每个目标字体路径创建"
+        "指向对应打包字体文件的硬链接（`/data` 文件系统需支持硬链接）。",
+        "3. 重启设备使模块生效。",
+        "4. 回滚：在 Manager 中禁用或卸载该模块后重启。",
+        "",
+        "请通过 Manager 安装，不要只手工解压 zip，否则不会创建目标字体硬链接。",
+        "",
+        "## 说明",
+        "",
+        "- 模块按字体去重打包，每个打包字体按 `fonts.list` 映射到目标路径，"
+        "安装时通过硬链接覆盖目标。",
+        f"- 安装时 `customize.sh` 将每个打包字体的 sha256 记录到 `{_FONT_SHA}`；"
+        f"每次开机 `{_BOOT_SCRIPT}` 在模块挂载前比较记录，若不一致（例如替换了"
+        "打包字体文件），按 `fonts.list` 重新创建硬链接并更新记录。",
+        f"- 更换字体：替换 `fonts/` 下对应文件（保持文件名不变）后重启；"
+        "若新字体格式、face 数或配置引用不兼容，需重新用 `font-patch` 生成模块。",
+        "- 模块不包含 `service.sh`、Xposed 或运行时 hook，也不使用 `/data/fonts`。",
+        "- 换 ROM、分区布局或字体配置更新后，请重新连接设备运行 "
+        "`font-patch --profile ... --from-device --module-zip ...` 生成。",
+        "",
+    ]
+    return "\n".join(lines).encode("utf-8")
+
+
 def plan_module(
     plan: Plan,
     target: Path,
@@ -550,9 +665,13 @@ def plan_module(
     metadata_author = derive_module_author(repo_root, module_author)
 
     info = plan.source.device
-    family = _one_line(
-        plan.custom.family_name() or plan.custom_path.stem or "Custom"
-    )
+    is_profile = hasattr(plan, "profile")
+    if is_profile:
+        family = _one_line(plan.profile.name)
+    else:
+        family = _one_line(
+            plan.custom.family_name() or plan.custom_path.stem or "Custom"
+        )
     model = _one_line(info.model or info.name or info.device or "Android device")
     device = _one_line(info.device or info.name)
     label = model if not device or device == model else f"{model} ({device})"
@@ -586,28 +705,75 @@ def plan_module(
     }
     configs = _planned_config_entries(plan, prefixes)
     targets = _planned_font_targets(plan, prefixes)
-    chosen, font_path = _select_module_font(plan)
-    font = ModuleFontPlan(
-        logical=_slot_output_logical(chosen),
-        path=_validate_module_path(font_path),
-    )
-    font_list = _render_font_list(targets)
     common_script = _load_common_script()
-    installer = _render_installer(font.path)
-    boot_script = _render_boot_script(font.path)
-
-    planned = (
-        [
-            "module.prop",
-            "README.md",
-            _COMMON_SCRIPT,
-            _INSTALLER,
-            _BOOT_SCRIPT,
-            _FONT_LIST,
-            font.path,
-        ]
-        + [entry.path for entry in configs]
-    )
+    if is_profile:
+        mapping: dict[str, str] = {}
+        font_by_path: dict[str, ModuleFontPlan] = {}
+        for target_entry in targets:
+            basename = target_entry.logical.rsplit("/", 1)[-1]
+            package = _validate_module_path(f"fonts/{basename}")
+            mapping[target_entry.path] = package
+            if package not in font_by_path:
+                font_by_path[package] = ModuleFontPlan(
+                    logical=target_entry.logical,
+                    path=package,
+                )
+        fonts = [font_by_path[key] for key in sorted(font_by_path)]
+        if not fonts:
+            raise FontPatchError(
+                "module generation requires at least one replaced font"
+            )
+        font = fonts[0]
+        font_list = _render_font_list_multi(targets, mapping)
+        font_files = (
+            "\n".join(item.path for item in fonts) + "\n"
+        ).encode("utf-8")
+        installer = _render_multi_script(_INSTALLER_MULTI + ".in")
+        boot_script = _render_multi_script(_BOOT_SCRIPT_MULTI + ".in")
+        planned = (
+            [
+                "module.prop",
+                "README.md",
+                _COMMON_SCRIPT,
+                _INSTALLER,
+                _BOOT_SCRIPT,
+                _FONT_LIST,
+                _FONT_FILES,
+            ]
+            + [item.path for item in fonts]
+            + [entry.path for entry in configs]
+        )
+        readme = _render_profile_readme(
+            plan, metadata, configs, fonts, targets, prefixes
+        )
+        multi_font = True
+    else:
+        chosen, font_path = _select_module_font(plan)
+        font = ModuleFontPlan(
+            logical=_slot_output_logical(chosen),
+            path=_validate_module_path(font_path),
+        )
+        fonts = [font]
+        font_list = _render_font_list(targets)
+        font_files = b""
+        installer = _render_installer(font.path)
+        boot_script = _render_boot_script(font.path)
+        planned = (
+            [
+                "module.prop",
+                "README.md",
+                _COMMON_SCRIPT,
+                _INSTALLER,
+                _BOOT_SCRIPT,
+                _FONT_LIST,
+                font.path,
+            ]
+            + [entry.path for entry in configs]
+        )
+        readme = _render_readme(
+            plan, metadata, configs, font, targets, prefixes
+        )
+        multi_font = False
     if len(planned) != len(set(planned)):
         raise FontPatchError("module zip contains duplicate paths")
     for path in planned:
@@ -617,9 +783,6 @@ def plan_module(
         raise FontPatchError("module font target collides with a module file")
 
     module_prop = _render_prop(metadata)
-    readme = _render_readme(
-        plan, metadata, configs, font, targets, prefixes
-    )
     return ModulePlan(
         target=target,
         metadata=metadata,
@@ -633,6 +796,9 @@ def plan_module(
         installer=installer,
         boot_script=boot_script,
         font_list=font_list,
+        fonts=fonts,
+        multi_font=multi_font,
+        font_files=font_files,
     )
 
 
@@ -717,16 +883,19 @@ def _write_archive(
         add_bytes(_INSTALLER, module_plan.installer, 0o755)
         add_bytes(_BOOT_SCRIPT, module_plan.boot_script, 0o755)
         add_bytes(_FONT_LIST, module_plan.font_list)
-        font_source = outputs[module_plan.font.logical]
-        _zip_file(archive, module_plan.font.path, font_source)
-        files.append(
-            ModuleFile(
-                path=module_plan.font.path,
-                size=font_source.stat().st_size,
-                sha256=_sha256_file(font_source),
-                source=module_plan.font.logical,
+        if module_plan.multi_font:
+            add_bytes(_FONT_FILES, module_plan.font_files)
+        for font in module_plan.fonts or [module_plan.font]:
+            font_source = outputs[font.logical]
+            _zip_file(archive, font.path, font_source)
+            files.append(
+                ModuleFile(
+                    path=font.path,
+                    size=font_source.stat().st_size,
+                    sha256=_sha256_file(font_source),
+                    source=font.logical,
+                )
             )
-        )
         for entry in module_plan.configs:
             source_path = outputs[entry.logical]
             _zip_file(archive, entry.path, source_path)
@@ -752,9 +921,11 @@ def _verify_archive(
         _INSTALLER,
         _BOOT_SCRIPT,
         _FONT_LIST,
-        module_plan.font.path,
+        *(font.path for font in (module_plan.fonts or [module_plan.font])),
         *(entry.path for entry in module_plan.configs),
     }
+    if module_plan.multi_font:
+        planned.add(_FONT_FILES)
     if set(expected) != planned or len(expected) != len(files):
         raise FontPatchError("module zip entry plan is inconsistent")
     if set(planned) != set(module_plan.planned_paths()):
@@ -780,6 +951,8 @@ def _verify_archive(
                 raise FontPatchError("post-fs-data.sh was not archived intact")
             if archive.read(_FONT_LIST) != module_plan.font_list:
                 raise FontPatchError("fonts.list was not archived intact")
+            if module_plan.multi_font and archive.read(_FONT_FILES) != module_plan.font_files:
+                raise FontPatchError("fonts.files was not archived intact")
             for info in archive.infolist():
                 item = expected[info.filename]
                 if info.is_dir() or info.file_size != item.size:

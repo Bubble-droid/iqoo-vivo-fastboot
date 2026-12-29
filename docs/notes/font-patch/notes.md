@@ -1025,3 +1025,130 @@ exec "./dev/build-gsi.sh" \
   更新后仍需重新连接设备生成模块。
 - 范围边界：不安装模块、不重启、不刷机、不修改设备或 `/data/fonts`；模块挂载与
   字体生效由 Magisk / KernelSU 在用户安装后负责。
+
+---
+
+## font-patch 字体 profile 与 Linux fontconfig 移植
+
+日期：2026-12-29
+状态：已实现并验证；核心字体配置可移植，桌面字号与渲染策略不在字体 XML 能力范围内。
+
+### 目标与评估
+
+评估 Android 字体配置能否达到 Linux fontconfig + KDE 字体配置的定制程度，并为
+`font-patch` 增加类似 `gsi-adapt` / `recovery-patch` 的 profile 方案：按拉丁 / CJK、
+无衬线 / 衬线 / 等宽等角色分别指定字体、字重与样式，支持从宿主机获取字体，预设
+本机 Linux fontconfig 配方。
+
+调查本机 fontconfig 与 KDE 配置后确认：
+
+- 本机 `~/.config/fontconfig/fonts.conf` 设置 hinting=hintslight / rgba=rgb /
+  antialias=true 与合成粗斜体；`conf.d/60-font.conf` 把 Windows / macOS / CSS
+  字体名映射到 generic 或具体 CJK 字体，并把 Noto Sans Mono CJK 的 medium 请求
+  提升为 bold；`conf.d/65-cjk-prefer.conf` 按语言选择 SC / TC / HK / JP / KR。
+- `sans-serif` -> Roboto；`serif` -> Noto Serif；`monospace` ->
+  DejaVu Sans Mono；`system-ui` -> Noto Sans CJK SC。
+- CJK 按语言选择 Noto Sans/Serif/Mono CJK 的 SC / TC / JP / KR；
+  KDE `font` 等使用 Noto Sans CJK SC Medium 12，`smallestReadableFont` 为 10。
+- 宿主机 Roboto / Noto Serif / DejaVu Sans Mono 为静态多字重 TTF；
+  Noto Sans CJK / Noto Serif CJK 为静态多字重 TTC。NotoSansCJK 每份 10 face
+  （0–4 sans JP/KR/SC/TC/HK，5–9 mono 同顺序），NotoSerifCJK 每份 5 face。
+- Android `SystemFonts.java` 语义确认：`fallbackFor="<named family>"` 可指定任意
+  named family；未指定 `fallbackFor` 的字体会作为所有 named family 的默认回退。
+  因此可在 CJK 语言家族中追加 `fallbackFor="monospace"` 的 CJK 等宽回退。
+- 能力边界：named family、语言回退家族、`fallbackFor`、weight / style / index /
+  variable axes、`<alias>` 均可由字体 XML 配置；KDE 字号、hinting / antialias /
+  rgba、合成粗斜体策略与 fontconfig 动态匹配属于桌面 / framework / 渲染层，
+  Android 字体 XML 不能完整复现。
+
+### 方案与实现
+
+- `font_patch/profile.py`：
+  - 加载并校验 `profiles/<name>/profile.json` 或指定目录；内置 profile 目录为
+    `tools/font-patch/profiles/`。
+  - 支持 `roles`：`family` 通过 `fc-match -f` 按 family / weight / slant 解析
+    宿主字体，校验返回 family 与斜体 face，拒绝静默替换；`faces` 直接指定字体
+    文件、face index、weight、style，相对路径相对 profile 目录。
+  - 支持 `rules`（family / lang / fallback_for / filename 匹配 Android
+    `<font>` 引用）、`fallbacks`、`add_families`、`aliases`。
+  - `filename` 同时匹配去掉 `font-patch-` 前缀的输出名，重复修补时仍能命中角色。
+- `font_patch/profile_plan.py`：
+  - 按 `(family, fallbackFor)` 分组替换引用为角色 face 列表，保留原 weight /
+    style 语义并移除 `postScriptName`；按 filename 区分 CJK 家族中的 sans / serif，
+    避免误替换 `NotoSerifHentaigana` 等非目标引用。
+  - 仅在生效的 `font_fallback.xml`（没有时回退 `fonts.xml`）中追加 `fallbackFor`
+    项；为 `system-ui` 等追加 named family 与 `<alias>`；重复修补时跳过已存在的
+    family / fallback / alias。
+  - 输出字体以 `font-patch-` 前缀命名，写入对应分区 `fonts/`；XML 引用改指向新
+    文件名；支持 updatable 隐藏 family 映射。
+- `font_patch/patch.py`：
+  - `write_overrides()` 识别 profile 计划，按角色写多字体输出；相同内容尽量硬链接；
+    单 face 字体过滤系统 emoji / 符号回退码点；所有输出字体 revision 设为
+    `0x7FFFFFFF`，TTC 更新全部 face 的 `head.fontRevision`。
+  - 自检输出 XML 合法性、family 数量变化（含新增 family / updatable 映射）以及
+    输出字体引用是否存在。
+- `font_patch/config.py` 与 `font_patch/sfnt.py`：`FontRef` 解析 `fallbackFor`；
+  新增 `set_ttc_font_revision()` 更新 TTC 所有 face revision 与 head 校验和。
+- `font_patch/cli.py`：`--font` 改为非必填，新增 `--profile NAME|DIR` 与
+  `--list-profiles`；`--font` / `--profile` 互斥；profile 拒绝 `--name-clone`、
+  非零 `--face` 与 `--ttc reference`；新增 profile 计划文本与 JSON 输出。
+- 内置 `tools/font-patch/profiles/linux-fontconfig/profile.json`：
+  - 拉丁 sans-serif：Roboto Medium 500（默认）+ Bold 700，含 Italic；
+  - 拉丁 serif：Noto Serif Medium 500（默认）+ Bold 700，含 Italic；
+  - 拉丁 monospace：DejaVu Sans Mono Bold 700 + Bold Oblique；
+  - `system-ui`：Noto Sans CJK SC Medium 500 + Bold 700；
+  - CJK zh-Hans / zh-Hant,zh-Bopo / ja / ko 的 sans 与 serif：Noto Sans/Serif CJK
+    对应语言 Medium 500 + Bold 700；
+  - CJK monospace 回退：Noto Sans Mono CJK 对应语言 Bold 700，通过
+    `fallbackFor="monospace"` 追加；
+  - 追加 `system-ui` family 与 `ui-sans-serif` / `ui-serif` / `ui-monospace` /
+    `-apple-system` 等别名。
+- 模块 zip 多字体支持：
+  - 单字体模块保持旧格式（单一 `font-patch.ttf/.ttc`、`fonts.list` 每行一个目标）。
+  - profile 模块按输出字体打包 `fonts/<basename>`，`fonts.list` 每行为
+    `目标路径<TAB>打包字体路径`，新增 `fonts.files` 列出打包字体；
+    `font.sha256` 为多行 `<sha256><TAB><字体路径>`。
+  - `templates/common.sh` 扩展 `link_font_targets()` 支持制表符映射；
+    `customize-multi.sh.in` / `post-fs-data-multi.sh.in` 模板复用共享函数，
+    安装时按映射建硬链接、开机按 `fonts.files` 校验并重建。
+- 文档同步：`tools/font-patch/README.md` 与 `tools/README.md` 增加 profile 用法、
+  内置配方、能力边界、schema、多字体模块格式与限制。
+
+### 验证
+
+- 单测：新增 `tools/font-patch/tests/test_profile.py`，覆盖 profile 加载校验、
+  `fc-match` 解析与错误处理（替换 family、缺斜体、缺命令）、角色规则匹配、CJK
+  monospace fallback、`system-ui` 与别名添加、scope / exclude 过滤、多字体输出、
+  TTC revision、emoji cmap 过滤、重复修补幂等、CLI `--list-profiles` /
+  `--profile` 校验与 dry-run / 写入、profile 多字体模块 zip 与
+  `customize.sh` / `post-fs-data.sh` 本地 shell 模拟。
+- 全部 font-patch 测试：`python3 -m unittest discover -s tools/font-patch/tests -v`
+  共 112 项通过（含原有 95 项）。
+- 真实样本验证：用 crDroid GSI 镜像 + 宿主机字体执行
+  `--profile linux-fontconfig --dry-run --json` 与实际写入临时 overrides：
+  - 解析 3 个字体配置（`system/etc/font_fallback.xml`、`system/etc/fonts.xml`、
+    `product/etc/fonts_customization.xml`）；
+  - 生成 14 个字体输出（Roboto Medium/MediumItalic/Bold/BoldItalic、Noto Serif
+    Medium/MediumItalic/Bold/BoldItalic、DejaVu Sans Mono Bold/BoldOblique、
+    NotoSansCJK Medium/Bold TTC、NotoSerifCJK Medium/Bold TTC）；
+  - `font_fallback.xml` 与 `fonts.xml` 中 sans-serif / serif / monospace / CJK
+    sans / CJK serif 引用按角色改写，CJK 家族追加 `fallbackFor="monospace"` 的
+    Bold CJK mono 回退，新增 `system-ui` family 与别名；`NotoSerifHentaigana`
+    保持原样；
+  - 所有输出字体 revision 为 `0x7FFFFFFF`，单 face 字体过滤了系统 emoji / 符号
+    回退码点；实际输出 16 个文件、约 93.6 MiB，自检通过；
+  - 源中原本缺失的 `NotoSerifKhmer-Regular.otf`、`NotoColorEmojiLegacy.ttf`
+    按既有行为产生警告。
+- 未在实机安装模块或刷机；模块多字体逻辑由合成设备来源、zip 自检与本地 shell
+  模拟覆盖。
+
+### 结论与边界
+
+- Android 可实现按角色、语言、字重、样式区分的系统字体替换与 CJK 等宽回退，
+  并可从宿主机 fontconfig 解析字体；profile 方案与内置 `linux-fontconfig` 已实现。
+- KDE 字号（12pt / 10pt）、hinting / antialias / rgba 与动态字体匹配不能由字体
+  XML 复现，需要 framework RRO、系统设置或渲染层修改，不在 font-patch 范围。
+- profile 输出 TTC 只更新全部 face 的 `fontRevision`，不重建 TTC cmap；
+  emoji / 符号 cmap 过滤仅作用于单 face 字体。
+- `fc-match` 依赖宿主机字体与 fontconfig；缺少字体或斜体时直接报错。替换效果与
+  模块挂载仍需在目标设备确认。

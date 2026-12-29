@@ -553,6 +553,42 @@ def set_font_revision(data: bytes, revision: int = MAX_FONT_REVISION) -> bytes:
     return bytes(font)
 
 
+def set_ttc_font_revision(data: bytes, revision: int = MAX_FONT_REVISION) -> bytes:
+    """Return a TTC with every face's ``head.fontRevision`` updated.
+
+    TTC faces commonly share tables, so each distinct ``head`` table is
+    updated once and every face directory record that points to it is fixed.
+    ``head.checkSumAdjustment`` is left at zero: Android only relies on the
+    revision value and a collection-wide checksum adjustment is not portable
+    across face offsets.
+    """
+
+    if revision < 0 or revision > 0xFFFFFFFF:
+        raise FontPatchError(f"invalid font revision: {revision}")
+    if len(data) < 12 or data[:4] != b"ttcf":
+        raise FontPatchError("set_ttc_font_revision requires a TTC")
+    count = _u32(data, 8)
+    if count < 1 or count > 64 or 12 + count * 4 > len(data):
+        raise FontPatchError("invalid TTC face count")
+    offsets = [_u32(data, 12 + index * 4) for index in range(count)]
+    font = bytearray(data)
+    heads: dict[int, tuple[int, int]] = {}
+    records: list[tuple[int, int]] = []
+    for base in offsets:
+        record, offset, length = _find_head_record(data, base)
+        records.append((record, offset))
+        if offset in heads:
+            continue
+        struct.pack_into(">I", font, offset + 4, revision)
+        struct.pack_into(">I", font, offset + 8, 0)
+        checksum = table_checksum(bytes(font[offset : offset + length]))
+        heads[offset] = (length, checksum)
+    for record, offset in records:
+        _length, checksum = heads[offset]
+        struct.pack_into(">I", font, record + 4, checksum)
+    return bytes(font)
+
+
 def iter_cmap_ranges(cmap: Cmap) -> list[tuple[int, int, int]]:
     """Return ``(start, end, first_glyph)`` runs with consecutive glyph IDs."""
 

@@ -19,6 +19,7 @@ from .sfnt import (
     parse_faces,
     read_font_revision,
     set_font_revision,
+    set_ttc_font_revision,
     wrap_ttc,
 )
 
@@ -137,6 +138,10 @@ def write_overrides(
     force: bool,
     log: Log,
 ) -> WriteReport:
+    from .profile_plan import ProfilePlan
+
+    if isinstance(plan, ProfilePlan):
+        return _write_profile_overrides(plan, output, force, log)
     _check_output(output, force)
     output.mkdir(parents=True, exist_ok=True)
     report = WriteReport()
@@ -296,6 +301,195 @@ def _verify_updatable_family(
         raise FontPatchError(
             f"{target}: hidden family font is missing: {hidden_path}"
         )
+
+
+def _profile_font_bytes(
+    output, data: bytes, blocked: set[int]
+) -> tuple[bytes, int]:
+    dropped = 0
+    if output.is_ttc:
+        updated = set_ttc_font_revision(data, MAX_FONT_REVISION)
+        faces = parse_faces(updated)
+        if not faces or any(
+            face.font_revision() != MAX_FONT_REVISION for face in faces
+        ):
+            raise FontPatchError(
+                f"{output.logical_path}: failed to set every TTC face revision "
+                f"to 0x{MAX_FONT_REVISION:08X}"
+            )
+        return updated, 0
+    face = parse_faces(data)[0]
+    if blocked:
+        data, dropped = filter_cmap(face, blocked)
+    updated = set_font_revision(data, MAX_FONT_REVISION)
+    if read_font_revision(updated) != MAX_FONT_REVISION:
+        raise FontPatchError(
+            f"{output.logical_path}: failed to set replacement font revision "
+            f"to 0x{MAX_FONT_REVISION:08X}"
+        )
+    return updated, dropped
+
+
+def _write_profile_overrides(plan, output: Path, force: bool, log: Log) -> WriteReport:
+    _check_output(output, force)
+    output.mkdir(parents=True, exist_ok=True)
+    report = WriteReport()
+    first_by_hash: dict[str, Path] = {}
+    seen_sizes: dict[str, int] = {}
+    processed_cache: dict[tuple[Path, bool], tuple[bytes, str, int]] = {}
+    dropped_seen: set[tuple[Path, bool]] = set()
+
+    for item in plan.outputs:
+        cache_key = (item.source_path, item.is_ttc)
+        processed = processed_cache.get(cache_key)
+        if processed is None:
+            try:
+                raw = item.source_path.read_bytes()
+            except OSError as error:
+                raise FontPatchError(
+                    f"cannot read profile font {item.source_path}: {error}"
+                ) from error
+            data, dropped = _profile_font_bytes(
+                item, raw, plan.fallback_codepoints
+            )
+            digest = hashlib.sha256(data).hexdigest()
+            processed_cache[cache_key] = (data, digest, dropped)
+        else:
+            data, digest, dropped = processed
+        if dropped and cache_key not in dropped_seen:
+            dropped_seen.add(cache_key)
+            report.dropped_codepoints += dropped
+            log.info(
+                f"  moved {dropped} emoji / symbol codepoints to the system "
+                f"fallback fonts ({item.source_path.name})"
+            )
+        target = _safe_target(output, item.logical_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() or target.is_symlink():
+            if target.is_dir() and not target.is_symlink():
+                raise FontPatchError(f"refusing to replace a directory: {target}")
+            target.unlink()
+        first = first_by_hash.get(digest)
+        linked = False
+        if first is not None:
+            try:
+                os.link(first, target)
+                linked = True
+                report.links += 1
+            except OSError:
+                _write_file(target, data)
+        else:
+            _write_file(target, data)
+            first_by_hash[digest] = target
+        seen_sizes.setdefault(digest, len(data))
+        report.files.append(
+            WrittenFile(
+                logical=item.logical_path,
+                size=len(data),
+                sha256=digest,
+                linked=linked,
+            )
+        )
+        report.apparent_bytes += len(data)
+
+    for config in plan.changed_configs:
+        text = plan.patched_texts[config.logical_path]
+        target = _safe_target(output, config.logical_path)
+        encoded = text.encode("utf-8")
+        _write_file(target, encoded)
+        report.configs.append(config.logical_path)
+        report.files.append(
+            WrittenFile(
+                logical=config.logical_path,
+                size=len(encoded),
+                sha256=hashlib.sha256(encoded).hexdigest(),
+            )
+        )
+
+    report.unique_bytes = sum(seen_sizes.values())
+    _verify_profile_output(plan, output, report, log)
+    return report
+
+
+def _verify_profile_output(plan, output: Path, report: WriteReport, log: Log) -> None:
+    directories = {entry.name for entry in output.iterdir() if entry.is_dir()}
+    unknown = directories - _ALLOWED_PARTITIONS
+    if unknown:
+        raise FontPatchError(
+            "output contains unexpected top-level directories: "
+            + ", ".join(sorted(unknown))
+        )
+    extra = [
+        entry.name
+        for entry in output.iterdir()
+        if not entry.is_dir() or entry.name not in _ALLOWED_PARTITIONS
+    ]
+    if extra:
+        raise FontPatchError(
+            "output contains unexpected top-level items: "
+            + ", ".join(sorted(extra))
+        )
+
+    output_names: dict[str, set[str]] = {}
+    all_output_names: set[str] = set()
+    for item in plan.outputs:
+        name = item.basename
+        output_names.setdefault(item.partition, set()).add(name)
+        all_output_names.add(name)
+        target = output / item.logical_path
+        if not target.is_file():
+            raise FontPatchError(f"profile output font is missing: {target}")
+        data = target.read_bytes()
+        faces = parse_faces(data)
+        if not faces or any(
+            face.font_revision() != MAX_FONT_REVISION for face in faces
+        ):
+            raise FontPatchError(
+                f"{target}: replacement font revision is not "
+                f"0x{MAX_FONT_REVISION:08X}"
+            )
+
+    for config in plan.changed_configs:
+        target = output / config.partition / config.rel
+        try:
+            patched = parse_config(
+                config.partition, config.rel, target.read_text(encoding="utf-8")
+            )
+        except FontPatchError as error:
+            raise FontPatchError(f"generated XML is invalid: {target}: {error}") from error
+        updatable = plan.updatable_family
+        if updatable is not None and updatable.config_key != config.logical_path:
+            updatable = None
+        expected_families = config.family_count + plan.family_deltas.get(
+            config.logical_path, 0
+        )
+        if updatable is not None:
+            expected_families += len(updatable.post_script_names)
+        if patched.family_count != expected_families:
+            raise FontPatchError(
+                f"{target}: family count changed from {config.family_count} "
+                f"to {patched.family_count} (expected {expected_families})"
+            )
+        if updatable is not None:
+            _verify_updatable_family(
+                target, patched, updatable, output_names, config, output
+            )
+        for ref in patched.fonts:
+            filename = ref.filename.strip()
+            if filename in all_output_names:
+                if not any(
+                    (output / partition / "fonts" / filename).is_file()
+                    for partition in _ALLOWED_PARTITIONS
+                ):
+                    raise FontPatchError(
+                        f"{target}: profile font {filename} is not in the output"
+                    )
+                continue
+            if _resolve(plan.source, config, filename) is None:
+                report.warnings.append(
+                    f"{target}: reference {filename} was not found in the source"
+                )
+                log.warn(f"{target}: reference {filename} was not found in the source")
 
 
 def _verify_output(plan: Plan, output: Path, report: WriteReport, log: Log) -> None:
