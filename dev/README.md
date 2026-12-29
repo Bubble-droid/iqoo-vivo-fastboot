@@ -9,7 +9,7 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 | [build-device.sh](#devbuild-devicesh) | 本机 PD2172F 示例封装：备齐输入，串起工具链与 `ota2fastboot` |
 | [build-modules.sh](#devbuild-modulessh) | 自动扫描并构建 `modules/` 下的 KernelSU / Xposed 模块 |
 | [build-gsi.sh](#devbuild-gsish) | 通用构建封装：转发 `ota2fastboot` 参数，构建前可运行 `tools/` 步骤 |
-| [prepare-inputs.sh](#devprepare-inputssh) | 备齐 `build/input/` 输入：从 OTA/GSI 提取或合成，下载并校验 `build-inputs` release；可选拉取固件与 GSI |
+| [prepare-inputs.sh](#devprepare-inputssh) | 备齐 `build/input/` 输入：从 OTA/GSI 提取或合成，优先获取固定上游资源并在失败时回退本地镜像与 `build-inputs` release；可选拉取固件与 GSI |
 | [generate-keys.sh](#devgenerate-keyssh) | 生成本地 AVB 密钥、APK 签名 keystore 与 `identity.txt` |
 | [clean.sh](#devcleansh) | 清理可再生成的构建产物、临时目录与缓存 |
 | [release-sync.sh](#devrelease-syncsh) | 将 `releases/<tag>/` 镜像同步到 GitHub release，并签名移动 tag |
@@ -108,9 +108,19 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 - 从 GSI 提取 `gsi-adapt/framework-res.apk`
 - 将 OTA 的 `recovery.img` 软链为 `recovery-patch/recovery-stock.img`
 - 从 OTA `vendor` 分区提取 `recovery-patch/aw8697_haptic.bin`
-- 从 release `build-inputs` 下载 `build-inputs.tar.gz`，校验整包与成员
-  sha256 后按需放入 `gsi-adapt/`、`recovery-patch/`、`font-patch/`、
-  `udfps-fix/`、`boot-patch/`
+- 准备无法从基线推导的输入，并按需放入 `gsi-adapt/`、`recovery-patch/`、
+  `font-patch/`、`udfps-fix/`、`boot-patch/`：
+  - KernelSU（`ksuinit`、LKM）与 donor TWRP 优先从各自固定的上游 GitHub
+    release 下载并校验 sha256；
+  - 默认字体从 `ayss2188/porsche-font` 固定 release `v4.6.0.1` 的
+    `porsche-font-718-v4.6.0.1.zip` 解出 `builtin/none.ttf`，同时校验 zip 与
+    字体 sha256（不会下载 multi/911/gt3 包）；
+  - IMS APK 与 FingerprintUI dex 只从 `build-inputs` 存档获取（前者位于滚动
+    上游目录，后者从固件提取）；
+  - 任一上游源失效（网络、404、超时、摘要不符、解包失败）时打印警告，依次
+    回退本地 `releases/build-inputs/assets` 镜像（若存在；该目录被 git 忽略，
+    新克隆通常没有）与 GitHub `build-inputs` release 的
+    `build-inputs.tar.gz`；后两者均按固定 sha256 校验
 - 生成设备属性快照：默认由 OTA `vendor` 与 GSI 合成，无需连接手机；
   `--from-device` 改为读取 `adb shell getprop` 并清除序列号与 SIM 标识
 
@@ -127,9 +137,9 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
   显式设置 `GSI_IMAGE` 仍以 `GSI_IMAGE` 为准。
 
 ```sh
-./dev/prepare-inputs.sh                # 只补齐缺失输入
-./dev/prepare-inputs.sh --check        # 只检查，不写入
-./dev/prepare-inputs.sh --force        # 重新生成/下载全部输入
+./dev/prepare-inputs.sh                # 只补齐缺失输入；已有且摘要匹配时不联网
+./dev/prepare-inputs.sh --check        # 只校验本地，不联网、不写入
+./dev/prepare-inputs.sh --force        # 忽略已有文件，重新生成/获取全部输入
 ./dev/prepare-inputs.sh --from-device  # 用已连接手机的 getprop
 ./dev/prepare-inputs.sh --fetch-firmware --fetch-gsi GAPPS
 ./dev/prepare-inputs.sh --gsi-variant VANILLA
@@ -140,11 +150,13 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 `gh` 下载，未安装 `gh` 时自动改用 Python 3 直连 GitHub HTTPS 下载：仓库默认
 从 `origin` 推导，可用 `RELEASE_REPO=owner/repo`（或 `GITHUB_REPOSITORY`）
 覆盖；需要认证时读取 `GH_TOKEN` 或 `GITHUB_TOKEN`，`GITHUB_SERVER_URL` /
-`GITHUB_API_URL` 可指向 GitHub Enterprise 或镜像。临时文件在
+`GITHUB_API_URL` 可指向 GitHub Enterprise 或镜像。`gh` 下载默认限制
+`DOWNLOAD_TIMEOUT=300` 秒，超时按上游失败处理并触发回退。上游固定 tag、资产名、
+zip 成员与摘要均可用同名环境变量覆盖。临时文件在
 `build/tmp/prepare-inputs/`，退出即删。资产摘要与来源见
 `releases/build-inputs/notes.md` 与 `releases/firmware-pd2172f-a15/notes.md`。
 内嵌的 Python 步骤拆为 `dev/helper/prepare-inputs/` 下的独立脚本（镜像文件系统探测、
-vendor 组装、属性合成与脱敏、release 下载、OTA zip 解压），由
+vendor 组装、属性合成与脱敏、release 下载、OTA zip 解压、字体 zip 单成员解包），由
 `prepare-inputs.sh` 通过 `python3` 调用。
 
 ## dev/generate-keys.sh

@@ -63,14 +63,15 @@ daemon 只转发同时满足以下条件的触摸，其余触摸静默忽略：�
 
 - KernelSU（模块以 root 运行 `app_process` 读取 input 设备）
 - 原厂 `FingerprintUI` 的 `classes.dex`（`dex/fpui.dex`）
-  - 固件派生文件，**不入库**；由仓库统一的 `dev/prepare-inputs.sh` 从 release
-    下载资产 `fpui-dex-pd2172f-a15.dex`。
-  - 来源底包 `PD2172F_EX_A_15.3.19.0.W30.V000L1`（见 release notes）；换固件后需更新资产。
+  - 固件派生文件，**不入库**；由仓库统一的 `dev/prepare-inputs.sh` 从
+    `build-inputs` 存档获取 `fpui-dex-pd2172f-a15.dex`（本机若存在
+    `releases/build-inputs/assets` 镜像则优先，否则下载 release 包），不走上游直连。
+  - 来源底包 `PD2172F_EX_A_15.3.19.0.W30.V000L1`（见 release notes）；换固件后需显式更新资产。
 - 主触摸屏必须是 `/dev/input/event4`。若机型/内核不同，需改 `AutoEnroll.java` 里的设备路径。
 
 ## 构建与安装
 
-`fpui.dex` 由 `dev/prepare-inputs.sh` 下载到 `build/input/udfps-fix/`，
+`fpui.dex` 由 `dev/prepare-inputs.sh` 校验并放入 `build/input/udfps-fix/`，
 构建全程离线、不接设备。模块刷机后手动安装：
 
 ```sh

@@ -6,7 +6,9 @@
 `build-inputs` 的 `assets/` 内保留基于项目根目录的可编辑输入树
 （`assets/build/input/...`），只在上传时由 `dev/release-sync.sh` 压缩成单个
 `<tag>.tar.gz`。包内成员即 `build/input/...` 路径，手动下载后在项目根解压即可
-落入正确位置。
+落入正确位置。该目录被 git 忽略，新克隆的仓库不会包含它；`dev/prepare-inputs.sh`
+在上游固定源不可用时会优先读取本机存在的本地镜像，若没有则直接回退到 GitHub
+release 的 `build-inputs.tar.gz`。
 
 大型原厂固件使用独立 release（如 `firmware-pd2172f-a15`）：只入库 `notes.md`
 记录分包命名与摘要，不把数 GiB 分包放进 `assets/`，也不使用单包同步；分包从

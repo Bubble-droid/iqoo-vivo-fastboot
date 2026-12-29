@@ -50,10 +50,12 @@
 
 | 文件 | 来源 |
 | --- | --- |
-| `ksuinit-aarch64` | KernelSU release `v3.3.1` 的 `ksuinit-aarch64` |
-| `lkm-aarch64-android12-5.10_kernelsu.ko` | 同一 release 的 `lkm-aarch64-android12-5.10_kernelsu.ko` |
+| `ksuinit-aarch64` | KernelSU release `v3.3.1` 的 `ksuinit-aarch64`（上游优先） |
+| `lkm-aarch64-android12-5.10_kernelsu.ko` | 同一 release 的 `lkm-aarch64-android12-5.10_kernelsu.ko`（上游优先） |
 
-两个文件都按固定 sha256 校验；换 KernelSU 版本时同时更新版本号和哈希。
+两个文件都按固定 sha256 校验；上游下载失败、超时或摘要不符时，依次回退本机
+可能存在的 `releases/build-inputs/assets` 镜像（git 忽略，新克隆没有）与 release
+`build-inputs` 存档。换 KernelSU 版本时同时更新版本号和哈希。
 
 ## 快速开始
 

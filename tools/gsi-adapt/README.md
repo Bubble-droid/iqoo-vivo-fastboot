@@ -26,8 +26,8 @@
 - `apk`：把指定来源的 APK 释放到 overrides 的指定目录。当前 `ims` 组件把高通 IMS 栈
   （`org.codeaurora.ims`）装进 `product/app`，并用 `props.ims` 预设 `persist.dbg.*`，
   让“4G Calling / VoLTE”开关一开机就在。APK 来源路径写在 profile 里，默认指向
-  `build/input/gsi-adapt/org.codeaurora.ims.apk`（仓库只通过 release `build-inputs`
-  分发，不提交进 git），可用 `--ims-apk` 覆盖。
+  `build/input/gsi-adapt/org.codeaurora.ims.apk`（随 `build-inputs` 存档分发，
+  不提交进 git），可用 `--ims-apk` 覆盖。
 
 三个 overlay 改的都是 `framework-res` 资源，按功能各生成一个 overlay APK，包名格式为
 `io.github.<owner>.<project>.overlay.<feature>.<model>`。owner 与 project 从
@@ -42,7 +42,7 @@ git remote 动态推导（无 remote 时用通用回退值），model 从 profil
   （Arch：`android-sdk-build-tools`）
 - `keytool`：首次生成自签名签名密钥，来自 JDK
 - 可选 `dump.erofs` / `debugfs`：从镜像里取出 `framework-res.apk` 时使用
-- 可选 `gh`：下载 release 里的 IMS APK 时使用
+- 可选 `gh`：`dev/prepare-inputs.sh` 下载 release 存档时优先使用
 
 入口脚本会自行设置 `PYTHONPATH`，可在仓库任意位置运行：
 
@@ -58,7 +58,7 @@ git remote 动态推导（无 remote 时用通用回退值），model 从 profil
 | 类别 | 文件 | 处理 |
 | --- | --- | --- |
 | 可从基线提取 | `framework-res.apk` | 脚本从 GSI 提取 |
-| 与设备无关、不可提取 | `org.codeaurora.ims.apk` | 从 release `build-inputs` 下载 |
+| 与设备无关、不可提取 | `org.codeaurora.ims.apk` | 仅从 `build-inputs` 存档获取：优先本地 `releases/build-inputs/assets` 镜像，其次 release 包 |
 | 设备属性快照 | `props-*.txt` | 默认由 OTA vendor 与 GSI 合成；`--from-device` 改抓真机 |
 
 一条命令备齐：
@@ -77,7 +77,7 @@ git remote 动态推导（无 remote 时用通用回退值），model 从 profil
 build/input/gsi-adapt/
 ├── framework-res.apk            # 从 GSI 的 /system/framework/ 提取
 ├── props-pd2172f-a17.txt        # 合成的属性快照，无需连手机
-└── org.codeaurora.ims.apk       # release build-inputs
+└── org.codeaurora.ims.apk       # build-inputs 存档
 ```
 
 属性快照默认只含 profile 匹配所需的键（平台、VNDK、指纹、机型、GSI 版本），
@@ -91,10 +91,13 @@ build/input/gsi-adapt/
 `OTA_PACKAGE` / `GSI_IMAGE` 覆盖路径。IMS APK 用 `RELEASE_TAG` /
 `IMS_APK_NAME` 覆盖。
 
-在 `build-inputs` 资产中，`org.codeaurora.ims.apk` 是唯一需要联网下载的输入：
-它由 TrebleApp 在运行时下载，无法从 OTA 或 GSI 里提取，所以单独发在 release
-里；其余都能从本地基线生成（基线本身可用 `--fetch-firmware` / `--fetch-gsi`
-可选拉取）。
+`org.codeaurora.ims.apk` 只随 `build-inputs` 存档分发，不走上游直连：它由
+TrebleApp 在运行时下载，无法从 OTA 或 GSI 里提取，而上游 `treble.phh.me/stable/`
+是滚动目录；`prepare-inputs.sh` 优先复用本机可能存在的
+`releases/build-inputs/assets` 镜像（git 忽略，新克隆没有），缺失时再下载 release
+`build-inputs` 的 `build-inputs.tar.gz` 并按固定 sha256 校验。其余输入可由本地基线生成，或由
+`prepare-inputs.sh` 从各自固定上游获取（基线本身可用 `--fetch-firmware` /
+`--fetch-gsi` 可选拉取）。
 
 ## 快速开始
 
@@ -444,8 +447,9 @@ GSI 不自带高通 IMS 栈。TrebleApp 的做法是运行时从 `treble.phh.me`
 提前到构建期，`source` 声明来源 APK、`target: product/app` 声明释放目录（产物落在
 `product/app/<包名>/<包名>.apk`），首开即已安装；`--ims-apk` 可临时覆盖来源路径。
 
-`org.codeaurora.ims.apk` 无法从 OTA 或 GSI 提取，也不适合提交进 git，所以发在
-release `build-inputs` 里，由 `dev/prepare-inputs.sh` 下载并校验。它由 TrebleApp
+`org.codeaurora.ims.apk` 无法从 OTA 或 GSI 提取，也不适合提交进 git，所以随
+`build-inputs` 存档分发（本机若存在 `releases/build-inputs/assets` 镜像则优先，否则下载
+release 包），由 `dev/prepare-inputs.sh` 校验摘要后放入 `build/input/`。它由 TrebleApp
 分发，不属于本仓库。
 
 能装进 `product/app` 而不是 `priv-app` 还能拿到特权权限，是因为 PHH 版 GSI 的

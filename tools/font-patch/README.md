@@ -25,8 +25,12 @@ overrides，不直接修改镜像、GSI 或 OTA。来源可以是本地 OTA / GS
 ## 默认字体
 
 仓库自带的构建示例使用保时捷字体（`porsche-none.ttf`，即时钟不带冒号的 `none`
-变体）。字体文件不进 git，发布在 release `build-inputs`，由
-`./dev/prepare-inputs.sh` 下载到 `build/input/font-patch/` 并校验 sha256。
+变体）。字体文件不进 git；`./dev/prepare-inputs.sh` 优先从
+[ayss2188/porsche-font](https://github.com/ayss2188/porsche-font) 固定 release
+`v4.6.0.1` 的 `porsche-font-718-v4.6.0.1.zip` 解出 `builtin/none.ttf` 到
+`build/input/font-patch/`，同时校验 zip 与字体 sha256（只下载 718 包，不下载
+multi/911/gt3）。上游失败时依次回退本机可能存在的 `releases/build-inputs/assets` 镜像（git 忽略，
+新克隆没有）与 release `build-inputs` 存档，均按同一摘要校验。
 
 来源：
 

@@ -4,8 +4,13 @@
 # tools/font-patch, tools/boot-patch and the modules.
 #
 # Everything that can be derived from the two baselines is derived or
-# synthesised here; only the assets that cannot be derived are downloaded from
-# the `build-inputs` release. Inputs are written to build/input/, which is
+# synthesised here; assets that cannot be derived are fetched from their
+# pinned upstream releases first (KernelSU, donor TWRP and the Porsche font).
+# If an upstream source is unavailable or fails its checksum, the script falls
+# back to the local releases/build-inputs/assets mirror and then to the
+# `build-inputs` release archive. The IMS APK and stock FingerprintUI dex are
+# archive-only: the former lives in a rolling upstream directory and the
+# latter is firmware-derived. Inputs are written to build/input/, which is
 # git-ignored, and verified against pinned sha256 values.
 #
 # The OTA and GSI baselines can also be fetched as optional steps:
@@ -38,6 +43,7 @@ HELPER_DIR="$ROOT_DIR/dev/helper/prepare-inputs"
 COMMON_HELPER_DIR="$ROOT_DIR/dev/helper/common"
 
 say() { printf '%s\n' "$*"; }
+warn() { printf 'prepare-inputs: warning: %s\n' "$*" >&2; }
 die() {
   printf 'prepare-inputs: %s\n' "$*" >&2
   exit 1
@@ -75,12 +81,28 @@ PREPARE_TMP_DIR="$TMP_ROOT/prepare-inputs"
 
 # Assets published as the single `build-inputs` archive. They are device
 # independent but cannot be derived from the OTA or the GSI, so they are
-# downloaded from a tarball rooted at the project directory.
+# downloaded from a tarball rooted at the project directory. The local mirror
+# under releases/<tag>/assets is preferred as the first backup before hitting
+# the network.
 RELEASE_TAG="${RELEASE_TAG:-build-inputs}"
 RELEASE_ARCHIVE_NAME="${RELEASE_ARCHIVE_NAME:-build-inputs.tar.gz}"
+LOCAL_RELEASE_MIRROR="${LOCAL_RELEASE_MIRROR:-$ROOT_DIR/releases/$RELEASE_TAG/assets}"
 IMS_APK_NAME="${IMS_APK_NAME:-org.codeaurora.ims.apk}"
 DONOR_NAME="${DONOR_NAME:-recovery-taro-20260906.img}"
 FONT_NAME="${FONT_NAME:-porsche-none.ttf}"
+# Pinned upstream sources. KernelSU and the donor TWRP are fetched directly
+# from their GitHub releases; the font is extracted from the 718 package of
+# the pinned porsche-font release. Keep the tag, asset name and digest in sync
+# when upgrading.
+KSU_RELEASE_REPO="${KSU_RELEASE_REPO:-tiann/KernelSU}"
+KSU_RELEASE_TAG="${KSU_RELEASE_TAG:-v3.3.1}"
+DONOR_RELEASE_REPO="${DONOR_RELEASE_REPO:-lingqiqi5211/twrp_device_xiaomi_taro}"
+DONOR_RELEASE_TAG="${DONOR_RELEASE_TAG:-v20260906}"
+FONT_RELEASE_REPO="${FONT_RELEASE_REPO:-ayss2188/porsche-font}"
+FONT_RELEASE_TAG="${FONT_RELEASE_TAG:-v4.6.0.1}"
+FONT_ARCHIVE_NAME="${FONT_ARCHIVE_NAME:-porsche-font-718-$FONT_RELEASE_TAG.zip}"
+FONT_ARCHIVE_SHA256="${FONT_ARCHIVE_SHA256:-35e8dae260c841164635a47ed6cc9a78e4ea7810717d2b6ddd5f9bd8cef89eee}"
+FONT_MEMBER="${FONT_MEMBER:-builtin/none.ttf}"
 # Stock FingerprintUI dex for the UDFPS fix module. The asset name is stable;
 # FPUI_BASE records the firmware it was extracted from (see release notes).
 # A firmware major upgrade needs a freshly extracted dex, a replaced asset and
@@ -226,6 +248,13 @@ need() {
 }
 
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
+
+# True when the file exists and matches the pinned digest.
+sha256_matches() {
+  local path="$1" expected="$2"
+  [[ -z "$expected" ]] && return 0
+  [[ -f "$path" ]] && [[ "$(sha256_of "$path")" == "$expected" ]]
+}
 
 # Number of `[key]: [value]` lines in a snapshot.
 prop_count() { grep -cE '^\[[^]]+\]:' "$1" || true; }
@@ -509,15 +538,24 @@ project_release_repo() {
 # keeps using `gh release download` (passing --repo only when <gh_repo> is set,
 # matching the previous per-release behavior); without gh it falls back to
 # direct HTTPS through Python 3 so a host without the GitHub CLI can still
-# fetch releases.
+# fetch releases. gh calls are bounded by DOWNLOAD_TIMEOUT seconds so a stalled
+# upstream can trigger the archive fallback instead of hanging the build.
+run_gh_download() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "${DOWNLOAD_TIMEOUT:-300}" gh release download "$@"
+  else
+    gh release download "$@"
+  fi
+}
+
 release_download() {
   local repo="$1" tag="$2" pattern="$3" dir="$4" gh_repo="${5:-}"
   mkdir -p "$dir"
   if command -v gh >/dev/null 2>&1; then
     if [[ -n "$gh_repo" ]]; then
-      gh release download "$tag" --repo "$gh_repo" --pattern "$pattern" --dir "$dir" --clobber
+      run_gh_download "$tag" --repo "$gh_repo" --pattern "$pattern" --dir "$dir" --clobber || return
     else
-      gh release download "$tag" --pattern "$pattern" --dir "$dir" --clobber
+      run_gh_download "$tag" --pattern "$pattern" --dir "$dir" --clobber || return
     fi
     return 0
   fi
@@ -538,7 +576,9 @@ archive_ready() {
   local archive="$WORK_DIR/$RELEASE_ARCHIVE_NAME" repo
   repo="$(project_release_repo || true)"
   say "$RELEASE_TAG: downloading $RELEASE_ARCHIVE_NAME"
-  release_download "$repo" "$RELEASE_TAG" "$RELEASE_ARCHIVE_NAME" "$WORK_DIR"
+  if ! release_download "$repo" "$RELEASE_TAG" "$RELEASE_ARCHIVE_NAME" "$WORK_DIR"; then
+    die "$RELEASE_TAG: failed to download $RELEASE_ARCHIVE_NAME"
+  fi
   [[ -s "$archive" ]] || die "download failed: $archive"
   verify_sha256 "$archive" "$ARCHIVE_SHA256" "$RELEASE_ARCHIVE_NAME"
 
@@ -559,56 +599,204 @@ archive_ready() {
   say "  verified and extracted ${#RELEASE_MEMBERS[@]} members"
 }
 
-# Stage one archive member into its input directory, unless already present.
-# Uses --force to re-derive even when a good copy exists.
-stage_asset() {
-  local member="$1" dest="$2" sha="$3" label="$4"
-  if ready "$dest" && ((!FORCE)); then
-    say "$label: present"
-    verify_sha256 "$dest" "$sha" "$label"
-    return
+# Copy a verified source into its destination atomically. The destination is
+# never replaced until the temporary copy has been checked again.
+install_verified() {
+  local source="$1" dest="$2" sha="$3" label="$4"
+  if [[ ! -f "$source" ]] || ! sha256_matches "$source" "$sha"; then
+    local actual="missing"
+    [[ -f "$source" ]] && actual="$(sha256_of "$source")"
+    die "$label sha256 mismatch: $actual != $sha"
   fi
-  ((CHECK_ONLY)) && die "$label missing: $dest"
-  archive_ready
-  local source="$RELEASE_EXTRACT/$member"
-  [[ -f "$source" ]] || die "member not in archive: $member"
-  verify_sha256 "$source" "$sha" "$label"
   mkdir -p "$(dirname "$dest")"
-  cp -f "$source" "$dest"
-  say "$label: staged to $dest"
+  local tmp
+  tmp="$(mktemp "$(dirname "$dest")/.${dest##*/}.XXXXXX")" ||
+    die "$label: cannot create temporary file in $(dirname "$dest")"
+  if ! cp -f -- "$source" "$tmp" || ! sha256_matches "$tmp" "$sha"; then
+    rm -f -- "$tmp"
+    die "$label: failed to stage $dest"
+  fi
+  mv -f -- "$tmp" "$dest"
+}
+
+# Try one asset from a GitHub release. Returns 1 on download or checksum
+# failure so the caller can fall back to the archived input.
+try_upstream_release_asset() {
+  local repo="$1" tag="$2" asset="$3" expected="$4" label="$5" dest="$6"
+  make_work_dir
+  local attempt
+  attempt="$(mktemp -d "$WORK_DIR/upstream-XXXXXX")" ||
+    die "cannot create upstream scratch directory"
+  say "$label: fetching $repo@$tag/$asset"
+  if ! release_download "$repo" "$tag" "$asset" "$attempt" "$repo"; then
+    warn "$label: upstream download failed ($repo@$tag/$asset)"
+    rm -rf -- "$attempt"
+    return 1
+  fi
+  local source="$attempt/$asset"
+  if [[ ! -s "$source" ]]; then
+    warn "$label: upstream asset missing or empty ($repo@$tag/$asset)"
+    rm -rf -- "$attempt"
+    return 1
+  fi
+  if ! sha256_matches "$source" "$expected"; then
+    warn "$label: upstream sha256 mismatch (got $(sha256_of "$source"), expected $expected)"
+    rm -rf -- "$attempt"
+    return 1
+  fi
+  install_verified "$source" "$dest" "$expected" "$label"
+  rm -rf -- "$attempt"
+  say "$label: staged from upstream"
   say "  sha256 $(sha256_of "$dest")"
 }
 
+# Try the pinned porsche-font 718 package, then extract only the pinned member.
+try_upstream_font() {
+  local dest="$1"
+  make_work_dir
+  local attempt
+  attempt="$(mktemp -d "$WORK_DIR/upstream-XXXXXX")" ||
+    die "cannot create upstream scratch directory"
+  say "font: fetching $FONT_RELEASE_REPO@$FONT_RELEASE_TAG/$FONT_ARCHIVE_NAME"
+  if ! release_download "$FONT_RELEASE_REPO" "$FONT_RELEASE_TAG" "$FONT_ARCHIVE_NAME" "$attempt" "$FONT_RELEASE_REPO"; then
+    warn "font: upstream download failed ($FONT_RELEASE_REPO@$FONT_RELEASE_TAG/$FONT_ARCHIVE_NAME)"
+    rm -rf -- "$attempt"
+    return 1
+  fi
+  local archive="$attempt/$FONT_ARCHIVE_NAME"
+  if [[ ! -s "$archive" ]] || ! sha256_matches "$archive" "$FONT_ARCHIVE_SHA256"; then
+    warn "font: upstream archive missing or sha256 mismatch"
+    rm -rf -- "$attempt"
+    return 1
+  fi
+  local member="$attempt/$FONT_NAME"
+  if ! python3 "$HELPER_DIR/extract_zip_member.py" "$archive" "$FONT_MEMBER" "$member"; then
+    warn "font: cannot extract $FONT_MEMBER from upstream archive"
+    rm -rf -- "$attempt"
+    return 1
+  fi
+  if ! sha256_matches "$member" "$FONT_SHA256"; then
+    warn "font: upstream font sha256 mismatch (got $(sha256_of "$member"), expected $FONT_SHA256)"
+    rm -rf -- "$attempt"
+    return 1
+  fi
+  install_verified "$member" "$dest" "$FONT_SHA256" "font"
+  rm -rf -- "$attempt"
+  say "font: staged from upstream"
+  say "  sha256 $(sha256_of "$dest")"
+}
+
+# Fall back to the local release mirror under releases/<tag>/assets.
+local_mirror_member() {
+  local member="$1" dest="$2" sha="$3" label="$4"
+  local source="$LOCAL_RELEASE_MIRROR/$member"
+  [[ -f "$source" ]] || return 1
+  if ! sha256_matches "$source" "$sha"; then
+    warn "$label: local mirror sha256 mismatch ($source)"
+    return 1
+  fi
+  install_verified "$source" "$dest" "$sha" "$label"
+  say "$label: staged from local mirror ($source)"
+  say "  sha256 $(sha256_of "$dest")"
+  return 0
+}
+
+# Fall back to the build-inputs release archive.
+stage_from_archive() {
+  local member="$1" dest="$2" sha="$3" label="$4"
+  archive_ready
+  local source="$RELEASE_EXTRACT/$member"
+  [[ -f "$source" ]] || die "member not in archive: $member"
+  install_verified "$source" "$dest" "$sha" "$label"
+  say "$label: staged from $RELEASE_TAG archive"
+  say "  sha256 $(sha256_of "$dest")"
+}
+
+# Ensure one input exists. Existing verified files are reused without network
+# access unless --force. Upstream failures fall back to the local mirror and
+# then to the build-inputs release archive; archive-only assets skip the
+# upstream attempt.
+ensure_asset() {
+  local member="$1" dest="$2" sha="$3" label="$4" upstream_fn="${5:-}"
+  if [[ -s "$dest" ]] && ((!FORCE)); then
+    if sha256_matches "$dest" "$sha"; then
+      say "$label: present"
+      return 0
+    fi
+    warn "$label: existing file has sha256 mismatch: $dest"
+    if ((CHECK_ONLY)); then
+      die "$label checksum mismatch: $dest"
+    fi
+  fi
+  ((CHECK_ONLY)) && die "$label missing: $dest"
+  if [[ -n "$upstream_fn" ]]; then
+    if "$upstream_fn" "$dest"; then
+      return 0
+    fi
+    warn "$label: falling back to build-inputs backup"
+  fi
+  if local_mirror_member "$member" "$dest" "$sha" "$label"; then
+    return 0
+  fi
+  stage_from_archive "$member" "$dest" "$sha" "$label"
+}
+
+upstream_ksuinit() {
+  try_upstream_release_asset \
+    "$KSU_RELEASE_REPO" "$KSU_RELEASE_TAG" "$KSUINIT_NAME" "$KSUINIT_SHA256" \
+    "KernelSU init stub" "$1"
+}
+
+upstream_ksu_lkm() {
+  try_upstream_release_asset \
+    "$KSU_RELEASE_REPO" "$KSU_RELEASE_TAG" "$KSU_LKM_NAME" "$KSU_LKM_SHA256" \
+    "KernelSU LKM ($KSU_LKM_NAME)" "$1"
+}
+
+upstream_donor() {
+  try_upstream_release_asset \
+    "$DONOR_RELEASE_REPO" "$DONOR_RELEASE_TAG" "$DONOR_NAME" "$DONOR_SHA256" \
+    "donor TWRP" "$1"
+}
+
+upstream_font() {
+  try_upstream_font "$1"
+}
+
 fetch_ims_apk() {
-  stage_asset \
+  ensure_asset \
     "build/input/gsi-adapt/$IMS_APK_NAME" "$IMS_APK" "$IMS_APK_SHA256" "IMS APK"
 }
 
 fetch_donor() {
-  stage_asset \
-    "build/input/recovery-patch/$DONOR_NAME" "$DONOR_IMAGE" "$DONOR_SHA256" "donor TWRP"
+  ensure_asset \
+    "build/input/recovery-patch/$DONOR_NAME" "$DONOR_IMAGE" "$DONOR_SHA256" "donor TWRP" \
+    upstream_donor
 }
 
 fetch_font() {
-  stage_asset \
-    "build/input/font-patch/$FONT_NAME" "$FONT_PATH" "$FONT_SHA256" "font"
+  ensure_asset \
+    "build/input/font-patch/$FONT_NAME" "$FONT_PATH" "$FONT_SHA256" "font" \
+    upstream_font
 }
 
 # Stock FingerprintUI dex for the UDFPS fix module. Firmware-derived and tied
 # to FPUI_BASE; published in the release archive so the module builds offline.
 fetch_fpui_dex() {
-  stage_asset \
+  ensure_asset \
     "build/input/udfps-fix/$FPUI_NAME" "$FPUI_DEX" "$FPUI_SHA256" "FingerprintUI dex ($FPUI_BASE)"
 }
 
 fetch_ksuinit() {
-  stage_asset \
-    "build/input/boot-patch/$KSUINIT_NAME" "$KSUINIT" "$KSUINIT_SHA256" "KernelSU init stub"
+  ensure_asset \
+    "build/input/boot-patch/$KSUINIT_NAME" "$KSUINIT" "$KSUINIT_SHA256" "KernelSU init stub" \
+    upstream_ksuinit
 }
 
 fetch_ksu_lkm() {
-  stage_asset \
-    "build/input/boot-patch/$KSU_LKM_NAME" "$KSU_LKM" "$KSU_LKM_SHA256" "KernelSU LKM ($KSU_LKM_NAME)"
+  ensure_asset \
+    "build/input/boot-patch/$KSU_LKM_NAME" "$KSU_LKM" "$KSU_LKM_SHA256" "KernelSU LKM ($KSU_LKM_NAME)" \
+    upstream_ksu_lkm
 }
 
 # --- optional OTA / GSI baselines -------------------------------------------

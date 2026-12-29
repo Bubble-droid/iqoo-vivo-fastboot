@@ -1,9 +1,9 @@
 # 构建输入、目录布局与 release 流水线
 
-日期：2026-12-08 20:20 ~ 2026-12-29 20:06
-状态：构建资源、目录分层与单包 release、固件/GSI 可选获取、无 gh 下载及 dev helper 拆分均已实现并通过对应验证。
+日期：2026-12-08 20:20 ~ 2026-12-29 20:53
+状态：构建资源、目录分层与单包 release、固件/GSI 可选获取、无 gh 下载、dev helper 拆分及 build-inputs 原始来源优先与回退均已实现并通过对应验证。
 
-本文合并同任务线原记录 `res-pipeline`（构建资源，2026-12-08）、`dir-layout`（build 目录分层与 release 单包整理，2026-12-18）、`firmware-gsi-fetch`（固件分包发布与 GSI 可选获取，2026-12-29）、`prepare-inputs-no-gh`（无 gh 环境支持，2026-12-29）、`prepare-inputs-python`（内嵌 Python 拆分到子目录，2026-12-29）与 `dev-helper-migration`（其余 dev 脚本 Python 拆分与 common 抽离，2026-12-29），按原始时间线排列；正文保留原文，仅统一标题层级并更新交叉链接。
+本文合并同任务线原记录 `res-pipeline`（构建资源，2026-12-08）、`dir-layout`（build 目录分层与 release 单包整理，2026-12-18）、`firmware-gsi-fetch`（固件分包发布与 GSI 可选获取，2026-12-29）、`prepare-inputs-no-gh`（无 gh 环境支持，2026-12-29）、`prepare-inputs-python`（内嵌 Python 拆分到子目录，2026-12-29）、`dev-helper-migration`（其余 dev 脚本 Python 拆分与 common 抽离，2026-12-29）与 `build-inputs-upstream`（原始来源优先与回退，2026-12-29），按原始时间线排列；正文保留原文，仅统一标题层级并更新交叉链接。
 
 ---
 
@@ -678,3 +678,91 @@ checkout 上一键备齐输入，并能一键打包。
 `dev/` 下 shell 脚本的 Python 逻辑已统一迁入 `dev/helper/<所属脚本>/`，跨脚本共用
 逻辑集中到 `dev/helper/common/`；脚本参数、输出与错误行为保持不变。本地提交完成，
 未推送远端。
+
+---
+
+## build-inputs 原始来源优先与回退
+
+日期：2026-12-29 20:30 ~ 20:53
+状态：已实现并验证；未推送远端。
+
+### 目标
+
+将 `dev/prepare-inputs.sh` 的输入获取改为原始源优先、失败回退 `build-inputs` 存档；按评估结论：
+- KernelSU、recovery-patch、font-patch 默认原始源优先；
+- IMS APK、udfps-fix dex 继续仅从 `build-inputs` 存档获取；
+- 字体只下载 `porsche-font-718-*` 包，固定到包含当前字体的版本；
+- 本地已有且摘要匹配时不联网；`--force` 重新获取；`--check` 只校验本地；
+- 回退顺序：原始源 -> 本地 `releases/build-inputs/assets` -> GitHub `build-inputs` release；
+- 保留现有 release 与本地镜像，不删除。
+
+### 固定来源与摘要
+
+- KernelSU：`tiann/KernelSU` release `v3.3.1`
+  - `ksuinit-aarch64` sha256 `365c66e5435a9ecdb3dbb23ceda2d9253568defeee3682af95220087094eff5d`
+  - `lkm-aarch64-android12-5.10_kernelsu.ko` sha256 `11373ebe84e2ff1848b0e075f6ad325b96f298f19c45db5c180a48119e476256`
+- donor TWRP：`lingqiqi5211/twrp_device_xiaomi_taro` release `v20260906`
+  - `recovery-taro-20260906.img` sha256 `86b2db6bca32607505a0c60fdb24d00c9ff66fc1337954e4937ade8fc0e24c23`
+- 字体：`ayss2188/porsche-font` release `v4.6.0.1`
+  - `porsche-font-718-v4.6.0.1.zip` sha256 `35e8dae260c841164635a47ed6cc9a78e4ea7810717d2b6ddd5f9bd8cef89eee`
+  - 包内成员 `builtin/none.ttf` 解出后为 `porsche-none.ttf`，63,266,988 B，
+    sha256 `e2a3c093b8de331b4a6dd362a129553ab0843413451198f8c97b93d80dc73749`
+  - 只下载 718 包，不下载 multi/911/gt3
+- IMS APK：仅从 `build-inputs` 存档获取；上游 `https://treble.phh.me/stable/` 是滚动目录
+  - `org.codeaurora.ims.apk` sha256 `09a72f205255a5d86b596373a4c85797decad9067beaaf7cee8df1a03d952fe8`
+- FingerprintUI dex：仅从 `build-inputs` 存档获取，固件提取作为显式更新路径
+  - `fpui-dex-pd2172f-a15.dex` sha256 `80e961cf62ee59ef76c9511db1079d3747bbd5f22302e529c0a678f6d229437a`
+- `build-inputs.tar.gz` sha256 `274fc6dd8ea02b8c5ad48d194f907874dc0be62031fd154d37d39142e6a818d3`
+
+### TODO
+
+- [x] 核对 `porsche-font-718-v4.6.0.1.zip` 内 `builtin/none.ttf` 与当前存档一致
+- [x] 审计 `prepare-inputs.sh` 与相关文档、测试
+- [x] 实现原始源下载、校验、解包与回退逻辑
+- [x] 更新 README、`releases/build-inputs/notes.md` 与工具说明
+- [x] 增加测试（原始源成功、失败回退、摘要不符回退、超时回退、解包失败回退、--force/--check）
+- [x] 运行单测、shell 语法检查、真实/模拟端到端验证
+- [x] 本地提交，不推送
+
+### 实施记录
+
+- `dev/prepare-inputs.sh`
+  - 新增固定上游变量：KernelSU repo/tag、donor repo/tag、字体 repo/tag/718 包名/zip sha256/成员路径。
+  - 新增 `sha256_matches`、`install_verified`（临时文件 + 复核 + 原子替换）、
+    `try_upstream_release_asset`、`try_upstream_font`、`local_mirror_member`、
+    `stage_from_archive`、`ensure_asset`。
+  - `ensure_asset`：已有文件且摘要匹配直接复用、不联网；`--check` 只校验本地；
+    `--force` 才强制刷新；上游失败打印 warning 后依次回退本地镜像与
+    `build-inputs` release 存档。
+  - KernelSU init/LKM、donor TWRP、字体启用上游优先；IMS APK 与 FingerprintUI dex
+    不传上游函数，只走存档路径。
+  - `release_download` 透传 `gh` 退出码，并用 `timeout "${DOWNLOAD_TIMEOUT:-300}"`
+    限制 `gh release download`，超时按上游失败处理并触发回退。
+- 新增 `dev/helper/prepare-inputs/extract_zip_member.py`：只解出指定普通文件成员，
+  拒绝绝对路径、`..`、空段与目录成员，供字体 718 包解出 `builtin/none.ttf`。
+- 新增 `tests/test_prepare_inputs.py`：覆盖上游固定源成功且只下载 718 包、上游失败、
+  摘要不符、超时、字体解包失败、本地镜像回退、release 存档回退、存档独占资产不访问
+  上游、`--check` 不联网、损坏本地文件重建、`--force` 刷新与失败回退，以及
+  `extract_zip_member.py` 正常/缺成员/非法路径。
+- 文档同步：`dev/README.md`、`releases/build-inputs/notes.md`、`releases/README.md`、
+  `docs/guide/zh/build.md`、`docs/guide/en/build.md`、`tools/font-patch/README.md`、
+  `tools/gsi-adapt/README.md`、`tools/recovery-patch/README.md`、
+  `tools/boot-patch/README.md`、`modules/kernelsu/pd2172f/udfps/README.md`。
+  明确 `releases/build-inputs/assets` 被 git 忽略，新克隆没有该目录时直接回退
+  GitHub release 存档。
+
+### 验证记录
+
+- `python3 -m unittest discover -s tests`：47 项全部通过（新增 14 项）。
+- `bash -n dev/prepare-inputs.sh` 通过；`python3 -m py_compile
+  dev/helper/prepare-inputs/extract_zip_member.py` 通过。
+- `./dev/prepare-inputs.sh --force` 真实运行：字体从 `ayss2188/porsche-font@v4.6.0.1`
+  的 718 包解出 `builtin/none.ttf`，KernelSU 两个资产与 donor TWRP 均从固定上游
+  release 下载并通过固定 sha256；IMS APK 与 FingerprintUI dex 从本地镜像读取并校验。
+- `./dev/prepare-inputs.sh --check` 返回 0，现有输入全部 `ok`。
+- `git diff --check` 通过。
+
+### 结论
+
+`build-inputs` 相关输入已改为原始固定源优先，失败自动回退本地镜像与 release 存档；
+字体只下载并解包 718 包；IMS 与 fpui 保持存档路径。本地提交完成，未推送远端。
