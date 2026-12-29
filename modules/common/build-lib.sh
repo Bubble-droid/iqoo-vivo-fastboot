@@ -2,15 +2,33 @@
 # Shared helpers for building modules/ (KernelSU and Xposed) dex files.
 #
 # Sources common to several module builds live in modules/common/. Each
-# module's build.sh sources this file, then calls build_dex_jar with its own
-# sources. Build scratch goes to build/tmp/modules/ and is removed on exit;
-# installable artifacts go to build/out/modules/. Nothing is written inside
-# the module directories.
+# module's build.sh sources this file and naming.sh, then either calls one of
+# the generic builders below with its own metadata/inputs or uses the
+# lower-level helpers directly. Build scratch goes to build/tmp/modules/ and is
+# removed on exit; installable artifacts go to build/out/modules/. Nothing is
+# written inside the module directories.
 #
 # Usage (from a module build.sh):
 #   HERE="$(cd "$(dirname "$0")" && pwd)"
-#   source "$(dirname "$HERE")"/common/build-lib.sh   # modules/<class>/module
-#   build_dex_jar out.jar Source1.java Source2.java
+#   source "$HERE/../../../common/build-lib.sh"
+#   source "$HERE/../../../common/naming.sh"
+#   build_xposed_module "$HERE" EntryFix "Manifest label" scope...
+#   package_kernelsu_module "$HERE" "$STAGE_DIR" "$OUT_DIR" "$@" rel=>src...
+#
+# build_xposed_module <module-dir> <entry-class> <label> <scope>...
+#   Builds one Xposed APK: compiles hook/<entry-class>.java plus the libxposed
+#   stubs and optional <module-dir>/stubs/ sources, dexes only the hook
+#   classes, writes the Xposed metadata and binary manifest, signs with the
+#   gsi-adapt keystore and copies the APK to build/out/modules/xposed/. The
+#   manifest description is read from module.prop; the feature name and output
+#   prefix come from the module directory and MODEL_SEGMENT.
+#
+# package_kernelsu_module <module-dir> <stage-dir> <out-dir> [--no-zip] [file...]
+#   Renders module.prop, computes the version, and packs module.prop,
+#   service.sh, README.md and any extra "rel=>source" files into an installable
+#   KernelSU zip under <out-dir>. With --no-zip it returns after staging.
+#
+# Lower-level helpers:
 #
 # build_dex_jar <output.jar> <source...>
 #   Compiles the sources with javac (Java 8 bytecode), dexes them with d8 and
@@ -154,4 +172,223 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         z.write(source, rel)
 PY
   printf 'packaged %s\n' "$out"
+}
+
+# build_xposed_module <module-dir> <entry-class> <label> <scope>...
+# Build a libxposed API 102 module APK from the module directory. Requires
+# naming.sh to be sourced first (xposed_package and MODEL_SEGMENT).
+build_xposed_module() {
+  (($# >= 4)) ||
+    module_die "build_xposed_module <module-dir> <entry-class> <label> <scope>... needs at least one scope"
+  local module_dir="$1" entry_name="$2" label="$3"
+  shift 3
+  local -a scopes=("$@")
+
+  declare -F xposed_package >/dev/null || module_die "naming.sh not sourced"
+  [[ -n "${MODEL_SEGMENT:-}" ]] || module_die "naming.sh not sourced"
+
+  local feature="${module_dir%/}"
+  feature="${feature##*/}"
+  local stem="${MODEL_SEGMENT}-${feature}"
+  local package_name entry_class hook_source
+  package_name="$(xposed_package "$feature")"
+  entry_class="$package_name.$entry_name"
+  hook_source="$module_dir/hook/$entry_name.java"
+  [[ -f "$hook_source" ]] || module_die "hook source missing: $hook_source"
+  # Java requires a literal package declaration; fail early if it drifts from
+  # the git-derived namespace instead of shipping an APK with a mismatched
+  # entry class.
+  grep -q "^package ${package_name};$" "$hook_source" ||
+    module_die "Java package does not match $package_name"
+
+  local xposed_stubs="$MODULES_ROOT/common/libxposed-api-stubs"
+  [[ -d "$xposed_stubs" ]] ||
+    module_die "libxposed API stubs missing: $xposed_stubs"
+  local framework_res="${FRAMEWORK_RES:-$(module_input_dir gsi-adapt)/framework-res.apk}"
+  [[ -f "$framework_res" ]] ||
+    module_die "framework-res.apk missing: $framework_res (run dev/prepare-inputs.sh)"
+
+  # Reuse the gsi-adapt self-signed keystore (outside the repo, never committed).
+  local keystore="${XPOSED_KEYSTORE:-${XDG_CONFIG_HOME:-$HOME/.config}/iqoo-vivo-fastboot/gsi-adapt.p12}"
+  local keypass="${keystore}.pass"
+  [[ -f "$keystore" && -f "$keypass" ]] ||
+    module_die "signing keystore missing: $keystore (generate via tools/gsi-adapt first)"
+
+  local build_dir="$MODULE_TMP_ROOT/$stem"
+  module_cleanup_add "$build_dir"
+  mkdir -p "$build_dir"
+
+  render_module_prop "$module_dir/module.prop" "$build_dir/module.prop" "$MODULE_AUTHOR"
+  local version version_code
+  version="$(sed -n 's/^version=//p' "$build_dir/module.prop" | head -1)"
+  version_code="$(sed -n 's/^versionCode=//p' "$build_dir/module.prop" | head -1)"
+  [[ -n "$version" && -n "$version_code" ]] ||
+    module_die "version/versionCode missing in $module_dir/module.prop"
+
+  rm -rf "$build_dir/classes" "$build_dir/apk" "$build_dir/res"
+  mkdir -p "$build_dir/classes" "$build_dir/apk/META-INF/xposed" \
+    "$build_dir/res/values"
+
+  # --- compile hook only (stubs are javac classpath, never dexed) ----------------
+  local -a stub_roots=("$xposed_stubs")
+  if [[ -d "$module_dir/stubs" ]]; then
+    stub_roots+=("$module_dir/stubs")
+  fi
+  local -a stub_sources=()
+  mapfile -t stub_sources < <(find "${stub_roots[@]}" -name '*.java' | sort)
+  local -a javac_sources=("$hook_source")
+  if ((${#stub_sources[@]})); then
+    javac_sources+=("${stub_sources[@]}")
+  fi
+  (
+    cd "$build_dir" || exit 1
+    "$JAVAC" -source 8 -target 8 -nowarn "${javac_sources[@]}" -d classes
+    # Only the hook classes go into the dex. Never bundle io.github.libxposed
+    # or any android.* compile-time stubs.
+    mapfile -t hook_classes < <(find classes -name "${entry_name}*.class" | sort)
+    [[ ${#hook_classes[@]} -gt 0 ]] ||
+      module_die "javac failed: no ${entry_name} classes"
+    "$D8" --min-api 26 --output "$build_dir/apk" "${hook_classes[@]}"
+  )
+
+  # --- Xposed metadata, resources and manifest source --------------------------
+  # The manager reads android:description via loadDescription(); a literal is
+  # not allowed, so it must come from a string resource. The label differs
+  # from module.prop name for some modules, hence the explicit argument.
+  python3 - "$build_dir/module.prop" "$build_dir/apk" \
+    "$build_dir/res/values/strings.xml" \
+    "$package_name" "$entry_class" "$label" "${scopes[@]}" <<'PY'
+import os
+import sys
+from xml.sax.saxutils import escape
+
+module_prop, apk_dir, strings_xml = sys.argv[1:4]
+package, entry_class, label = sys.argv[4:7]
+scopes = sys.argv[7:]
+
+with open(module_prop, encoding="utf-8") as src:
+    prop_lines = src.readlines()
+props = {}
+for line in prop_lines:
+    key, sep, value = line.partition("=")
+    if sep:
+        props[key] = value.rstrip("\r\n")
+for key in ("name", "description"):
+    if not props.get(key):
+        raise SystemExit(f"{module_prop}: missing {key}")
+
+with open(os.path.join(apk_dir, "META-INF/xposed/java_init.list"), "w", encoding="utf-8") as out:
+    out.write(entry_class + "\n")
+with open(os.path.join(apk_dir, "META-INF/xposed/module.prop"), "w", encoding="utf-8") as out:
+    kept = [line for line in prop_lines if not line.startswith("versionCode=")]
+    out.writelines(kept)
+    if kept and not kept[-1].endswith("\n"):
+        out.write("\n")
+    out.write("minApiVersion=101\ntargetApiVersion=102\nstaticScope=true\n")
+with open(os.path.join(apk_dir, "META-INF/xposed/scope.list"), "w", encoding="utf-8") as out:
+    out.write("\n".join(scopes) + "\n")
+
+with open(strings_xml, "w", encoding="utf-8") as out:
+    out.write(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<resources>\n"
+        f'    <string name="module_desc">{escape(props["description"])}</string>\n'
+        "</resources>\n"
+    )
+
+attr_escape = {'"': "&quot;"}
+manifest = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n'
+    f'    package="{escape(package, attr_escape)}">\n'
+    '    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />\n'
+    f'    <application android:label="{escape(label, attr_escape)}"\n'
+    '        android:description="@string/module_desc" />\n'
+    "</manifest>\n"
+)
+with open(os.path.join(apk_dir, "AndroidManifest.xml.src"), "w", encoding="utf-8") as out:
+    out.write(manifest)
+PY
+
+  "$AAPT2" compile --dir "$build_dir/res" -o "$build_dir/res.zip"
+  local base_apk="$build_dir/base.apk"
+  "$AAPT2" link \
+    --manifest "$build_dir/apk/AndroidManifest.xml.src" \
+    -I "$framework_res" \
+    --min-sdk-version 26 --target-sdk-version 35 \
+    --version-code "$version_code" --version-name "$version" \
+    -o "$base_apk" \
+    "$build_dir/res.zip" \
+    >/dev/null
+
+  # Start from the aapt2 base APK and append dex + Xposed metadata.
+  local unsigned_apk="$build_dir/unsigned.apk"
+  local apk="$build_dir/$stem-${version}.apk"
+  local out_apk="$OUT_MODULES_ROOT/xposed/$stem-${version}.apk"
+  python3 - "$unsigned_apk" "$base_apk" "$build_dir/apk" <<'PY'
+import sys, zipfile, os
+out, base, apk = sys.argv[1], sys.argv[2], sys.argv[3]
+extra = [
+    'classes.dex',
+    'META-INF/xposed/java_init.list',
+    'META-INF/xposed/module.prop',
+    'META-INF/xposed/scope.list',
+]
+with zipfile.ZipFile(base) as src, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+    for info in src.infolist():
+        z.writestr(info, src.read(info.filename))
+    for name in extra:
+        p = os.path.join(apk, name)
+        z.write(p, name)
+PY
+
+  # Sign so PackageManager accepts the APK.
+  apksigner_sign sign \
+    --ks "$keystore" \
+    --ks-pass "file:$keypass" \
+    --out "$apk" \
+    "$unsigned_apk" >/dev/null
+
+  mkdir -p "$(dirname "$out_apk")"
+  cp "$apk" "$out_apk"
+  printf 'built %s\n' "$out_apk"
+}
+
+# package_kernelsu_module <module-dir> <stage-dir> <out-dir> [--no-zip] [file...]
+# Package an already-staged KernelSU module zip; files are "rel=>source".
+package_kernelsu_module() {
+  (($# >= 3)) ||
+    module_die "package_kernelsu_module <module-dir> <stage-dir> <out-dir> [--no-zip] [file...]"
+  local module_dir="$1" stage_dir="$2" out_dir="$3"
+  shift 3
+  [[ -n "${MODEL_SEGMENT:-}" ]] || module_die "naming.sh not sourced"
+
+  local no_zip=0
+  local -a extra=()
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --no-zip) no_zip=1 ;;
+      -*) module_die "unknown option: $arg" ;;
+      *) extra+=("$arg") ;;
+    esac
+  done
+  if [[ "$no_zip" -eq 1 ]]; then
+    return 0
+  fi
+
+  local feature="${module_dir%/}"
+  feature="${feature##*/}"
+  local stem="${MODEL_SEGMENT}-${feature}"
+  local version
+  version="$(sed -n 's/^version=//p' "$module_dir/module.prop" | head -1)"
+  [[ -n "$version" ]] || module_die "version missing in $module_dir/module.prop"
+  render_module_prop "$module_dir/module.prop" "$stage_dir/module.prop" "$MODULE_AUTHOR"
+
+  mkdir -p "$out_dir"
+  local zip="$out_dir/$stem-${version}.zip"
+  pack_module_zip "$zip" "$module_dir" \
+    "module.prop=>$stage_dir/module.prop" service.sh README.md \
+    ${extra[@]+"${extra[@]}"}
+  printf '  install via KernelSU Manager -> Install from storage\n'
 }

@@ -12,7 +12,9 @@
 | [doze](xposed/pd2172f/doze/README.md) | Xposed | 熄屏短时显示指纹图标与 AOD | [README](xposed/pd2172f/doze/README.md) |
 | [shade](xposed/pd2172f/shade/README.md) | Xposed | 缓存 SystemUI 状态栏设置读取并关闭 Launcher 全屏模糊 | [README](xposed/pd2172f/shade/README.md) |
 
-共享构建辅助位于 [`common/`](common/)；各模块的构建脚本见对应目录的 `build.sh`，
+共享构建实现位于 [`common/`](common/)：`build-lib.sh` 提供 Xposed APK 构建
+（`build_xposed_module`）、KernelSU zip 打包（`package_kernelsu_module`）与底层
+dex/zip 辅助；各模块目录的 `build.sh` 只声明模块特有参数与输入。
 `./dev/build-modules.sh` 会自动扫描并构建所有模块。
 各模块源码里的 `module.prop` 保留 `author=<owner>` 占位符，构建时由
 `modules/common/build-lib.sh` 的 `render_module_prop` 替换为 `MODULE_AUTHOR`

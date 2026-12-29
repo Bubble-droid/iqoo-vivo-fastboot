@@ -33,3 +33,4 @@
 | [PD2172F GSI 熄屏指纹图标/AOD 亮度修复](fod-brightness/notes.md) | 2026-12-27 | display overlay 支持 float dimen 并抬高 config_screenBrightnessDozeFloat，修复熄屏指纹/AOD 亮度过低 |
 | [PD2172F GSI 通知栏/QS 与 Launcher 流畅度优化（禁用模糊 + ShadeFix）](pd2172f-smoothness/notes.md) | 2026-12-28 | 定位 SystemUI 每帧 SettingsProvider binder 根因与 Launcher 模糊开销，新增 ShadeFix Xposed 模块并固化禁用模糊配置 |
 | [PD2172F Treble Settings UI 与属性一致性（blur / IMS / camera）](pd2172f-ui-prefs/notes.md) | 2026-12-29 | 泛化偏好预置脚本，开机覆盖同步 blur、IMS 与相机偏好使 UI 与 profile 属性一致 |
+| [模块构建脚本公共化与去重](modules-build-shared/notes.md) | 2026-12-29 | 抽取 Xposed APK 构建与 KernelSU zip 打包公共函数，模块 build.sh 仅保留特有参数 |
