@@ -765,6 +765,37 @@ class ProfileCliTest(unittest.TestCase):
         self.assertFalse(output.exists())
         self.assertFalse(module_zip.exists())
 
+    def test_profile_offline_module_dry_run(self) -> None:
+        self.fixture._write(
+            self.fixture.source / "system/build.prop",
+            "ro.product.model=I2022\nro.product.device=2022\n"
+            "ro.build.version.release=17\nro.build.version.sdk=37\n",
+        )
+        module_zip = self.root / "out" / "font-module.zip"
+        code, stdout, stderr = self.run_cli(
+            "--profile",
+            str(self.fixture.profile_dir),
+            "--source",
+            str(self.fixture.source),
+            "--module-zip",
+            str(module_zip),
+            "--module-author",
+            "Test Author",
+            "--dry-run",
+            "--json",
+        )
+        self.assertEqual(code, 0, stdout + stderr)
+        payload = json.loads(stdout)
+        self.assertIsNone(payload["source"]["device"])
+        module = payload["module"]
+        self.assertTrue(module["dry_run"])
+        self.assertEqual(module["id"], "fontpatch_2022")
+        self.assertEqual(module["name"], "Font Patch: test-profile (I2022)")
+        self.assertIn("generated offline", module["description"])
+        self.assertEqual(len(module["fonts"]), 6)
+        self.assertIn("fonts.files", {item["path"] for item in module["files"]})
+        self.assertFalse(module_zip.exists())
+
     def test_profile_dry_run_and_write(self) -> None:
         output = self.root / "overrides"
         report = self.root / "report.json"
@@ -964,6 +995,160 @@ class ProfileModuleTest(unittest.TestCase):
         self.assertEqual(
             first_target.stat().st_ino, packaged_font.stat().st_ino
         )
+
+    def test_offline_profile_module_zip_and_scripts(self) -> None:
+        self.fixture._write(
+            self.fixture.source / "system/build.prop",
+            "ro.product.model=I2022\nro.product.device=2022\n"
+            "ro.build.version.release=17\nro.build.version.sdk=37\n",
+        )
+        work = self.root / "work"
+        work.mkdir()
+        source = open_source(
+            self.fixture.source,
+            None,
+            None,
+            {"system", "product", "system_ext"},
+            work,
+            _EMPTY_LOG,
+        )
+        self.addCleanup(source.close)
+        self.assertIsNone(source.device)
+        self.assertIsNotNone(source.build_info)
+        assert source.build_info is not None
+        self.assertEqual(source.build_info.device, "2022")
+        plan = make_profile_plan(
+            source=source,
+            profile=self.profile,
+            roles=self.roles,
+            scope="main",
+            include=[],
+            exclude=[],
+            theme_fonts=False,
+            log=_EMPTY_LOG,
+        )
+        target = self.root / "out" / "font-module.zip"
+        module_plan = module_module.plan_module(
+            plan, target, None, "Test Author", REPO_ROOT
+        )
+        self.assertTrue(module_plan.multi_font)
+        self.assertEqual(module_plan.metadata.id, "fontpatch_2022")
+        self.assertEqual(
+            module_plan.metadata.name, "Font Patch: test-profile (I2022)"
+        )
+        self.assertIn("generated offline", module_plan.metadata.description)
+        readme = module_plan.readme.decode()
+        self.assertIn("- 来源：I2022 (2022)（离线来源）", readme)
+        self.assertIn(
+            "--profile ... --ota ... --gsi ... --module-zip", readme
+        )
+        self.assertNotIn("--from-device", readme)
+        self.assertEqual(
+            module_plan.font_list.decode().splitlines(),
+            [
+                f"{entry.path}\tfonts/{entry.logical.rsplit('/', 1)[-1]}"
+                for entry in module_plan.targets
+            ],
+        )
+        self.assertEqual(
+            module_plan.font_files.decode().splitlines(),
+            [font.path for font in module_plan.fonts],
+        )
+        self.assertIn("fonts.files", module_plan.planned_paths())
+
+        output = self.root / "overrides"
+        report = write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        result = module_module.write_module(
+            module_plan, output, report, force=False, log=_EMPTY_LOG
+        )
+        with zipfile.ZipFile(target) as archive:
+            names = set(archive.namelist())
+            self.assertEqual(names, set(module_plan.planned_paths()))
+            self.assertIn("fonts.files", names)
+            self.assertIsNone(archive.testzip())
+            self.assertEqual(archive.read("fonts.list"), module_plan.font_list)
+            self.assertEqual(archive.read("fonts.files"), module_plan.font_files)
+            self.assertIn(
+                "id=fontpatch_2022\n", archive.read("module.prop").decode()
+            )
+        self.assertEqual(
+            result.sha256,
+            hashlib.sha256(target.read_bytes()).hexdigest(),
+        )
+
+        shell = shutil.which("sh")
+        if not shell:
+            return
+        install_dir = self.root / "installed-module"
+        install_dir.mkdir()
+        with zipfile.ZipFile(target) as archive:
+            for name in (
+                "common.sh",
+                "customize.sh",
+                "post-fs-data.sh",
+                "fonts.list",
+                "fonts.files",
+                *(font.path for font in module_plan.fonts),
+            ):
+                destination = install_dir / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(archive.read(name))
+        proc = subprocess.run(
+            [shell, str(install_dir / "customize.sh")],
+            env={**os.environ, "MODPATH": str(install_dir)},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            f"created {len(module_plan.targets)} font hardlink(s)",
+            proc.stdout,
+        )
+        for entry in module_plan.targets:
+            installed = install_dir / entry.path
+            self.assertTrue(installed.is_file(), entry.path)
+            packaged = next(
+                install_dir / line.split("\t", 1)[1]
+                for line in module_plan.font_list.decode().splitlines()
+                if line.split("\t", 1)[0] == entry.path
+            )
+            self.assertEqual(installed.stat().st_ino, packaged.stat().st_ino)
+        self.assertEqual(
+            len((install_dir / "font.sha256").read_text().splitlines()),
+            len(module_plan.fonts),
+        )
+
+    def test_offline_profile_without_props_id_fallback(self) -> None:
+        work = self.root / "work-fallback"
+        work.mkdir()
+        source = open_source(
+            self.fixture.source,
+            None,
+            None,
+            {"system", "product", "system_ext"},
+            work,
+            _EMPTY_LOG,
+        )
+        self.addCleanup(source.close)
+        self.assertIsNone(source.build_info)
+        plan = make_profile_plan(
+            source=source,
+            profile=self.profile,
+            roles=self.roles,
+            scope="main",
+            include=[],
+            exclude=[],
+            theme_fonts=False,
+            log=_EMPTY_LOG,
+        )
+        target = self.root / "out" / "font-module.zip"
+        module_plan = module_module.plan_module(
+            plan, target, None, "Test Author", REPO_ROOT
+        )
+        self.assertEqual(module_plan.metadata.id, "fontpatch_test-profile")
+        self.assertEqual(module_plan.metadata.name, "Font Patch: test-profile")
+        self.assertIn("generated offline", module_plan.metadata.description)
+        self.assertIn("未读取到设备属性", module_plan.readme.decode())
 
 
 if __name__ == "__main__":

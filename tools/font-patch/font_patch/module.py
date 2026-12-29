@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__
+from .device import DeviceInfo
 from .errors import FontPatchError
 from .log import Log
 from .patch import WriteReport
@@ -221,10 +222,18 @@ def _validate_module_id(value: str) -> str:
     return ident
 
 
-def derive_module_id(info, override: str | None) -> str:
+def derive_module_id(
+    info: DeviceInfo | None,
+    override: str | None,
+    fallback: str = "device",
+) -> str:
     if override is not None:
         return _validate_module_id(override)
-    raw = info.device or info.name or info.model or "device"
+    raw = ""
+    if info is not None:
+        raw = info.device or info.name or info.model or ""
+    if not raw:
+        raw = fallback or "device"
     token = re.sub(r"[^a-z0-9._-]+", "_", _one_line(raw).lower())
     token = token.strip("._-") or "device"
     return _validate_module_id(f"fontpatch_{token}")
@@ -462,6 +471,43 @@ def _render_multi_script(template_name: str) -> bytes:
     )
 
 
+def _source_info(plan: Plan) -> DeviceInfo | None:
+    return plan.source.device or plan.source.build_info
+
+
+def _source_names(info: DeviceInfo | None) -> tuple[str, str]:
+    if info is None:
+        return "", ""
+    model = _one_line(info.model or info.name or info.device or "")
+    device = _one_line(info.device or info.name or "")
+    if not model:
+        return "", ""
+    label = model if not device or device == model else f"{model} ({device})"
+    return model, label
+
+
+def _source_readme_line(plan: Plan) -> str:
+    if plan.source.device is not None:
+        _, label = _source_names(plan.source.device)
+        return f"- 来源设备：{label or 'Android device'}"
+    _, label = _source_names(plan.source.build_info)
+    if label:
+        return f"- 来源：{label}（离线来源）"
+    return "- 来源：离线来源（本地 OTA / GSI / 分区树，未读取到设备属性）"
+
+
+def _regenerate_hint(plan: Plan, command: str) -> str:
+    if plan.source.device is not None:
+        return (
+            "- 换 ROM、分区布局或 GMS 字体更新后，请重新连接设备运行 "
+            f"`{command}` 生成。"
+        )
+    return (
+        "- 换 ROM、分区布局或字体配置更新后，请用新的 OTA / GSI / 本地来源"
+        f"重新运行 `{command}` 生成。"
+    )
+
+
 def _render_readme(
     plan: Plan,
     metadata: ModuleMetadata,
@@ -470,15 +516,6 @@ def _render_readme(
     targets: list[ModuleEntryPlan],
     prefixes: dict[str, str],
 ) -> bytes:
-    info = plan.source.device
-    model = _one_line(
-        (info.model if info else "")
-        or (info.name if info else "")
-        or (info.device if info else "")
-        or "Android device"
-    )
-    device = _one_line((info.device or info.name) if info else "")
-    label = model if not device or device == model else f"{model} ({device})"
     family = _one_line(
         plan.custom.family_name() or plan.custom_path.stem or "Custom"
     )
@@ -488,7 +525,7 @@ def _render_readme(
         f"- 模块 ID：`{metadata.id}`",
         f"- 版本：`{metadata.version}`（versionCode {metadata.version_code}）",
         f"- 作者：{metadata.author}",
-        f"- 来源设备：{label}",
+        _source_readme_line(plan),
         f"- 替换字体：{family}",
         "",
         "## 分区映射",
@@ -547,8 +584,11 @@ def _render_readme(
         )
     lines += [
         "- 模块不包含 `service.sh`、Xposed 或运行时 hook，也不使用 `/data/fonts`。",
-        "- 换 ROM、分区布局或 GMS 字体更新后，请重新连接设备运行 "
-        "`font-patch --from-device --module-zip ...` 生成。",
+        _regenerate_hint(plan, "font-patch --from-device --module-zip ...")
+        if plan.source.device is not None
+        else _regenerate_hint(
+            plan, "font-patch --ota ... --gsi ... --module-zip ..."
+        ),
         "",
     ]
     return "\n".join(lines).encode("utf-8")
@@ -562,15 +602,6 @@ def _render_profile_readme(
     targets: list[ModuleEntryPlan],
     prefixes: dict[str, str],
 ) -> bytes:
-    info = plan.source.device
-    model = _one_line(
-        (info.model if info else "")
-        or (info.name if info else "")
-        or (info.device if info else "")
-        or "Android device"
-    )
-    device = _one_line((info.device or info.name) if info else "")
-    label = model if not device or device == model else f"{model} ({device})"
     profile = _one_line(plan.profile.name)
     lines = [
         f"# {metadata.name}",
@@ -578,7 +609,7 @@ def _render_profile_readme(
         f"- 模块 ID：`{metadata.id}`",
         f"- 版本：`{metadata.version}`（versionCode {metadata.version_code}）",
         f"- 作者：{metadata.author}",
-        f"- 来源设备：{label}",
+        _source_readme_line(plan),
         f"- 字体方案：{profile}",
         f"- 打包字体数：{len(fonts)}",
         "",
@@ -634,8 +665,14 @@ def _render_profile_readme(
         f"- 更换字体：替换 `fonts/` 下对应文件（保持文件名不变）后重启；"
         "若新字体格式、face 数或配置引用不兼容，需重新用 `font-patch` 生成模块。",
         "- 模块不包含 `service.sh`、Xposed 或运行时 hook，也不使用 `/data/fonts`。",
-        "- 换 ROM、分区布局或字体配置更新后，请重新连接设备运行 "
-        "`font-patch --profile ... --from-device --module-zip ...` 生成。",
+        _regenerate_hint(
+            plan, "font-patch --profile ... --from-device --module-zip ..."
+        )
+        if plan.source.device is not None
+        else _regenerate_hint(
+            plan,
+            "font-patch --profile ... --ota ... --gsi ... --module-zip ...",
+        ),
         "",
     ]
     return "\n".join(lines).encode("utf-8")
@@ -650,8 +687,6 @@ def plan_module(
 ) -> ModulePlan:
     """Validate metadata and plan every module zip entry."""
 
-    if plan.source.device is None:
-        raise FontPatchError("module generation requires --from-device")
     if plan.name_clone:
         raise FontPatchError(
             "--module-zip cannot be combined with --name-clone: "
@@ -661,10 +696,6 @@ def plan_module(
         raise FontPatchError(
             "module generation requires at least one replaced font"
         )
-    metadata_id = derive_module_id(plan.source.device, module_id)
-    metadata_author = derive_module_author(repo_root, module_author)
-
-    info = plan.source.device
     is_profile = hasattr(plan, "profile")
     if is_profile:
         family = _one_line(plan.profile.name)
@@ -672,14 +703,30 @@ def plan_module(
         family = _one_line(
             plan.custom.family_name() or plan.custom_path.stem or "Custom"
         )
-    model = _one_line(info.model or info.name or info.device or "Android device")
-    device = _one_line(info.device or info.name)
-    label = model if not device or device == model else f"{model} ({device})"
-    name = _one_line(f"Font Patch: {family} ({model})")
-    description = _one_line(
-        f"Replaces system fonts on {label} with {family}; "
-        "generated from the connected device and its physical partition layout."
+    info = _source_info(plan)
+    metadata_id = derive_module_id(
+        info, module_id, fallback=family or "offline"
     )
+    metadata_author = derive_module_author(repo_root, module_author)
+
+    model, label = _source_names(info)
+    if plan.source.device is not None:
+        model = model or "Android device"
+        label = label or "Android device"
+        name = _one_line(f"Font Patch: {family} ({model})")
+        description = _one_line(
+            f"Replaces system fonts on {label} with {family}; "
+            "generated from the connected device and its physical partition layout."
+        )
+    else:
+        name = _one_line(
+            f"Font Patch: {family}" + (f" ({model})" if model else "")
+        )
+        description = _one_line(
+            f"Replaces system fonts with {family}; generated offline from "
+            "local OTA / GSI / partition sources."
+            + (f" Target build: {label}." if label else "")
+        )
     metadata = ModuleMetadata(
         id=metadata_id,
         name=name,

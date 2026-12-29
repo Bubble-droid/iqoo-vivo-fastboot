@@ -108,8 +108,9 @@ def _parser() -> argparse.ArgumentParser:
         help=(
             "write a compact Magisk / KernelSU font module zip (one font "
             "copy, install-time hardlinks and boot-time sha256 relink "
-            "check); requires --from-device and cannot be combined with "
-            "--name-clone; --output may be omitted to skip writing overrides"
+            "check) from a local --source / --ota / --gsi or --from-device "
+            "source; cannot be combined with --name-clone; --output may be "
+            "omitted to skip writing overrides"
         ),
     )
     module.add_argument(
@@ -713,8 +714,6 @@ def main(argv: list[str] | None = None) -> int:
             raise FontPatchError(
                 "pass --source, --ota, --gsi or --from-device"
             )
-        if args.module_zip is not None and not from_device:
-            raise FontPatchError("--module-zip requires --from-device")
         if args.module_zip is not None and args.name_clone:
             raise FontPatchError(
                 "--module-zip cannot be combined with --name-clone: "

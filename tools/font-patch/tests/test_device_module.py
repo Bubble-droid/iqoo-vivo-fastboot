@@ -1283,9 +1283,13 @@ class ModuleTest(unittest.TestCase):
             self._module_plan(clone_plan)
         self.assertIn("--name-clone", str(context.exception))
         plan.source.device = None
-        with self.assertRaises(FontPatchError) as context:
-            self._module_plan(plan)
-        self.assertIn("--from-device", str(context.exception))
+        offline_plan = self._module_plan(plan)
+        self.assertEqual(offline_plan.metadata.id, "fontpatch_porsche")
+        self.assertEqual(offline_plan.metadata.name, "Font Patch: Porsche")
+        self.assertIn("generated offline", offline_plan.metadata.description)
+        readme = offline_plan.readme.decode()
+        self.assertIn("离线来源", readme)
+        self.assertNotIn("--from-device", readme)
 
     def test_module_helpers(self) -> None:
         self.assertEqual(module_module._version_code("0.1.0"), 100)
@@ -1382,6 +1386,174 @@ class ModuleTest(unittest.TestCase):
             self.assertIn("--module-author", str(context.exception))
 
 
+class OfflineModuleTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.fixture = TreeFixture(self.root / "source")
+        self.custom = parse_faces(
+            make_font("Porsche", axes=[("wght", 150, 400, 700)])
+        )[0]
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def _plan(self):
+        work = self.root / "work"
+        work.mkdir(exist_ok=True)
+        source = open_source(
+            self.fixture.root,
+            None,
+            None,
+            {"system", "product", "system_ext"},
+            work,
+            _EMPTY_LOG,
+        )
+        self.addCleanup(source.close)
+        return source, make_plan(
+            source=source,
+            custom=self.custom,
+            custom_path=self.root / "custom.ttf",
+            scope="main",
+            ttc_mode="wrap",
+            include=[],
+            exclude=[],
+            name_clone=False,
+            theme_fonts=False,
+            log=_EMPTY_LOG,
+        )
+
+    def test_offline_tree_metadata_zip_and_scripts(self) -> None:
+        import hashlib
+
+        self.fixture._write(
+            "system/build.prop",
+            "\n".join(
+                [
+                    "ro.product.model=I2022",
+                    "ro.product.device=2022",
+                    "ro.product.name=2022i",
+                    "ro.product.manufacturer=vivo",
+                    "ro.product.brand=iQOO",
+                    "ro.build.version.release=17",
+                    "ro.build.version.sdk=37",
+                    "ro.build.id=CP2A.260605.016",
+                    "ro.build.display.id=CP2A.260605.016 release-keys",
+                ]
+            )
+            + "\n",
+        )
+        source, plan = self._plan()
+        self.assertIsNone(source.device)
+        self.assertIsNotNone(source.build_info)
+        assert source.build_info is not None
+        self.assertEqual(source.build_info.model, "I2022")
+        self.assertEqual(source.build_info.device, "2022")
+        target = self.root / "out" / "font-module.zip"
+        module_plan = module_module.plan_module(
+            plan, target, None, "Test Author", REPO_ROOT
+        )
+        metadata = module_plan.metadata
+        self.assertEqual(metadata.id, "fontpatch_2022")
+        self.assertEqual(metadata.name, "Font Patch: Porsche (I2022)")
+        self.assertIn("I2022 (2022)", metadata.description)
+        self.assertIn("generated offline", metadata.description)
+        self.assertNotIn("connected device", metadata.description)
+        readme = module_plan.readme.decode()
+        self.assertIn("- 来源：I2022 (2022)（离线来源）", readme)
+        self.assertIn("--ota ... --gsi ... --module-zip", readme)
+        self.assertNotIn("--from-device", readme)
+
+        output = self.root / "overrides"
+        report = write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        result = module_module.write_module(
+            module_plan, output, report, force=False, log=_EMPTY_LOG
+        )
+        self.assertEqual(
+            result.sha256, hashlib.sha256(target.read_bytes()).hexdigest()
+        )
+        with zipfile.ZipFile(target) as archive:
+            self.assertEqual(set(archive.namelist()), set(module_plan.planned_paths()))
+            self.assertIsNone(archive.testzip())
+            prop = archive.read("module.prop").decode()
+            self.assertIn("id=fontpatch_2022\n", prop)
+            self.assertIn("name=Font Patch: Porsche (I2022)\n", prop)
+            self.assertIn("author=Test Author\n", prop)
+            self.assertIn("generated offline", prop)
+            self.assertEqual(
+                archive.read("fonts.list"), module_plan.font_list
+            )
+            self.assertNotIn("system/fonts/Roboto-Regular.ttf", archive.namelist())
+            self.assertEqual(
+                archive.getinfo("customize.sh").external_attr >> 16 & 0o777,
+                0o755,
+            )
+            for name in ("common.sh", "customize.sh", "post-fs-data.sh", "fonts.list"):
+                self.assertEqual(
+                    archive.getinfo(name).external_attr >> 16 & 0o777,
+                    0o755 if name.endswith(".sh") else 0o644,
+                )
+
+        shell = shutil.which("sh")
+        if shell:
+            install_dir = self.root / "installed-module"
+            install_dir.mkdir()
+            with zipfile.ZipFile(target) as archive:
+                for name in (
+                    "common.sh",
+                    "customize.sh",
+                    "post-fs-data.sh",
+                    "fonts.list",
+                    module_plan.font.path,
+                ):
+                    destination = install_dir / name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(archive.read(name))
+            proc = subprocess.run(
+                [shell, str(install_dir / "customize.sh")],
+                env={**os.environ, "MODPATH": str(install_dir)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn(
+                f"created {len(module_plan.targets)} font hardlink(s)",
+                proc.stdout,
+            )
+            source_font = install_dir / module_plan.font.path
+            for entry in module_plan.targets:
+                installed = install_dir / entry.path
+                self.assertTrue(installed.is_file(), entry.path)
+                self.assertEqual(
+                    installed.stat().st_ino, source_font.stat().st_ino
+                )
+
+    def test_offline_without_props_fallback_and_overrides(self) -> None:
+        source, plan = self._plan()
+        self.assertIsNone(source.device)
+        self.assertIsNone(source.build_info)
+        target = self.root / "out" / "font-module.zip"
+        fallback = module_module.plan_module(
+            plan, target, None, "Test Author", REPO_ROOT
+        )
+        self.assertEqual(fallback.metadata.id, "fontpatch_porsche")
+        self.assertEqual(fallback.metadata.name, "Font Patch: Porsche")
+        self.assertIn("generated offline", fallback.metadata.description)
+        self.assertNotIn("Android device", fallback.metadata.description)
+        fallback_readme = fallback.readme.decode()
+        self.assertIn("未读取到设备属性", fallback_readme)
+        self.assertNotIn("Android device", fallback_readme)
+        self.assertNotIn("--from-device", fallback_readme)
+
+        override = module_module.plan_module(
+            plan, target, "custom_offline", "Someone Else", REPO_ROOT
+        )
+        self.assertEqual(override.metadata.id, "custom_offline")
+        self.assertEqual(override.metadata.author, "Someone Else")
+        self.assertIn("id=custom_offline\n", override.module_prop.decode())
+        self.assertIn("author=Someone Else\n", override.module_prop.decode())
+
+
 class CliDeviceTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -1435,10 +1607,6 @@ class CliDeviceTest(unittest.TestCase):
             (
                 ["--from-device", "--ota", str(self.fixture.root)],
                 "--from-device cannot",
-            ),
-            (
-                ["--source", str(self.fixture.root), "--module-zip", str(self.module_zip)],
-                "--module-zip requires --from-device",
             ),
             (
                 ["--from-device", "--name-clone", "--module-zip", str(self.module_zip)],
@@ -1865,6 +2033,86 @@ class CliDeviceTest(unittest.TestCase):
         self.assertEqual(code, 2, stdout + stderr)
         self.assertEqual(stdout, "")
         self.assertIn("no online adb device", stderr)
+
+
+class CliOfflineModuleTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.fixture = TreeFixture(self.root / "source")
+        self.fixture._write(
+            "system/build.prop",
+            "ro.product.model=I2022\nro.product.device=2022\n"
+            "ro.build.version.release=17\nro.build.version.sdk=37\n",
+        )
+        self.font = self.root / "custom.ttf"
+        self.font.write_bytes(make_font("Porsche", axes=[("wght", 150, 400, 700)]))
+        self.work = self.root / "work"
+        self.module_zip = self.root / "out" / "font-module.zip"
+        self.report = self.root / "report.json"
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def run_cli(self, *args: str) -> tuple[int, str, str]:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = cli.main(list(args))
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_offline_source_module_dry_run_and_write(self) -> None:
+        base = [
+            "--font",
+            str(self.font),
+            "--source",
+            str(self.fixture.root),
+            "--work-dir",
+            str(self.work),
+            "--module-zip",
+            str(self.module_zip),
+            "--module-author",
+            "Test Author",
+        ]
+        code, stdout, stderr = self.run_cli(
+            *base,
+            "--dry-run",
+            "--json",
+            "--report",
+            str(self.report),
+        )
+        self.assertEqual(code, 0, stdout + stderr)
+        payload = json.loads(stdout)
+        self.assertTrue(payload["dry_run"])
+        self.assertIsNone(payload["source"]["device"])
+        self.assertEqual(payload["module"]["id"], "fontpatch_2022")
+        self.assertEqual(payload["module"]["name"], "Font Patch: Porsche (I2022)")
+        self.assertIn("generated offline", payload["module"]["description"])
+        self.assertTrue(payload["module"]["dry_run"])
+        self.assertFalse(self.module_zip.exists())
+        self.assertEqual(json.loads(self.report.read_text()), payload)
+
+        code, stdout, stderr = self.run_cli(*base, "--json")
+        self.assertEqual(code, 0, stdout + stderr)
+        payload = json.loads(stdout)
+        self.assertFalse(payload["dry_run"])
+        self.assertNotIn("output", payload)
+        self.assertEqual(payload["module"]["id"], "fontpatch_2022")
+        self.assertIn(
+            "fonts.list",
+            {item["path"] for item in payload["module"]["files"]},
+        )
+        self.assertTrue(self.module_zip.is_file())
+        self.assertEqual(list(self.work.glob("overrides-*")), [])
+        with zipfile.ZipFile(self.module_zip) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertIn(
+                "id=fontpatch_2022\n", archive.read("module.prop").decode()
+            )
+            readme = archive.read("README.md").decode()
+            self.assertIn("离线来源", readme)
+            self.assertNotIn("--from-device", readme)
+        self.assertTrue(self.report.is_file())
 
 
 if __name__ == "__main__":

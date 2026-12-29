@@ -1152,3 +1152,94 @@ exec "./dev/build-gsi.sh" \
   emoji / 符号 cmap 过滤仅作用于单 face 字体。
 - `fc-match` 依赖宿主机字体与 fontconfig；缺少字体或斜体时直接报错。替换效果与
   模块挂载仍需在目标设备确认。
+
+---
+
+## font-patch 离线字体模块构建
+
+日期：2026-12-29 23:54
+状态：实现、单测与真实 OTA + GSI 离线验证完成。
+目标目录：`tools/font-patch/`
+
+### 目标
+
+- 允许 `font-patch --module-zip` 使用本地离线来源（`--source` / `--ota` / `--gsi`）
+  生成 Magisk / KernelSU 字体模块 zip，不再强制要求 `--from-device`。
+- 离线模块与 `dev/build-device.sh` 使用的 OTA + GSI 输入一致，可在刷机前生成；
+  设备来源 `--from-device` 行为保持兼容。
+- 离线模块元数据（id / name / description / README）不写死机型、路径或序列号；
+  优先从来源可读属性推导，支持 `--module-id` / `--module-author` 覆盖。
+- 单字体 `--font` 与 profile 多字体模块保持两种格式，离线与设备来源共用同一套
+  zip、脚本与校验逻辑。
+
+### 实现
+
+- `font_patch/sources.py`：
+  - `Source` 新增脱敏的 `build_info`（`DeviceInfo`），与设备来源的 `device` 区分；
+    离线来源的 `device` 仍为 `None`。
+  - 新增本地来源属性读取 helper：从分区树读取 `build.prop` / `etc/build.prop` /
+    `system/build.prop`，从 OTA `META-INF/com/android/metadata` 读取 `pre-device`
+    等属性，从 GSI `inspect_gsi()` 属性读取构建信息；只保留既有 `DeviceInfo` 字段。
+  - 混合 `--ota` + `--gsi` 来源合并时，设备身份字段（model / device / name /
+    manufacturer / brand）优先取 OTA 元数据与 OTA 分区属性，构建字段（release /
+    sdk / build id / fingerprint）优先取 GSI；即使 GSI 的 `skip_mount.cfg` 使
+    OTA 分区未参与字体规划，仍可从 OTA 元数据推导目标设备身份。
+  - 目录树、raw 分区镜像、OTA、GSI 来源都填充 `build_info`；无任何可读属性时为
+    `None`，不编造设备信息。
+- `font_patch/module.py`：
+  - `plan_module()` 不再要求 `plan.source.device`；设备来源继续使用 `device`，
+    离线来源使用 `device or build_info`。
+  - `derive_module_id()` 支持 `info=None` 与 fallback：优先 `--module-id`，其次
+    来源的 device / name / model，离线来源没有设备属性时回退字体 family 或
+    profile 名，最终回退 `offline`。
+  - 设备来源的 name / description / README 文案保持原行为；离线来源 name 与
+    description 标明离线生成，description 不声称来自已连接设备，也不写入本机路径。
+  - 模块 README 区分“来源设备”与“来源：…（离线来源）”；无属性时写“离线来源
+    （本地 OTA / GSI / 分区树，未读取到设备属性）”；重新生成提示按来源区分设备命令
+    与本地 `--ota ... --gsi ...` / `--profile ...` 命令。
+  - 单字体与 profile 多字体继续共用既有 `module.prop`、`fonts.list` /
+    `fonts.files`、`common.sh`、`customize.sh`、`post-fs-data.sh`、zip 写入与自检。
+- `font_patch/cli.py`：
+  - 移除 `--module-zip requires --from-device` 校验；保留 `--module-zip` 与
+    `--name-clone` 互斥、`--module-id` / `--module-author` 依赖校验、路径与报告冲突
+    校验。
+  - 更新 `--module-zip` 帮助文本，说明支持本地来源与设备来源。
+  - 本地来源省略 `--output` 时继续使用临时 overrides 目录，完成后删除。
+- 文档同步 `tools/font-patch/README.md` 与 `tools/README.md`：补充离线模块用法、
+  元数据推导规则、README / module.prop 行为与限制。
+
+### 验证
+
+- 单测：`python3 -m unittest discover -s tools/font-patch/tests -v` 共 119 项通过。
+  - `test_device_module.py`：新增离线目录树 build props 推导、无属性回退、
+    `--module-id` / `--module-author` 覆盖、离线单字体模块 zip 与 `customize.sh`
+    硬链接模拟、离线 CLI dry-run / 实际写出与临时 overrides 清理；更新原
+    `--module-zip` 参数校验测试。
+  - `test_profile.py`：新增离线 profile 多字体模块 zip、`fonts.list` /
+    `fonts.files`、`customize.sh` 硬链接与 `font.sha256` 模拟、离线 profile 无属性
+    id 回退、CLI 离线 profile 模块 dry-run。
+  - `test_font_patch.py`：新增混合 OTA + GSI 来源合并 OTA 身份与 GSI 构建信息测试。
+- 真实 OTA + GSI 离线验证：使用 crDroid GSI 与本地 update-full OTA 输入，执行
+  `--profile linux-fontconfig --ota ... --gsi ... --module-zip ... --dry-run --json`
+  与实际写出：
+  - dry-run：`source.device` 为 `None`，模块 id 为 `fontpatch_2022`，名称为
+    `Font Patch: linux-fontconfig (2022)`，描述标明离线生成，14 个打包字体、23 个
+    模块文件，未写 overrides 或 zip；
+  - 实际写出：生成 14 个字体与 2 个修补后的 XML（`system/etc/font_fallback.xml`、
+    `system/etc/fonts.xml`），模块 zip 23 个条目、78,095,232 字节，`testzip()`
+    通过，条目 sha256 与报告一致，脚本权限均为 `0755`；
+  - `module.prop` 含离线描述，README 含“离线来源”和离线重新生成命令、不含
+    `--from-device`；`fonts.list` 为 14 行目标路径与打包字体映射，`fonts.files`
+    为 14 个打包字体；
+  - 解压到临时目录模拟安装：`customize.sh` 创建 14 个目标硬链接并写出 14 行
+    `font.sha256`，`post-fs-data.sh` 在字体未变时正常退出且目标均存在。
+- 未在实机安装模块、未刷机、未修改设备或用户数据。
+
+### 结论与边界
+
+- 本地 OTA / GSI / 目录树现在可以直接生成与设备来源同格式的字体模块 zip，
+  刷机前即可产出；设备来源命令与元数据行为保持兼容。
+- 离线元数据只使用来源中可读的脱敏属性；GSI 缺少机型字段时按可读字段回退，
+  仍无属性时使用字体 / profile 名作为 id 基础并在 README 明示未读取到设备属性。
+- 离线模块只反映生成时来源的分区布局与字体配置；刷入其他 ROM、分区布局或字体
+  配置不同的设备前仍需重新生成。实际模块挂载与字体效果需在目标设备确认。

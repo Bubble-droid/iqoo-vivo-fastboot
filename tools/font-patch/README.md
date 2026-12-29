@@ -3,8 +3,8 @@
 把一款自定义字体，或按角色分配的多款字体（字体 profile），铺进 Android 系统的
 字体槽位，产出一个可直接交给 [`ota2fastboot --overrides`](../../README.md) 的目录。
 工具只读分析来源、只写 overrides，不直接修改镜像、GSI 或 OTA。来源可以是本地
-OTA / GSI / 目录树，也可以是已连接的 adb 设备；从设备读取时还可同时生成可直接
-安装的 Magisk / KernelSU 字体模块 zip。
+OTA / GSI / 目录树，也可以是已连接的 adb 设备；两种来源都可同时生成可直接安装的
+Magisk / KernelSU 字体模块 zip，本地来源可在刷机前离线生成。
 
 ## 依赖
 
@@ -166,6 +166,14 @@ Android 与 Linux fontconfig 的差异：
   --font ~/fonts/my-font.ttf \
   --from-device \
   --module-zip build/out/modules/kernelsu/font-patch.zip
+
+# 3c. 用本地 OTA + GSI 离线生成模块 zip（刷机前，无需连接设备）
+./tools/font-patch/font-patch \
+  --profile linux-fontconfig \
+  --ota path/to/PD2172F-...-update-full \
+  --gsi path/to/gsi.img \
+  --module-zip build/out/modules/kernelsu/font-patch.zip \
+  --dry-run --json
 
 # 4. 使用内置 profile（宿主机 fontconfig 配方）区分无衬线 / 衬线 / 等宽与 CJK
 ./tools/font-patch/font-patch --list-profiles
@@ -355,12 +363,14 @@ family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映�
 
 ### 模块 zip
 
-`--module-zip FILE` 仅可与 `--from-device` 搭配：按设备实际物理分区前缀打包成紧凑
-的通用 Magisk / KernelSU 模块 zip。提供 `--output` 时同时写出 overrides；省略
+`--module-zip FILE` 可与本地来源（`--source` / `--ota` / `--gsi`）或
+`--from-device` 搭配：按来源的实际分区前缀打包成紧凑的通用 Magisk / KernelSU
+模块 zip。本地来源可在刷机前离线生成，并与 `dev/build-device.sh` 使用的 OTA +
+GSI 布局一致；设备来源保持原有行为。提供 `--output` 时同时写出 overrides；省略
 `--output` 时只生成模块 zip，overrides 写入临时目录并在完成后删除，JSON 摘要不含
 `output` 字段。模块 zip 路径必须在 `--output` 之外；已存在时需 `--force` 才会
 覆盖，`--dry-run` 不写 overrides 或 zip。`--name-clone` 会为每个目标生成不同 name
-表，无法共用一份字体，因此与 `--module-zip` 互斥并在打开设备前报错。
+表，无法共用一份字体，因此与 `--module-zip` 互斥并在打开来源前报错。
 
 单字体模块（`--font`）：
 
@@ -394,7 +404,7 @@ font-module.zip
 └── ...
 ```
 
-若设备的 `/product`、`/system_ext` 是独立顶层分区，则配置对应模块顶层
+若来源的 `/product`、`/system_ext` 是独立顶层分区，则配置对应模块顶层
 `product/...`、`system_ext/...`。单字体模块只包含一份修补后的字体（已设置
 `head.fontRevision`、过滤 cmap；有 `.ttc` wrap 槽位时为最大 face 数的 TTC 包装，
 `--ttc reference` 时为普通 sfnt）；profile 模块按输出字体打包 `fonts/` 下的文件，
@@ -434,20 +444,23 @@ font-module.zip
 
 `module.prop` 由探测结果生成：
 
-- `id`：`fontpatch_` 加 `ro.product.device` 规范化结果，缺失时回退 model / name；
-  必须至少两个字符且以字母开头，仅含字母、数字、`.`、`_`、`-`；
-- `name` / `description`：包含自定义字体 family 与设备 model（可带 device）；
+- `id`：设备来源为 `fontpatch_` 加 `ro.product.device` 规范化结果，缺失时回退
+  model / name；离线来源从可读 build props 推导（OTA 元数据、GSI 或分区
+  `build.prop`），无设备属性时回退字体 family / profile 名；必须至少两个字符且
+  以字母开头，仅含字母、数字、`.`、`_`、`-`；
+- `name` / `description`：包含字体 family 或 profile 名与推导出的设备 model /
+  device；离线来源描述注明来自本地 OTA / GSI / 分区来源，不冒充已连接设备；
 - `version` / `versionCode`：取工具版本号；
 - `author`：优先取 git `remote.origin.url` 的仓库 owner，其次 git `user.name`；
-- 所有字段不会写入序列号，也不允许残留 `<owner>` 占位符；
+- 所有字段不会写入序列号、本机路径，也不允许残留 `<owner>` 占位符；
 - 可用 `--module-id ID`、`--module-author NAME` 覆盖 id / author，二者依赖
   `--module-zip`。
 
-模块 README 列出 id、版本、设备、分区路径映射、包含文件、替换目标与安装/回滚
-步骤。安装时在 Magisk Manager 或 KernelSU Manager 中选择从存储安装 zip 并重启；
-卸载或禁用后重启即可回滚。zip 内条目有 CRC、路径与生成文件字节自检，写入过程使用
-同目录临时文件后原子替换。zip 压缩后大小主要来自一份字体，不随目标槽位数量线性
-增长。
+模块 README 列出 id、版本、来源设备或离线来源、分区路径映射、包含文件、替换目标
+与安装/回滚步骤；来源无设备属性时明确标注未读取到设备属性。安装时在 Magisk
+Manager 或 KernelSU Manager 中选择从存储安装 zip 并重启；卸载或禁用后重启即可
+回滚。zip 内条目有 CRC、路径与生成文件字节自检，写入过程使用同目录临时文件后原子
+替换。zip 压缩后大小主要来自一份字体，不随目标槽位数量线性增长。
 
 ## 参数
 
@@ -461,7 +474,7 @@ font-module.zip
 | `--ota DIR` | 显式指定 `update-full` OTA |
 | `--gsi IMG` | 显式指定 GSI；与 `--ota` 组合时只提供 system |
 | `--from-device [SERIAL]` | 以已连接 adb 设备为只读来源；与 `--source` / `--ota` / `--gsi` 互斥 |
-| `--module-zip FILE` | 写出紧凑的 Magisk / KernelSU 模块 zip（单字体或 profile 多字体 + 安装时硬链接 + 开机按 sha256 校验重建）；仅支持 `--from-device`，必须在 `--output` 之外，且与 `--name-clone` 互斥；可省略 `--output` |
+| `--module-zip FILE` | 写出紧凑的 Magisk / KernelSU 模块 zip（单字体或 profile 多字体 + 安装时硬链接 + 开机按 sha256 校验重建）；支持本地 `--source` / `--ota` / `--gsi` 与 `--from-device`，必须在 `--output` 之外，且与 `--name-clone` 互斥；可省略 `--output` |
 | `--module-id ID` | 覆盖模块 `module.prop` 的 id；依赖 `--module-zip` |
 | `--module-author NAME` | 覆盖模块 `module.prop` 的 author；依赖 `--module-zip` |
 | `--scope main\|latin\|cjk\|all` | 替换范围，默认 `main` |
@@ -500,8 +513,8 @@ python3 -m unittest discover -s tools/font-patch/tests -v
   设备侧 updatable APK 字体探测；
 - profile 加载校验、`fc-match` 解析与错误处理、角色规则匹配、CJK monospace
   fallback、`system-ui` 与别名添加、重复修补幂等性、多字体输出与 TTC revision；
-- `--from-device` / `--module-zip` / 模块元数据参数校验、单字体与 profile
-  多字体模块 zip、
+- `--from-device` / 本地来源 / `--module-zip` / 模块元数据参数校验、单字体与
+  profile 多字体模块 zip、离线 build props 元数据推导与无属性回退、
   省略 `--output` 的仅模块生成与 dry-run、临时 overrides 清理、
   `common.sh` / `customize.sh` / `post-fs-data.sh` 模板渲染、`fonts.list` 与
   `customize.sh` 安装时硬链接模拟、`font.sha256` 记录与 `post-fs-data.sh`
@@ -523,10 +536,17 @@ python3 -m unittest discover -s tools/font-patch/tests -v
   --output build/input/overrides-device \
   --module-zip build/out/modules/kernelsu/font-patch.zip \
   --dry-run --json
+
+./tools/font-patch/font-patch \
+  --profile linux-fontconfig \
+  --ota path/to/update-full \
+  --gsi path/to/gsi.img \
+  --module-zip build/out/modules/kernelsu/font-patch.zip \
+  --dry-run --json
 ```
 
 从设备生成时，`--dry-run` 只读取设备并报告计划与模块元数据，不安装模块，也不修改
-设备。
+设备；从本地来源离线生成时只读取 OTA / GSI / 目录树，不接触设备。
 
 ## 参考项目
 
@@ -539,10 +559,10 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 | [ayss2188/custom-font-switcher](https://github.com/ayss2188/custom-font-switcher) | 按字体实际字符覆盖范围决定替换范围；只替换真实存在的槽位；默认保护 emoji、符号、时钟等高风险槽位；区分可变字体与静态字体的处理。 |
 
 这些项目是 Magisk / KernelSU 运行期模块；本工具只借鉴其字体配置与槽位处理思路：
-产物通常是交给 [`ota2fastboot --overrides`](../../README.md) 的构建期目录，设备来源
-下也可按设备分区布局打包成独立模块 zip：安装时运行 `customize.sh` 创建字体硬链接，
-开机挂载前由 `post-fs-data.sh` 按需校验字体 sha256 并重建硬链接，不含 `service.sh`
-或运行时 hook。
+产物通常是交给 [`ota2fastboot --overrides`](../../README.md) 的构建期目录，本地或
+设备来源都可按来源分区布局打包成独立模块 zip：安装时运行 `customize.sh` 创建字体
+硬链接，开机挂载前由 `post-fs-data.sh` 按需校验字体 sha256 并重建硬链接，不含
+`service.sh` 或运行时 hook。
 
 ## 限制
 
@@ -562,7 +582,7 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - 设备侧 `pm path` 返回的是当前活动 APK（可能位于 `/data/app` 的更新版本），字体名
   集合以设备当时安装的包为准；缺失 `zipinfo` / `unzip` 的旧设备无法读取 APK 内部
   字体资源。
-- 模块 zip 按生成时的设备物理分区布局与字体配置打包；换 ROM、重新分区或 GMS 更新
+- 模块 zip 按生成时的来源分区布局与字体配置打包；换 ROM、重新分区或 GMS 更新
   字体后需要重新生成。模块挂载与字体生效由 Magisk / KernelSU 负责，模块内不提供
   `service.sh` 或运行时 hook；安装时依赖 `/data` 文件系统硬链接支持，必须通过
   Magisk / KernelSU Manager 安装，手工解压不会生成目标字体硬链接。

@@ -596,6 +596,44 @@ class MixedSourceTest(unittest.TestCase):
             result.partitions["system_ext"], ota.partitions["system_ext"]
         )
 
+    def test_mixed_source_merges_ota_identity_and_gsi_build_info(self) -> None:
+        from font_patch.device import DeviceInfo
+
+        gsi = self._gsi(skip="/product\n/system_ext\n")
+        gsi.build_info = DeviceInfo(
+            release="17",
+            sdk="37",
+            build_id="GSI-BUILD",
+            fingerprint="vendor/gsi:17/GSI-BUILD",
+        )
+        ota_root = self.root / "ota-meta"
+        metadata = ota_root / "META-INF" / "com" / "android" / "metadata"
+        metadata.parent.mkdir(parents=True)
+        metadata.write_text(
+            "pre-device=2022\npost-sdk-level=35\npost-build=OEM/2022:15/BUILD\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(
+            sources_module, "_open_gsi", return_value=gsi
+        ), mock.patch.object(
+            sources_module, "_open_ota", side_effect=AssertionError("no OTA partitions")
+        ):
+            result = open_source(
+                None,
+                ota_root,
+                self.root / "gsi",
+                {"system", "product", "system_ext"},
+                self.root / "work",
+                _EMPTY_LOG,
+            )
+        self.assertIs(result, gsi)
+        self.assertIsNotNone(result.build_info)
+        assert result.build_info is not None
+        self.assertEqual(result.build_info.device, "2022")
+        self.assertEqual(result.build_info.release, "17")
+        self.assertEqual(result.build_info.sdk, "37")
+        self.assertEqual(result.build_info.build_id, "GSI-BUILD")
+
 
 class ConfigTest(unittest.TestCase):
     def test_parse_counts(self) -> None:

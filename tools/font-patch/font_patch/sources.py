@@ -47,6 +47,7 @@ class Source:
     work: Path | None = None
     notes: list[str] = field(default_factory=list)
     device: DeviceInfo | None = None
+    build_info: DeviceInfo | None = None
 
     def close(self) -> None:
         closed: set[int] = set()
@@ -120,6 +121,97 @@ def _is_tree(path: Path) -> bool:
     return (path / "etc").is_dir() and (path / "fonts").is_dir()
 
 
+def _parse_props_text(text: str) -> dict[str, str]:
+    props: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        props[key.strip()] = value.strip()
+    return props
+
+
+def _read_tree_props(tree: Tree, path: str) -> dict[str, str]:
+    try:
+        if not tree.is_file(path):
+            return {}
+        return _parse_props_text(
+            tree.read_file(path).decode("utf-8", "replace")
+        )
+    except (OSError, KeyError, FontPatchError):
+        return {}
+
+
+def _props_from_partitions(
+    partitions: dict[str, PartitionRoot],
+) -> dict[str, str]:
+    props: dict[str, str] = {}
+    for name in DEFAULT_PARTITIONS:
+        partition = partitions.get(name)
+        if partition is None:
+            continue
+        for rel in ("build.prop", "etc/build.prop", "system/build.prop"):
+            candidate = _read_tree_props(partition.tree, partition.path(rel))
+            if candidate:
+                for key, value in candidate.items():
+                    props.setdefault(key, value)
+                break
+    return props
+
+
+def _ota_metadata_props(path: Path) -> dict[str, str]:
+    metadata = path / "META-INF" / "com" / "android" / "metadata"
+    try:
+        text = metadata.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    raw = _parse_props_text(text)
+    props: dict[str, str] = {}
+    if raw.get("pre-device"):
+        props["ro.product.device"] = raw["pre-device"]
+    if raw.get("post-build"):
+        props["ro.build.fingerprint"] = raw["post-build"]
+    if raw.get("post-sdk-level"):
+        props["ro.build.version.sdk"] = raw["post-sdk-level"]
+    return props
+
+
+def _device_info_from_props(
+    props: dict[str, str],
+    partitions: dict[str, PartitionRoot] | None = None,
+) -> DeviceInfo | None:
+    merged = dict(props)
+    if partitions:
+        for key, value in _props_from_partitions(partitions).items():
+            merged.setdefault(key, value)
+    info = DeviceInfo.from_props(merged)
+    if not any(info.as_dict().values()):
+        return None
+    return info
+
+
+def _merge_mixed_info(
+    ota_info: DeviceInfo | None, gsi_info: DeviceInfo | None
+) -> DeviceInfo | None:
+    if ota_info is None:
+        return gsi_info
+    if gsi_info is None:
+        return ota_info
+    return DeviceInfo(
+        model=ota_info.model or gsi_info.model,
+        device=ota_info.device or gsi_info.device,
+        name=ota_info.name or gsi_info.name,
+        manufacturer=ota_info.manufacturer or gsi_info.manufacturer,
+        brand=ota_info.brand or gsi_info.brand,
+        release=gsi_info.release or ota_info.release,
+        sdk=gsi_info.sdk or ota_info.sdk,
+        build_id=gsi_info.build_id or ota_info.build_id,
+        display_id=gsi_info.display_id or ota_info.display_id,
+        fingerprint=gsi_info.fingerprint or ota_info.fingerprint,
+    )
+
+
 def _root_prefix(tree: Tree, partition: str) -> str:
     """Return the in-image prefix of the partition's logical root."""
 
@@ -151,14 +243,22 @@ def _open_tree_source(path: Path) -> Source:
             partitions["system_ext"] = PartitionRoot(
                 "system_ext", tree, "system/system_ext"
             )
-        return Source(kind=f"directory tree ({path})", partitions=partitions)
+        return Source(
+            kind=f"directory tree ({path})",
+            partitions=partitions,
+            build_info=_device_info_from_props({}, partitions),
+        )
 
     partitions = {"system": PartitionRoot("system", tree, "")}
     if tree.is_dir("/product"):
         partitions["product"] = PartitionRoot("product", tree, "product")
     if tree.is_dir("/system_ext"):
         partitions["system_ext"] = PartitionRoot("system_ext", tree, "system_ext")
-    return Source(kind=f"system partition tree ({path})", partitions=partitions)
+    return Source(
+        kind=f"system partition tree ({path})",
+        partitions=partitions,
+        build_info=_device_info_from_props({}, partitions),
+    )
 
 
 def _extract_ota_partitions(
@@ -205,7 +305,13 @@ def _open_ota(
     partitions = {}
     for name, image in extracted.items():
         partitions[name] = _open_partition_image(image, name)
-    return Source(kind=f"update-full OTA ({path.name})", partitions=partitions)
+    return Source(
+        kind=f"update-full OTA ({path.name})",
+        partitions=partitions,
+        build_info=_device_info_from_props(
+            _ota_metadata_props(path), partitions
+        ),
+    )
 
 
 def _open_image_set(path: Path, wanted: set[str]) -> Source:
@@ -218,7 +324,11 @@ def _open_image_set(path: Path, wanted: set[str]) -> Source:
             partitions[name] = _open_partition_image(image, name)
     if "system" not in partitions:
         raise FontPatchError(f"no system.img in {path}")
-    return Source(kind=f"raw partition images ({path})", partitions=partitions)
+    return Source(
+        kind=f"raw partition images ({path})",
+        partitions=partitions,
+        build_info=_device_info_from_props({}, partitions),
+    )
 
 
 def _open_gsi(
@@ -254,7 +364,11 @@ def _open_gsi(
             partitions["system_ext"] = PartitionRoot(
                 "system_ext", system.tree, "system_ext"
             )
-    return Source(kind=f"GSI ({path.name})", partitions=partitions)
+    return Source(
+        kind=f"GSI ({path.name})",
+        partitions=partitions,
+        build_info=_device_info_from_props(info.props, partitions),
+    )
 
 
 def _gsi_skipped_mounts(source: Source) -> set[str]:
@@ -431,6 +545,7 @@ def open_source(
             source_result = _open_ota(
                 ota, ota_partitions, work, log, require_system=False
             )
+            ota_info = source_result.build_info
             source_result.partitions["system"] = gsi_result.partitions["system"]
             for name in owned:
                 source_result.partitions[name] = gsi_result.partitions[name]
@@ -447,6 +562,7 @@ def open_source(
                     part.close()
         else:
             source_result = gsi_result
+            ota_info = _device_info_from_props(_ota_metadata_props(ota), None)
 
         if owned & requested:
             source_result.notes.append(
@@ -454,6 +570,9 @@ def open_source(
                 + ", ".join("/" + name for name in sorted(owned & requested))
                 + "; those partitions come from the GSI, not the OTA"
             )
+        source_result.build_info = _merge_mixed_info(
+            ota_info, gsi_result.build_info
+        )
     elif ota is not None:
         source_result = _open_ota(ota, set(partitions), work, log)
     elif gsi is not None:
