@@ -80,7 +80,7 @@
 ./dev/build-modules.sh --skip brightness --skip udfps
 ```
 
-`dev/prepare-inputs.sh` 备齐 `tools/` 各工具的输入：能从 OTA/GSI 提取或合成的现场生成，无法提取的从 release `build-inputs` 下载，结果落到 git 忽略的 `build/input/`。属性快照默认由 OTA `vendor` 与 GSI 合成，无需连接手机；`--from-device` 改为抓取真机。固件与 GSI 拉取是可选步骤：`--fetch-firmware` 在 OTA 缺失时从 `firmware-pd2172f-a15` 下载分包、合并校验并解压；`--fetch-gsi GAPPS|VANILLA` 从上游 release `2026-12-02` 拉取指定变体（必须显式指定）；`--gsi-variant GAPPS|VANILLA` 选择默认 GSI 文件名，默认 `GAPPS`。
+`dev/prepare-inputs.sh` 备齐 `tools/` 各工具的输入：能从 OTA/GSI 提取或合成的现场生成，无法提取的从 release `build-inputs` 下载，结果落到 git 忽略的 `build/input/`。release 资产优先用 `gh` 下载，未安装 `gh` 时自动改用 Python 直连 HTTPS（仓库默认从 `origin` 推导，可用 `RELEASE_REPO` 覆盖）。属性快照默认由 OTA `vendor` 与 GSI 合成，无需连接手机；`--from-device` 改为抓取真机。固件与 GSI 拉取是可选步骤：`--fetch-firmware` 在 OTA 缺失时从 `firmware-pd2172f-a15` 下载分包、合并校验并解压；`--fetch-gsi GAPPS|VANILLA` 从上游 release `2026-12-02` 拉取指定变体（必须显式指定）；`--gsi-variant GAPPS|VANILLA` 选择默认 GSI 文件名，默认 `GAPPS`。
 
 `dev/clean.sh` 清理可再生成的东西：默认删除 `build/out`、`build/tmp`、旧布局产物与 Python 缓存；`--resources` 额外清理 `build/input` 下由 `prepare-inputs.sh` 生成或下载的输入，保留 `build/input/android` 以及 `.nobackup` 与 `boot-device-backup*`。必须先 `--dry-run` 看清单再执行，清除的输入用 `./dev/prepare-inputs.sh` 重新下载。
 

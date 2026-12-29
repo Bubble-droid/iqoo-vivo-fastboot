@@ -35,3 +35,4 @@
 | [PD2172F Treble Settings UI 与属性一致性（blur / IMS / camera）](pd2172f-ui-prefs/notes.md) | 2026-12-29 | 泛化偏好预置脚本，开机覆盖同步 blur、IMS 与相机偏好使 UI 与 profile 属性一致 |
 | [模块构建脚本公共化与去重](modules-build-shared/notes.md) | 2026-12-29 | 抽取 Xposed APK 构建与 KernelSU zip 打包公共函数，模块 build.sh 仅保留特有参数 |
 | [固件分包发布与 GSI 可选获取](firmware-gsi-fetch/notes.md) | 2026-12-29 | 独立 release 发布 1024 MiB 固件分包，新增可选固件/GSI 拉取与 GSI 变体选择 |
+| [prepare-inputs 无 gh 环境支持](prepare-inputs-no-gh/notes.md) | 2026-12-29 | 无 gh 时改用 Python 直连 HTTPS 下载 release 资产，保留 gh 优先与仓库/令牌覆盖 |

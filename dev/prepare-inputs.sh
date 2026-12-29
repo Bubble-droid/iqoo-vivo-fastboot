@@ -18,7 +18,10 @@
 # to read the full `getprop` of the attached device instead.
 #
 # Override any path from the environment. Scratch files live under
-# build/tmp/prepare-inputs/ and are removed on exit.
+# build/tmp/prepare-inputs/ and are removed on exit. Release assets are
+# downloaded with `gh` when available; without `gh` the script falls back to
+# direct HTTPS downloads through Python 3 (set RELEASE_REPO=owner/repo when the
+# repository cannot be derived from origin).
 #
 #   ./dev/prepare-inputs.sh                # derive what is missing
 #   ./dev/prepare-inputs.sh --from-device  # capture props from adb
@@ -608,18 +611,156 @@ RELEASE_MEMBERS=(
 )
 RELEASE_ARCHIVE_TOOL="$ROOT_DIR/dev/release-archive.py"
 
+# Print owner/repo for releases hosted in this repository. RELEASE_REPO (or
+# GITHUB_REPOSITORY) wins; otherwise derive it from origin so the gh-less
+# download path knows which repository to query.
+project_release_repo() {
+  if [[ -n "${RELEASE_REPO:-}" ]]; then
+    printf '%s\n' "$RELEASE_REPO"
+    return 0
+  fi
+  if [[ -n "${GITHUB_REPOSITORY:-}" ]]; then
+    printf '%s\n' "$GITHUB_REPOSITORY"
+    return 0
+  fi
+  local url
+  url="$(git config --get remote.origin.url 2>/dev/null || true)"
+  url="${url%/}"
+  url="${url%.git}"
+  case "$url" in
+  git@*:*)
+    url="${url#*:}"
+    ;;
+  ssh://*/*/* | https://*/*/* | http://*/*/* | git://*/*/*)
+    url="${url#*://}"
+    url="${url#*/}"
+    ;;
+  esac
+  url="${url#/}"
+  [[ "$url" =~ ^[^/]+/[^/]+$ ]] || return 1
+  printf '%s\n' "$url"
+}
+
+# Download release assets matching <pattern> into <dir>. With gh installed this
+# keeps using `gh release download` (passing --repo only when <gh_repo> is set,
+# matching the previous per-release behavior); without gh it falls back to
+# direct HTTPS through Python 3 so a host without the GitHub CLI can still
+# fetch releases.
+release_download() {
+  local repo="$1" tag="$2" pattern="$3" dir="$4" gh_repo="${5:-}"
+  mkdir -p "$dir"
+  if command -v gh >/dev/null 2>&1; then
+    if [[ -n "$gh_repo" ]]; then
+      gh release download "$tag" --repo "$gh_repo" --pattern "$pattern" --dir "$dir" --clobber
+    else
+      gh release download "$tag" --pattern "$pattern" --dir "$dir" --clobber
+    fi
+    return 0
+  fi
+  need python3
+  [[ -n "$repo" ]] ||
+    die "gh not found and no GitHub repository configured (set RELEASE_REPO=owner/repo)"
+  python3 - "$repo" "$tag" "$pattern" "$dir" <<'PY'
+import fnmatch
+import http.client
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+repo, tag, pattern, dest_dir = sys.argv[1:5]
+server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+headers = {"User-Agent": "prepare-inputs"}
+token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+if token:
+    headers["Authorization"] = f"Bearer {token}"
+NET_ERRORS = (
+    urllib.error.HTTPError,
+    urllib.error.URLError,
+    OSError,
+    http.client.HTTPException,
+)
+LOOKUP_ERRORS = NET_ERRORS + (ValueError,)
+
+
+def open_url(url, extra_headers=None):
+    request_headers = dict(headers)
+    if extra_headers:
+        request_headers.update(extra_headers)
+    request = urllib.request.Request(url, headers=request_headers)
+    return urllib.request.urlopen(request, timeout=60)
+
+
+def download(url, name):
+    if name in ("", ".", "..") or "/" in name or "\\" in name:
+        raise SystemExit(f"unsafe release asset name: {name!r}")
+    target = os.path.join(dest_dir, name)
+    print(f"  downloading {name}", flush=True)
+    with open_url(url) as response, open(target, "wb") as out:
+        expected = response.headers.get("Content-Length")
+        total = 0
+        while True:
+            chunk = response.read(1 << 20)
+            if not chunk:
+                break
+            out.write(chunk)
+            total += len(chunk)
+    if expected is not None and int(expected) != total:
+        raise SystemExit(
+            f"short download for {name}: got {total} bytes, expected {expected}"
+        )
+
+
+def asset_url(name):
+    quoted_tag = urllib.parse.quote(tag, safe="")
+    quoted_name = urllib.parse.quote(name, safe="")
+    return f"{server_url}/{repo}/releases/download/{quoted_tag}/{quoted_name}"
+
+
+if any(char in pattern for char in "*?["):
+    api = f"{api_url}/repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
+    try:
+        with open_url(api, {"Accept": "application/vnd.github+json"}) as response:
+            release = json.load(response)
+    except LOOKUP_ERRORS as exc:
+        raise SystemExit(f"release lookup failed: {api}: {exc}")
+    assets = [
+        asset
+        for asset in release.get("assets", [])
+        if fnmatch.fnmatchcase(asset.get("name", ""), pattern)
+    ]
+    if not assets:
+        raise SystemExit(f"no assets matched {pattern} in release {tag} ({repo})")
+    try:
+        for asset in assets:
+            name = asset["name"]
+            download(asset.get("browser_download_url") or asset_url(name), name)
+    except NET_ERRORS as exc:
+        raise SystemExit(f"download failed: {exc}")
+else:
+    url = asset_url(pattern)
+    try:
+        download(url, pattern)
+    except NET_ERRORS as exc:
+        raise SystemExit(f"download failed: {url}: {exc}")
+PY
+}
+
 # Download the single archive into the scratch directory, verify its digest,
 # then verify and extract only the pinned members into a scratch tree. Nothing
 # is copied to the input directories until a member is actually requested.
 RELEASE_EXTRACT=""
 archive_ready() {
   [[ -n "$RELEASE_EXTRACT" ]] && return 0
-  need gh
   need python3
   make_work_dir
-  local archive="$WORK_DIR/$RELEASE_ARCHIVE_NAME"
+  local archive="$WORK_DIR/$RELEASE_ARCHIVE_NAME" repo
+  repo="$(project_release_repo || true)"
   say "$RELEASE_TAG: downloading $RELEASE_ARCHIVE_NAME"
-  gh release download "$RELEASE_TAG" --pattern "$RELEASE_ARCHIVE_NAME" --dir "$WORK_DIR" --clobber
+  release_download "$repo" "$RELEASE_TAG" "$RELEASE_ARCHIVE_NAME" "$WORK_DIR"
   [[ -s "$archive" ]] || die "download failed: $archive"
   verify_sha256 "$archive" "$ARCHIVE_SHA256" "$RELEASE_ARCHIVE_NAME"
 
@@ -759,13 +900,12 @@ fetch_firmware() {
     verify_sha256 "$local_archive" "$OTA_ARCHIVE_SHA256" "$OTA_ARCHIVE_NAME"
     archive="$local_archive"
   else
-    need gh
-    local parts_dir
+    local parts_dir repo
     parts_dir="$(scratch firmware-parts)"
     mkdir -p "$parts_dir"
+    repo="$(project_release_repo || true)"
     say "$FIRMWARE_RELEASE_TAG: downloading ${FIRMWARE_PART_PREFIX}*"
-    gh release download "$FIRMWARE_RELEASE_TAG" \
-      --pattern "${FIRMWARE_PART_PREFIX}*" --dir "$parts_dir" --clobber
+    release_download "$repo" "$FIRMWARE_RELEASE_TAG" "${FIRMWARE_PART_PREFIX}*" "$parts_dir"
     local -a parts=() part
     while IFS= read -r part; do
       parts+=("$part")
@@ -798,7 +938,6 @@ fetch_gsi() {
   fi
   ((CHECK_ONLY)) &&
     die "GSI image missing: $GSI_IMAGE (run without --check and with --fetch-gsi $GSI_VARIANT)"
-  need gh
   need xz
   make_work_dir
 
@@ -807,8 +946,7 @@ fetch_gsi() {
   mkdir -p "$download_dir"
   archive="$download_dir/$GSI_ARCHIVE_NAME"
   say "$GSI_RELEASE_REPO@$GSI_RELEASE_TAG: downloading $GSI_ARCHIVE_NAME"
-  gh release download "$GSI_RELEASE_TAG" --repo "$GSI_RELEASE_REPO" \
-    --pattern "$GSI_ARCHIVE_NAME" --dir "$download_dir" --clobber
+  release_download "$GSI_RELEASE_REPO" "$GSI_RELEASE_TAG" "$GSI_ARCHIVE_NAME" "$download_dir" "$GSI_RELEASE_REPO"
   verify_sha256 "$archive" "$GSI_ARCHIVE_SHA256" "$GSI_ARCHIVE_NAME"
 
   say "GSI ($GSI_VARIANT): decompressing to $GSI_IMAGE"

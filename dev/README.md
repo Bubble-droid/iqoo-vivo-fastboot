@@ -132,8 +132,12 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 ./dev/prepare-inputs.sh --gsi-variant VANILLA
 ```
 
-依赖 `gh`、`python3`、`debugfs` / `dump.erofs`、`tar`，可选拉取还会用到
-`xz`；需要合成 vendor 时还会用到转换器的解包代码。临时文件在
+依赖 `python3`、`debugfs` / `dump.erofs`、`tar`，可选拉取还会用到
+`xz`；需要合成 vendor 时还会用到转换器的解包代码。release 资产优先用
+`gh` 下载，未安装 `gh` 时自动改用 Python 3 直连 GitHub HTTPS 下载：仓库默认
+从 `origin` 推导，可用 `RELEASE_REPO=owner/repo`（或 `GITHUB_REPOSITORY`）
+覆盖；需要认证时读取 `GH_TOKEN` 或 `GITHUB_TOKEN`，`GITHUB_SERVER_URL` /
+`GITHUB_API_URL` 可指向 GitHub Enterprise 或镜像。临时文件在
 `build/tmp/prepare-inputs/`，退出即删。资产摘要与来源见
 `releases/build-inputs/notes.md` 与 `releases/firmware-pd2172f-a15/notes.md`。
 
