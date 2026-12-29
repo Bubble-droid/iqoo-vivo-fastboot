@@ -1,4 +1,15 @@
-# 第三方 recovery 移植与修复记录（iQOO 9 Pro / PD2172）
+# 第三方 recovery 移植、recovery-patch 与 --recovery 支持
+
+日期：2026-12-02 21:52 ~ 2026-12-03 18:02
+状态：TWRP 已实机启动并完成主要修复；recovery-patch 已实现并完成离线与实机验证；ota2fastboot `--recovery` 已实现并通过离线测试（未用真实 OTA 完整构建或实机刷入）。
+
+本文合并同任务线原记录 `twrp-port`（第三方 recovery 移植与修复）、`recovery-patch`（工具规格与实现）与 `recovery-arg`（ota2fastboot `--recovery`），按原始时间线排列；正文保留原文，仅统一标题层级并更新交叉链接。
+
+---
+
+## 第三方 recovery 移植与修复记录（iQOO 9 Pro / PD2172）
+
+日期：2026-12-02 21:52 ~ 2026-12-03 18:02
 
 本文合并原 `rec-recovery-eval/plan.md` 与 `twrp-port/plan.md`，记录从可行性评估、镜像改造到实机修复的全过程。目标读者是需要在其他机型或其他 Android 版本上复刻同样流程的人。
 
@@ -6,7 +17,7 @@
 
 ---
 
-## 1. 目标与范围
+### 1. 目标与范围
 
 把 TWRP 移植到 iQOO 9 Pro（国行 PD2172MA / I2022，SM8450 "taro"），当前运行海外 `PD2172F_EX_A_15` + crDroid GSI。
 
@@ -25,7 +36,7 @@
 
 ---
 
-## 2. 术语与关键概念
+### 2. 术语与关键概念
 
 | 术语 | 含义 |
 |---|---|
@@ -40,9 +51,9 @@
 
 ---
 
-## 3. 研究阶段：设备与固件事实
+### 3. 研究阶段：设备与固件事实
 
-### 3.1 机型归属
+#### 3.1 机型归属
 
 - 设备：`ro.product.device=2022`、`ro.board.platform=taro`、`ro.hardware=qcom`、`ro.product.vendor.model=I2022`、`ro.product.brand=iQOO`。
 - 实际硬件是国行 9 Pro（PD2172MA），系统刷的是海外 `PD2172F_EX_A_15` + crDroid GSI。
@@ -51,7 +62,7 @@
   - PD2171 A15 内核 `5.10.233-gki-g8a8411f9ac93`，51,923,036 B，sha256 `0ec31a90…`。
 - 结论：不能拿 PD2171 的 recovery/内核直接当本机原厂件。
 
-### 3.2 固件、分区与 AVB
+#### 3.2 固件、分区与 AVB
 
 - 当前系统包：`out/PD2172F_EX_A_15.3.19.0.W30.V000L1-crdroid-gsi-vanilla-fastboot`。
 - 分区（单槽）：`recovery=sda17`（96 MiB）、`boot=sde13`、`vendor_boot=sde24`、`vbmeta=sde16`、`metadata=sda7`、`userdata=sda21`、`super=sda19`。
@@ -61,13 +72,13 @@
 - `ro.boot.flash.locked=1`、`verifiedbootstate=green`，但实际可刷（已解锁）。
 - 硬砖风险评估：只改 recovery 分区，最坏是 recovery 不进，系统照常启动，fastboot 可刷回。
 
-### 3.3 vendor freeze
+#### 3.3 vendor freeze
 
 - A15 包的 vendor 是 erofs，`security_patch=2025-02-01`，但 `ro.vendor.build.version.release=12`、`ro.vndk.version=32`。
 - `/vendor/etc/vintf/manifest.xml` 仍声明 HIDL：`keymaster@4.1`、`gatekeeper@1.0`，没有 KeyMint AIDL。
 - 影响：TWRP 解密必须按 A12 接口走 HIDL keymaster 4.1 + gatekeeper 1.0。
 
-### 3.4 data 加密状态
+#### 3.4 data 加密状态
 
 - 当前 GSI 环境下 data **未启用 FBE**：`/metadata` 是 tmpfs，`ro.crypto.type` 为空，`/data/unencrypted` 不存在。
 - 原厂 A15 fstab 的 userdata 参数：
@@ -76,7 +87,7 @@
   - `metadata_encryption=aes-256-xts:wrappedkey_v0`
 - 结论：当前 TWRP 直接挂载 data 即可；解密路径要在刷回国行原厂或手动开启 FBE 后再验证。
 
-### 3.5 硬件节点（实机只读）
+#### 3.5 硬件节点（实机只读）
 
 | 功能 | 节点 | 备注 |
 |---|---|---|
@@ -91,7 +102,7 @@
 
 ---
 
-## 4. 方案取舍
+### 4. 方案取舍
 
 | 方案 | 结论 | 原因 |
 |---|---|---|
@@ -103,16 +114,16 @@
 
 ---
 
-## 5. TWRP 镜像结构与改造
+### 5. TWRP 镜像结构与改造
 
-### 5.1 组成
+#### 5.1 组成
 
 - 内核：本机 A15 原厂 recovery 内核，46,854,116 B，sha256 `632dc74f…`。
 - ramdisk：taro TWRP 原 ramdisk，修改后 lz4 legacy 压缩。
 - 镜像头：boot image v4，无 cmdline，`os_version` 为空。
 - AVB：`SHA256_RSA2048`，分区名 `recovery`，`avb.pem` 重签。
 
-### 5.2 ramdisk 改动
+#### 5.2 ramdisk 改动
 
 1. `system/bin/recovery`：把编译进二进制的 `TW_LOAD_VENDOR_MODULES` 字符串替换为 `vivo_ts.ko`。TWRP 启动后挂载 `/vendor`、`/vendor_dlkm`，按 `modules.dep` 自动解析依赖并加载。
 2. `system/etc/recovery.fstab`：单槽；去 `slotselect` / `mi_ext` / `system_dlkm` / `rescue` / `sdcard1`；加 `oem` / `vgc`；沿用原厂 A15 的 erofs / logical / avb / metadata / userdata 参数。
@@ -120,7 +131,7 @@
 4. `system/bin/variant-script.sh`：本机 `ro.boot.hardware.sku` 为空，改用 `ro.boot.product.vendor.sku=taro` + `ro.product.vendor.model` 识别为 iQOO / 2022。
 5. 删除 Xiaomi Wi-Fi 模块（`qca_cld3_qca6490.ko`、`cfg80211.ko`）与 `1.1` / `hos1` / `miui14` 目录，约省 15 MiB。
 
-### 5.3 模块加载机制
+#### 5.3 模块加载机制
 
 TWRP `KernelModuleLoader` 的行为（已对照 `android-12.1` 源码）：
 
@@ -130,7 +141,7 @@ TWRP `KernelModuleLoader` 的行为（已对照 `android-12.1` 源码）：
 
 本机 `vendor_boot` 的 `modules.load.recovery` 已列出 `vivo_ts.ko`、`vivo_bsp_engine.ko`、`msm_drm.ko`、`panel_event_notifier.ko`，init 会先加载它们。
 
-### 5.4 复现命令
+#### 5.4 复现命令
 
 ```bash
 # 1. 解包原镜像（boot image v4）
@@ -155,7 +166,7 @@ avbtool add_hash_footer --image build/base.img --partition_name recovery \
 
 ---
 
-## 6. 实机验证时间线
+### 6. 实机验证时间线
 
 | 步骤 | 结果 |
 |---|---|
@@ -173,9 +184,9 @@ avbtool add_hash_footer --image build/base.img --partition_name recovery \
 
 ---
 
-## 7. 问题与修复
+### 7. 问题与修复
 
-### 7.1 熄屏后无法点亮（已修复并实机验证）
+#### 7.1 熄屏后无法点亮（已修复并实机验证）
 
 **现象**：电源键熄屏后再按无法点亮；自动熄屏后同样无法恢复。
 
@@ -208,13 +219,13 @@ avbtool add_hash_footer --image build/base.img --partition_name recovery \
 - `recovery.log`：`InfoManager loading from '/persist/TWRP/.twrp_settings'`、`Set_Brightness: Setting brightness control to 2047`。
 - 电源键熄屏亮度 `2047 → 0 → 2047`，屏幕正常点亮。
 
-### 7.2 音量键不能导航
+#### 7.2 音量键不能导航
 
 - 内核事件正常（`event0` 音量上、`event2` 音量下）。
 - TWRP 默认主题只绑定 `power`（熄屏）和 `power+voldown`（截图），没有音量键移动高亮。
 - 触屏可用，优先级低；如需支持，改主题或给 `NotifyKey` 补 `KEY_VOLUMEUP/DOWN` 映射。
 
-### 7.3 super 逻辑分区无法挂载（已修）
+#### 7.3 super 逻辑分区无法挂载（已修）
 
 **根因**：donor TWRP 是按 A/B 机型编译的（`AB_OTA_UPDATER`），
 `TWPartitionManager::Get_Active_Slot_Suffix()` 永远返回 `_a` / `_b`，而本机
@@ -256,13 +267,13 @@ TWRP 启动时已按 super 元数据建好 `dm-0..dm-4`，这些节点能直接�
 **验证**：手动挂载 system、vendor、odm、vendor_dlkm、vgc、qmcs 全部成功；
 日志无 `couldn't mount RDWR`、`Can't probe device`、`Unable to mount '/storage'`。
 
-### 7.4 `/cache` 与 `/metadata`
+#### 7.4 `/cache` 与 `/metadata`
 
 - `/cache` 未格式化，挂载报 `Invalid argument`。
 - `/metadata` 分区 0 MB / 未格式化，挂载失败。
 - 当前 data 未加密，不影响；开启 FBE 前需先格式化 metadata。
 
-### 7.5 设备名仍显示 taro（已修）
+#### 7.5 设备名仍显示 taro（已修）
 
 - recovery 环境没有 `ro.boot.product.vendor.sku`，`variant-script.sh` 的识别条件未命中；
   build 里的 `ro.product.vendor.model` 等仍是 donor 的 `taro`，不能作为依据。
@@ -277,14 +288,14 @@ TWRP 启动时已按 super 元数据建好 `dm-0..dm-4`，这些节点能直接�
   `ro.product.device=2022`、`ro.twrp.device_version=iQOO_9_Pro-by-qiqi`。
   `device` 用 `2022` 是 AnyKernel3 / OTA 包里该机型使用的代号。
 
-### 7.6 keymaster 版本为空（已修）
+#### 7.6 keymaster 版本为空（已修）
 
 - 日志：`keymaster_ver=` 为空；`Keymaster_Ver::Using keymaster version ''`。
 - vendor manifest 实际是 `android.hardware.keymaster@4.1`。
 - 修复：`prop.default` 增加 `keymaster_ver=4.1`；新镜像里 `getprop keymaster_ver` 为 `4.1`。
 - 未验证：FBE 解密路径。
 
-### 7.7 电量显示（已修）
+#### 7.7 电量显示（已修）
 
 **根因有两层**：
 
@@ -303,7 +314,7 @@ TWRP 启动时已按 super 元数据建好 `dm-0..dm-4`，这些节点能直接�
 **验证**：`health-hal-2-1` 为 `running`；`logcat` 持续输出
 `GetBatteryInfo() reporting charging 0, capacity 43`；healthd 输出 `battery l=43 ...`。
 
-### 7.8 振动（已修，UI 频率正常）
+#### 7.8 振动（已修，UI 频率正常）
 
 - `aw8697` / `vivo_haptic_core` 已加载，`/sys/class/leds/vibrator/` 有
   `duration`、`activate`、`brightness`、`max_brightness=255`。
@@ -321,14 +332,14 @@ TWRP 启动时已按 super 元数据建好 `dm-0..dm-4`，这些节点能直接�
   迁移一次，`/persist/TWRP/.vibrate_defaults_v1` 作为标记，之后用户再改成
   30 不会被覆盖。硬件振幅由 stock 波形和 gain `0x80` 决定，单独不可调。
 
-### 7.9 MTP（已修）
+#### 7.9 MTP（已修）
 
 - `sys.usb.config=mtp,adb`，`sys.usb.state=mtp,adb`，`sys.usb.ffs.mtp.ready=1`。
 - 主机 `mtp-detect` 能识别：`Manufacturer: taro`、`Model: taro (Wi-Fi experimental)`，
   USB `2717:ff48`，MTP 接口描述正常。
 - 设备名仍是 donor 的 taro，不影响 MTP。
 
-### 7.10 Wi-Fi（已修复并实机验证）
+#### 7.10 Wi-Fi（已修复并实机验证）
 
 **根因有两层**：
 
@@ -372,7 +383,7 @@ TWRP 启动时已按 super 元数据建好 `dm-0..dm-4`，这些节点能直接�
 
 **已知限制**：驱动会过滤 `sendevent` 注入的合成触摸坐标，因此无法用脚本模拟点击来验证 UI 振动。
 
-### 7.11 启动早期 `/vendor`、`/vendor_dlkm` 挂载失败（无实际影响，忽略）
+#### 7.11 启动早期 `/vendor`、`/vendor_dlkm` 挂载失败（无实际影响，忽略）
 
 **现象**：每次启动日志开头有几行
 
@@ -399,7 +410,7 @@ Unable to open module directory: /vendor/lib/modules/...
 **结论**：属启动竞态，无功能影响；不改动（要消除只能在二进制里加延时或提前建 dm 设备，
 收益低、风险高）。
 
-### 7.12 `product` / `system_ext` 按固件是否存在注册（已修）
+#### 7.12 `product` / `system_ext` 按固件是否存在注册（已修）
 
 - 本机 super 元数据只有 `system`、`vendor`、`odm`、`vendor_dlkm`、`vgc`，
   没有 `product`、`system_ext`，所以挂载页不应出现它们。
@@ -413,7 +424,7 @@ Unable to open module directory: /vendor/lib/modules/...
 - 注意：`lpdump` 客户端依赖 `lpdumpd` binder 服务，必须由 init 先启动；
   服务已加在 `init.recovery.qcom.rc`。
 
-### 7.13 备份页大小与 Super 条目（已查，非全部可修）
+#### 7.13 备份页大小与 Super 条目（已查，非全部可修）
 
 - `ODM` 839680 B、`VBMeta*` 65536 B，TWRP 按 MB 向下取整显示 `0MB`，
   属正常；备份仍按实际字节写入。
@@ -429,7 +440,7 @@ Unable to open module directory: /vendor/lib/modules/...
   自身限制，不改二进制无法彻底消除。日常备份建议直接备份各逻辑分区
   （System、Vendor、ODM 等），不要依赖 Super 原始镜像。
 
-### 7.14 “恢复默认设置”回到移植默认值（已修并实机验证）
+#### 7.14 “恢复默认设置”回到移植默认值（已修并实机验证）
 
 - 问题：TWRP 的 `restoredefaultsettings` 只调用 `DataManager::ResetDefaults()`，
   会把振动重置为编译期 80/40/160、`tw_mount_system_ro=2`、12 小时制、
@@ -450,15 +461,15 @@ Unable to open module directory: /vendor/lib/modules/...
 
 ---
 
-## 8. 通用移植指南（换机型 / 换 Android 版本）
+### 8. 通用移植指南（换机型 / 换 Android 版本）
 
-### 8.1 先确认三件事
+#### 8.1 先确认三件事
 
 1. **内核能否复用**：第三方 recovery 的内核必须与设备 vendor `.ko` 的 ABI 一致；跨 5.10/5.15/6.1 基本不可行。
 2. **vbmeta 是否链式校验 recovery**：用 `avbtool info_image --image vbmeta.img` 看 descriptors；不含 recovery 时刷 recovery 风险最低。
 3. **data 是否加密**：未加密先跑通挂载；加密再补 keymaster/gatekeeper。
 
-### 8.2 镜像拆解
+#### 8.2 镜像拆解
 
 ```bash
 unpack_bootimg --boot_img stock-recovery.img --out stock
@@ -466,7 +477,7 @@ lz4 -d stock/ramdisk stock/rd.cpio   # 或 gzip
 mkdir stock/rd && cd stock/rd && cpio -idm --quiet < ../rd.cpio
 ```
 
-### 8.3 必改文件
+#### 8.3 必改文件
 
 | 文件 | 改什么 |
 |---|---|
@@ -476,23 +487,23 @@ mkdir stock/rd && cd stock/rd && cpio -idm --quiet < ../rd.cpio
 | `system/bin/recovery` 的 `TW_LOAD_VENDOR_MODULES` | 触摸/显示等必需模块名 |
 | 主题 `twres/portrait.xml` | 亮度上限、屏幕超时、按键绑定 |
 
-### 8.4 模块加载
+#### 8.4 模块加载
 
 - 确认 `/vendor_dlkm/lib/modules/modules.dep` 里触摸模块的依赖链。
 - TWRP 会在挂载 `/vendor_dlkm` 后按依赖自动加载。
 - 若 init 已加载，TWRP 会跳过，不会重复。
 
-### 8.5 亮度
+#### 8.5 亮度
 
 - 读 `/sys/class/backlight/*/max_brightness`，把 TWRP 的 `TW_MAX_BRIGHTNESS` 或主题上限改成实际值。
 - 大于 max 的写入会被内核静默丢弃，表现为“熄屏后点不亮”。
 
-### 8.6 AVB
+#### 8.6 AVB
 
 - 只改 recovery 且主 vbmeta 不含 recovery 时，可只重签 recovery。
 - 若 vbmeta 链式校验 recovery，需要同时重签 vbmeta，并确认 bootloader 接受自定义 key。
 
-### 8.7 验证顺序
+#### 8.7 验证顺序
 
 1. `fastboot boot`（若支持）→ 不写分区。
 2. `fastboot flash recovery` → 保留原厂备份。
@@ -500,7 +511,7 @@ mkdir stock/rd && cd stock/rd && cpio -idm --quiet < ../rd.cpio
 
 ---
 
-## 9. 验证清单
+### 9. 验证清单
 
 - [x] 镜像可启动，adb 可进
 - [x] 触摸可用
@@ -522,7 +533,7 @@ mkdir stock/rd && cd stock/rd && cpio -idm --quiet < ../rd.cpio
 
 ---
 
-## 10. 风险与边界
+### 10. 风险与边界
 
 - 只刷 recovery 分区硬砖概率低；最坏 recovery 不进，系统可正常启动。
 - recovery 是否被 bootloader 独立校验仍未知。
@@ -531,15 +542,15 @@ mkdir stock/rd && cd stock/rd && cpio -idm --quiet < ../rd.cpio
 
 ---
 
-## 11. 工具化
+### 11. 工具化
 
 本记录中可重复的步骤已收敛到 `tools/recovery-patch`，默认只产出镜像与报告，
 不刷机。命令形态、输入、探测规则、拒绝条件、实现状态与测试见
-[recovery-patch 工具规格与实现](../recovery-patch/notes.md)。
+[recovery-patch 工具规格与实现](#recovery-patch-工具规格与实现)。
 
 ---
 
-## 12. 参考项目
+### 12. 参考项目
 
 | 项目 | 参考内容 |
 |---|---|
@@ -550,7 +561,7 @@ mkdir stock/rd && cd stock/rd && cpio -idm --quiet < ../rd.cpio
 
 ---
 
-## 13. 附录：关键哈希与产物
+### 13. 附录：关键哈希与产物
 
 | 产物 | 说明 |
 |---|---|
@@ -560,3 +571,216 @@ mkdir stock/rd && cd stock/rd && cpio -idm --quiet < ../rd.cpio
 | `tmp/recovery-taro.img` | taro TWRP 原始镜像 |
 | 内核 | 46,854,116 B，sha256 `632dc74f…` |
 | AVB 公钥 | sha1 `bc24fa46…` |
+
+---
+
+## recovery-patch 工具规格与实现
+
+> 本文为本地开发记录，设备序列号与本机路径已脱敏；文中构建产物路径可能已清理。
+
+日期：2026-12-02 21:52 ~ 2026-12-03 18:02
+状态：实现完成；离线校验、实机刷入与 TWRP 功能验证通过。
+从 `docs/notes/twrp-port/notes.md` 的“后续工具”章节分离。
+
+### 1. 目标
+
+把 TWRP 移植中可重复的步骤收敛成“一键出镜像”：用第三方 recovery 作 donor、
+原厂 recovery 作 stock，重打包出可启动、已签名的镜像。默认只产出镜像与报告，
+不刷机。
+
+### 2. 命令形态
+
+```bash
+tools/recovery-patch/recovery-patch \
+  --donor recovery-taro.img \
+  --stock recovery-stock.img \
+  --device-props props.txt \
+  --avb-key path/to/avb.pem \
+  --output out/recovery-patched.img \
+  --dry-run
+```
+
+### 3. 输入
+
+| 参数 | 含义 |
+|---|---|
+| `--donor IMG` | 第三方 recovery 镜像（TWRP/OrangeFox 等） |
+| `--stock IMG` | 本机原厂 recovery 镜像，提供内核与 fstab 基线 |
+| `--device-props FILE` | `getprop` 快照，用于机型、平台、ABI、分区识别 |
+| `--device-fstab FILE` | 可选，原厂 fstab；缺省从 `--stock` 解出 |
+| `--avb-key PEM` | AVB 私钥；缺省只产出未签名镜像并提示 |
+| `--output IMG` | 输出路径 |
+| `--dry-run` | 只打印计划，不写文件 |
+
+首版实现中 `--device-fstab` 与自动生成 fstab / flags 尚未实现，
+profile 直接携带已验证的结果文件；其余未实现项作为后续扩展。
+
+### 4. 探测与自动处理
+
+1. 解析两个镜像的 boot header 版本、kernel/ramdisk 偏移与压缩格式。
+2. 校验 donor 与 stock 的 SoC / 平台是否一致；不一致直接拒绝。
+3. 校验内核版本主次号与 vendor `.ko` ABI 是否一致；不一致拒绝。
+4. 从 stock fstab 生成 TWRP fstab：分区名、文件系统、logical、avb、metadata、
+   userdata 参数。
+5. 从 stock `twrp.flags` 或模板生成 flags：去 `slotselect`、补 vbmeta 分区。
+6. 识别触摸/显示模块：优先 `modules.load.recovery`，其次
+   `vendor_dlkm/lib/modules/modules.dep`。
+7. 替换二进制内 `TW_LOAD_VENDOR_MODULES` 字符串。
+8. 读 `device-props` 里的机型属性，生成 `variant-script.sh` 识别规则。
+9. 读面板 `max_brightness`（由 `--device-props` 或显式参数提供），
+   生成主题亮度上限。
+10. 重打包 ramdisk、`mkbootimg`、可选 `avbtool add_hash_footer`、`verify_image`。
+11. 输出 `report.md`、`SHA256SUMS` 与逐项 diff。
+
+### 5. 拒绝条件（不猜测兜底）
+
+- donor 与 stock 平台不一致。
+- 内核 ABI 与 vendor 模块不匹配。
+- 找不到触摸模块或依赖链。
+- 面板亮度上限缺失且未显式提供。
+- `--avb-key` 缺失却要求签名。
+- recovery 被主 vbmeta 链式校验且未提供重签方案。
+
+### 6. 明确不自动化
+
+- donor 选型（需要人判断同代 HAL/主题/功能）。
+- 解密路径选择（keymaster 4.1 vs KeyMint AIDL）。
+- Wi-Fi/振动/MTP 等外设的固件与 sysfs 适配。
+- 实机刷入与验证。
+
+### 7. 与 font-patch 的差异
+
+| 项 | font-patch | recovery-patch |
+|---|---|---|
+| 输出 | overrides 目录 | 可启动、已签名的镜像 |
+| 风险 | 低，转换器可回退 | 高，写 recovery 分区 |
+| 默认 | 可直接产出 | 必须 `--dry-run` 先看计划 |
+| 失败影响 | 字体不生效 | recovery 不进，需 fastboot 刷回 |
+
+### 8. 实现状态
+
+`tools/recovery-patch/` 已实现，内置 profile `pd2172-a15-taro-qiqi`：
+
+- 用 profile 固定 donor、stock 与内核 sha256；任一不匹配即拒绝，避免把不同固件
+  组合的产物当成可用镜像。
+- 覆盖文件、定长二进制替换（触摸模块串、`/persist/TWRP` 设置路径）、
+  重命名 `wpa_cli`、删除 donor 其他机型模块、可选安装振动波形。
+- 用 stock 的 boot header 与内核重打包 donor ramdisk，按 profile 补 AVB footer
+  并校验。
+- 输出镜像、`.sha256` 与报告；默认不刷机。
+
+profile 的 overlay 还包含：
+
+- `twrp-early-mounts.sh`：启动时挂载 `/persist/TWRP`、迁移振动默认值、
+  钳制亮度、强制 `tw_mount_system_ro=1`。
+- `taro-wifi-control`、`wpa_cli`、`taro-recovery-wifi.rc`：Wi-Fi 驱动、配置与
+  supplicant 启停；配置只放 `/tmp/recovery`，连接不跨启动保留。
+- `portrait.xml`：恢复默认设置后写回本移植的振动、只读挂载、24 小时制、
+  反转导航栏、UTC+8、中文与 60% 亮度；并覆盖 `ui.xml` 的
+  `tw_samsung_navbar` 默认值，避免主题重载把它重置。
+
+### 9. 验证
+
+#### 9.1 离线
+
+- `sh -n` 检查 overlay 脚本；XML / JSON 校验。
+- `python3 -m unittest discover -s tools/recovery-patch/tests -v`：17 项通过。
+- 用同一 donor、stock、profile 生成未签名镜像，解包后的 ramdisk 树与
+  已实机验证的 `build/rd` 逐文件一致（1011 个条目），内核 sha256 一致；
+  差异仅在目录 mtime 与 AVB salt。
+
+#### 9.2 实机
+
+- 用工具生成 `out4/recovery-test.img`（sha256 `41605dcc…`，AVB 已签名）并刷入。
+- 设备 `/twres/portrait.xml`、`/system/bin/taro-wifi-control` 与 overlay 一致。
+- TWRP 默认主题、中文、反转导航栏正常；点“恢复默认设置”后各项默认值正确，
+  重启保持。
+- Wi-Fi 启动服务、扫描、连接正常；重启后网络不保留。
+- 详细移植与功能验证见 `docs/notes/twrp-port/notes.md`。
+
+### 10. 测试
+
+```bash
+python3 -m unittest discover -s tools/recovery-patch/tests -v
+```
+
+覆盖属性解析、机型校验、profile 加载、二进制补丁边界、overlay/重命名/删除、
+cpio 打包解包与双层 LZ4 解压。
+
+真实镜像验证建议先只做离线比对：用同一 donor、stock、profile 生成未签名镜像，
+解包后与已验证的 ramdisk 树逐文件比较，再决定是否刷入。
+
+### 11. 参考项目
+
+| 项目 | 参考内容 |
+| --- | --- |
+| [TeamWin Recovery Project (TWRP)](https://github.com/TeamWin/android_bootable_recovery) | recovery 主体、`twrp.flags` / `recovery.fstab` 语义、主题与设置文件格式、`KernelModuleLoader` 的模块加载行为。 |
+| [lingqiqi5211/twrp_device_xiaomi_taro](https://github.com/lingqiqi5211/twrp_device_xiaomi_taro) | 首个移植产物基于该项目的 `taro-by-qiqi` TWRP 3.7.1 镜像制作；复用其同代 SM8450 ramdisk、HAL 二进制、主题与 recovery 二进制。 |
+| [AOSP android-12.1](https://android.googlesource.com/platform/bootable/recovery/+/refs/heads/android12-release) | 核对 recovery 的模块加载、fstab、AVB 与 `mkbootimg` 行为。 |
+| 原厂 vivo A15 recovery / vendor | stock 内核、boot header、分区表基线、vendor 模块与 `aw8697_haptic.bin` 振动波形。 |
+
+本工具不修改 donor 的 recovery 主体逻辑，只做镜像重打包、ramdisk 覆盖和少量
+定长二进制字符串替换；所有适配都收敛在 profile 中。
+
+---
+
+## 为 ota2fastboot 增加 --recovery
+
+日期：2026-12-02 22:16
+
+### 目标
+
+增加 `--recovery IMG`，与 `--gsi` / `--vendor` 对等：用给定镜像替换 OTA 的物理
+`recovery` 分区，自动展开 sparse、按 OTA recovery 分区大小校验、用 `--avb-key`
+重算 hash footer，并让产物中的刷机脚本写入该镜像。
+
+### 现状
+
+- `firmware.py` 的 `FIRMWARE_MAP` 已把 `recovery.img` 复制到 `firmware-update/`，
+  `SAFE_PARTITIONS` 已包含 `recovery`，刷机脚本已经会写 recovery。
+- `resign_chain()` 只重签 `boot`、`dtbo`、`vendor_boot`，不处理 recovery。
+- 实测本机产物的顶层 `vbmeta` chain 只有 `boot`、`dtbo`、`vbmeta_system`、
+  `vendor_boot`，recovery 不在 chain 内；实现仍按“可能被 chain”处理，替换后重签，
+  若存在 recovery chain 会自动换用自建公钥。
+
+### 实现
+
+1. 新模块 `ota2fastboot/recovery.py`
+   - `RecoveryImage(source, image, sparse, data_size, partition_size, signed)`。
+   - `inspect_recovery(path, stock, log)`：接受文件或含 `recovery.img` 的目录；
+     识别 sparse；raw 优先读 AVB footer 的 original_image_size；校验展开后数据不
+     超过 OTA recovery 分区大小。
+   - `prepare_recovery(info, target, log)`：复制或 `simg2img` 展开到 `.raw/`，
+     不修改输入。
+2. CLI：新增 `--recovery IMG`，帮助文本与 `--vendor` 对齐。
+3. builder：
+   - 参数脱敏。
+   - 校验：需要 `--avb-key`，不能与 `--keep-avb` 同用；不限制 `--no-super`，
+     因为 recovery 不在 `super` 内。
+   - 复制物理镜像后、AVB 校验前保持 OTA recovery；校验通过后再替换
+     `firmware-update/recovery.img`，并更新 `firmware_copied` 的 recovery 记录。
+   - `resign_chain(..., recovery=..., recovery_size=...)` 重算 recovery hash footer。
+   - `build.json` / `BUILD.md` 增加 recovery 信息。
+4. `resign_chain`：新增可选参数；若顶层 `vbmeta` 有 recovery chain，沿用现有
+   `report["signed"]` 机制改用自建 key。
+5. 文档：根 `README.md` / `README.en.md` 功能、选项表、示例、构建校验；
+   `ota2fastboot/__init__.py`；`tools/recovery-patch/README.md` 增加衔接说明。
+6. 测试：`tests/test_recovery.py` 覆盖 inspect / 目录 / sparse / AVB footer /
+   超大镜像 / 缺失路径 / prepare 复制与自覆盖保护。
+
+### 验证
+
+- `python3 -m unittest discover -s tests`：19 项通过（含新增 11 项）。
+- `python3 -m py_compile ota2fastboot/*.py`：通过。
+- 用现有 96 MiB recovery 镜像与临时 2048 位 key 实测：
+  `inspect_recovery` → `prepare_recovery` → `_resign_hash_image` 后
+  `avbtool verify_image` 通过，输出仍为 100663296 字节。
+- 用最小伪 OTA 验证拒绝路径：
+  `--recovery --keep-avb` 与 `--recovery` 无 `--avb-key` 均按预期报错。
+- 未用真实 OTA 完整构建，也未实机刷入；完整构建需重新提供 OTA 目录。
+
+### 约束
+
+- 未改动 `--gsi` / `--vendor` / `--overrides` 现有行为。
+- 分区大小来自 OTA 的 `recovery.img`，不写死机型或大小。
+- 输入镜像不被修改。

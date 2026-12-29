@@ -2,7 +2,7 @@
 
 > 本文为本地开发记录，设备序列号与本机绝对路径不写入正文。
 
-日期：2026-12-04（power_profile / display）、2026-12-08（ims、合并为单 overlay、
+日期：2026-12-03 23:18（power_profile）、2026-12-04 13:01（display）、2026-12-08 22:57（ims、合并为单 overlay、
 设备侧只读复核）
 状态：power_profile 实现、单测、runtime overlay 与静态刷入验证完成；设备开机后
 overlay 已启用并映射到 `xml/power_profile`，实际耗电统计效果尚未长期观察。
@@ -690,7 +690,7 @@ on load_persist_props_action
 - 装到 `product/app` 依赖 GSI 的 `doesSignatureMatchPHH`。换到没有该补丁的 GSI 时，
   该包拿不到特权，需要把 profile 的 `apk_dir` 改成 `product/priv-app`。
 - APK 由用户通过 `--ims-apk` 提供，不进仓库；来源与签名需自行确认。默认从
-  release `build-inputs` 下载，见 [构建资源](../res-pipeline/notes.md)。
+  release `build-inputs` 下载，见 [构建资源](../build-pipeline/notes.md)。
 - `persist.dbg.*` 是调试开关，覆盖了运营商对 VoLTE/WFC 能力的判断；IMS 注册失败时
   设置里仍可能显示开关，需以 `dumpsys telephony.registry` 的实际注册状态为准。
 

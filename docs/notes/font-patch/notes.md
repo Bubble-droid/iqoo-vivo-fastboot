@@ -1,14 +1,23 @@
-# tools/font-patch 字体修补附属工具
+# tools/font-patch 字体修补附属工具与紧凑字体模块
+
+日期：2026-12-01 15:08 ~ 2026-12-19 19:09
+状态：主体、emoji/符号回退、GMS updatable fonts 修复与设备来源/紧凑模块均已实现并验证。
+
+本文合并同任务线原记录 `font-patch`（2026-12-01 主体、2026-12-03 emoji/符号回退、2026-12-19 GMS 修复）与 `font-module`（2026-12-19 设备来源与紧凑模块），按原始时间线排列；正文保留原文，仅统一标题层级并更新交叉链接。
+
+---
+
+## tools/font-patch 字体修补附属工具
 
 > 本文为本地开发记录，设备序列号与本机绝对路径不写入正文；实施中的产物放在
 > `.agents/works/font-patch/`，一次性文件放 `.agents/works/font-patch/tmp/`。
 
-日期：2026-12-01（主体）、2026-12-03（emoji / 符号回退）
+日期：2026-12-01 15:08（主体）、2026-12-03 18:51（emoji / 符号回退）、2026-12-19 17:19（GMS updatable fonts）
 状态：实现、构建与实机刷入验证完成；字体显示正常。2026-12-03 修复旗帜等
 emoji 被自定义字体遮蔽的问题，单测、构建与实机验证通过。
 目标目录：`tools/font-patch/`
 
-## 1. 目标
+### 1. 目标
 
 新增一个**独立附属工具** `tools/font-patch/`：
 
@@ -21,7 +30,7 @@ emoji 被自定义字体遮蔽的问题，单测、构建与实机验证通过�
 - 可选做 name 表改名（让字体对外自称目标字体），默认关闭；
 - 不硬编码机型、序列号、分区大小或路径，全部先探测再处理。
 
-## 2. 边界：不捆绑进 ota2fastboot
+### 2. 边界：不捆绑进 ota2fastboot
 
 本工具：
 
@@ -37,9 +46,9 @@ emoji 被自定义字体遮蔽的问题，单测、构建与实机验证通过�
 
 如果后续希望工具完全不依赖转换器包，可把这几个只读读取类下沉到 `common/`，但这不是本次范围。
 
-## 3. 已确认的现状与证据
+### 3. 已确认的现状与证据
 
-### 3.1 现有 overrides 契约
+#### 3.1 现有 overrides 契约
 
 - `ota2fastboot/overrides.py` 只接受顶层分区目录：`system`、`system_ext`、`product`、`vendor`、`vendor_dlkm`、`odm`，外加 `remove.txt` / `replace.txt`；顶层出现其他文件会直接报错。
 - 因此工具输出目录里**不能**放 `report.json`、`README.md` 等额外顶层文件；报告写到输出目录之外。
@@ -49,7 +58,7 @@ emoji 被自定义字体遮蔽的问题，单测、构建与实机验证通过�
   - `/system_ext` 同理。
 - overrides 会按源文件 inode 识别硬链接；输出里相同内容的字体应尽量使用硬链接，避免 63 MiB 字体按槽位数量膨胀。
 
-### 3.2 当前 GSI 实测（crDroid VANILLA，已提取到目录树）
+#### 3.2 当前 GSI 实测（crDroid VANILLA，已提取到目录树）
 
 - 字体配置共 3 个：
   - `system/etc/fonts.xml`：161 个 `<family>`，205 个字体引用，2 个文件缺失
@@ -75,7 +84,7 @@ emoji 被自定义字体遮蔽的问题，单测、构建与实机验证通过�
 - 结论：不能照搬“静态字体就删所有轴”或“变量字体就保留所有轴”的二选一，
   必须按**目标字体实际拥有的轴**逐项过滤。
 
-### 3.3 参考模块的有效机制
+#### 3.3 参考模块的有效机制
 
 - `slots.sh`：按设备真实存在的字体文件与配置引用发现槽位，不按固定清单硬铺；
   默认保护 emoji / 符号 / 时钟 / 日韩等高风险槽位；按字体覆盖范围决定范围。
@@ -87,7 +96,7 @@ emoji 被自定义字体遮蔽的问题，单测、构建与实机验证通过�
 - 旧方案 `.agents/works/font/fontpatch.py`：只支持固定 11 个 vivo 文件名，且直接写
   ext4 镜像，不适合本次“产出 overrides”的目标；仅复用其按 `<font>` 元素改写的思路。
 
-## 4. 关键决定
+### 4. 关键决定
 
 | 决定 | 选择 | 理由 |
 | --- | --- | --- |
@@ -102,7 +111,7 @@ emoji 被自定义字体遮蔽的问题，单测、构建与实机验证通过�
 | 输出覆盖 | 非空目录必须 `--force` | 防止误覆盖现有的 `overrides/` |
 | 源修改 | 永不修改源镜像/OTA | 只读探测；OTA 只解到 work 目录 |
 
-## 5. 目录与模块
+### 5. 目录与模块
 
 ```
 tools/font-patch/
@@ -130,7 +139,7 @@ tools/font-patch/
     └── helpers.py             # 合成最小 sfnt/XML/目录树
 ```
 
-## 6. CLI 设计
+### 6. CLI 设计
 
 ```text
 font-patch --font FILE --output DIR
@@ -195,9 +204,9 @@ python3 -m ota2fastboot \
   --output ./out/PD2172F_EX_A_15.3.19.0-crdroid-font
 ```
 
-## 7. 来源适配
+### 7. 来源适配
 
-### 7.1 来源类型探测
+#### 7.1 来源类型探测
 
 按以下顺序判断 `--source`：
 
@@ -208,7 +217,7 @@ python3 -m ota2fastboot \
 5. 目录含 `system.img` + `product.img` 等：raw 分区镜像集合；
 6. 其他：明确报错，列出期望的布局。
 
-### 7.2 统一分区树
+#### 7.2 统一分区树
 
 ```python
 class Tree(Protocol):
@@ -225,7 +234,7 @@ class Tree(Protocol):
 - `ErofsTree`：包装 `ErofsImage`，同上；
 - 所有路径使用 POSIX 风格，禁止 `..` 逃逸。
 
-### 7.3 逻辑分区映射
+#### 7.3 逻辑分区映射
 
 工具内部只使用**逻辑分区 + 逻辑相对路径**：
 
@@ -254,7 +263,7 @@ class Tree(Protocol):
 输出时一律写 `overrides/<逻辑分区>/<逻辑相对路径>`，由 `ota2fastboot` 的
 system-as-root 映射负责落到镜像实际路径。
 
-### 7.4 OTA 提取
+#### 7.4 OTA 提取
 
 - 复用 `ota.parse_op_list()` 读取 `dynamic_partitions_op_list` 的分区大小；
 - 复用 `stream.extract_partition()` 解 `system` / `product` / `system_ext` 到
@@ -263,16 +272,16 @@ system-as-root 映射负责落到镜像实际路径。
 - 只解需要的分区；不带 `--keep-work` 时成功后删除；
 - 源 OTA 目录只读，绝不写入。
 
-### 7.5 GSI 处理
+#### 7.5 GSI 处理
 
 - 复用 `gsi.inspect_gsi()` 判断 sparse / raw / 文件系统；
 - sparse 用 `simg2img` 展开到 `--work-dir`（缺失时明确提示安装）；
 - raw ext4 / EROFS 直接只读打开；
 - 不复制、不修改原 GSI。
 
-## 8. 槽位发现与范围
+### 8. 槽位发现与范围
 
-### 8.1 配置扫描
+#### 8.1 配置扫描
 
 - 对每个逻辑分区的 `etc/` 扫描 `*font*.xml`、`fonts*.xml`；
 - 只解析同时含 `<familyset` 与 `<font>` 的文件；
@@ -282,7 +291,7 @@ system-as-root 映射负责落到镜像实际路径。
   `customizationType`、`fallback`）、每个 `<font>` 的文本文件名、`weight`、
   `style`、`index`、`postScriptName`、`supportedAxes`、`<axis>` 列表。
 
-### 8.2 字体文件定位
+#### 8.2 字体文件定位
 
 对每个 `<font>` 的文件名，按以下顺序查找真实文件：
 
@@ -296,7 +305,7 @@ system-as-root 映射负责落到镜像实际路径。
 - 记录该文件实际所在分区，输出到对应分区；
 - 缺失文件单独统计，不创建。
 
-### 8.3 分类
+#### 8.3 分类
 
 - **保护槽位**（永不替换）：
   - 文件名含 `emoji`、`color emoji`、`symbol`、`symbols`、`math`、`clock`、`digit`；
@@ -312,7 +321,7 @@ system-as-root 映射负责落到镜像实际路径。
 - 同一槽位被多个 family 引用时，按“最高风险优先”归类：保护 > 其他文字 > CJK > 拉丁；
   即只要被保护 family 引用，就保护；只要被其他文字引用且 scope 不含其他文字，就跳过。
 
-### 8.4 范围
+#### 8.4 范围
 
 - `main`：拉丁 + CJK；
 - `latin`：拉丁；
@@ -336,9 +345,9 @@ system-as-root 映射负责落到镜像实际路径。
 | 泰文 | ก |
 | 希伯来 | א |
 
-## 9. 字体处理
+### 9. 字体处理
 
-### 9.1 sfnt / TTC 解析
+#### 9.1 sfnt / TTC 解析
 
 `sfnt.py` 自行解析，不引入第三方依赖：
 
@@ -350,7 +359,7 @@ system-as-root 映射负责落到镜像实际路径。
   重算表校验和与 `head.checksumAdjustment`；
 - 输出错误包含具体原因（截断、表越界、不支持的 cmap 格式等）。
 
-### 9.2 TTC 包装
+#### 9.2 TTC 包装
 
 - 目标槽位是 `.ttc` 时，默认包装：
   - face 数 = 该文件被引用的最大 `index + 1`（无 index 时为 1），上限 64；
@@ -360,7 +369,7 @@ system-as-root 映射负责落到镜像实际路径。
 - `--ttc reference`：直接输出单 face 字体，文件名改为同 stem 的 `.ttf`，
   配置中 `.ttc` 引用同步改写、去掉 `index`，保留 `postScriptName` 之外的属性。
 
-### 9.3 轴处理
+#### 9.3 轴处理
 
 对每个被替换的 `<font>`：
 
@@ -376,7 +385,7 @@ system-as-root 映射负责落到镜像实际路径。
 - 目标不是 TTC 时删除 `index`；
 - 目标 TTC 且已包装时，`index` 小于 face 数则保留，否则删除并警告。
 
-### 9.4 name 克隆（可选）
+#### 9.4 name 克隆（可选）
 
 `--name-clone` 时，对每个目标槽位生成一份独立字体：
 
@@ -394,7 +403,7 @@ system-as-root 映射负责落到镜像实际路径。
 - 开启时报告实际唯一字节数；
 - 默认关闭，文档明确说明。
 
-### 9.5 输出文件
+#### 9.5 输出文件
 
 - 字体文件权限 `0644`，目录 `0755`；
 - 相同字节使用硬链接：先写内容缓存，再 `os.link()` 到各槽位；
@@ -403,7 +412,7 @@ system-as-root 映射负责落到镜像实际路径。
 - 不写 SELinux xattr；由 `ota2fastboot` 的 overrides 按 file_contexts 统一设置，
   实施后用构建结果验证字体标签为 `u:object_r:system_font:s0`。
 
-## 10. XML 修补
+### 10. XML 修补
 
 - 使用 `xml.etree.ElementTree` 解析，保留注释；不使用正则直接改整份文档。
 - 只改写命中槽位的 `<font>` 元素，其他 family、语言、emoji、符号原样保留。
@@ -416,7 +425,7 @@ system-as-root 映射负责落到镜像实际路径。
   - 被替换的文件在输出中存在；
   - 被保护槽位没有被改写。
 
-## 11. 输出目录与报告
+### 11. 输出目录与报告
 
 输出示例（默认 `--scope main`）：
 
@@ -449,7 +458,7 @@ system-as-root 映射负责落到镜像实际路径。
 
 `--json` 输出同一份数据的机器可读版本；`--report FILE` 写到输出目录之外。
 
-## 12. 安全与失败处理
+### 12. 安全与失败处理
 
 - 源只读；不写 OTA、GSI、已解出目录。
 - 输出非空且无 `--force` 时拒绝；`--force` 只覆盖同名文件，不删除未知内容。
@@ -460,9 +469,9 @@ system-as-root 映射负责落到镜像实际路径。
 - 缺少 `simg2img` / `brotli` / `debugfs` 等外部工具时，给出明确安装提示。
 - 任何分区路径、字体路径、大小都来自探测，不写死。
 
-## 13. 测试
+### 13. 测试
 
-### 13.1 单元测试（不依赖设备/网络）
+#### 13.1 单元测试（不依赖设备/网络）
 
 - `sfnt.py`：
   - 合成最小 sfnt：解析表目录、cmap format 4/12、fvar 轴；
@@ -485,7 +494,7 @@ system-as-root 映射负责落到镜像实际路径。
   - 相同字体硬链接共享 inode；
   - XML 自检与越界路径拒绝。
 
-### 13.2 真实样本验证（本机）
+#### 13.2 真实样本验证（本机）
 
 1. GSI 目录树 `.agents/works/gsi-vanilla` + `porsche-none.ttf`：
 
@@ -540,7 +549,7 @@ python3 -m ota2fastboot \
 5. 实机刷入：**先征得同意**；只刷安全脚本；刷后验证默认字体、Settings、
    Chrome/WebView、通知栏、锁屏时钟、emoji、中文/日文/韩文显示。
 
-## 14. 文档与提交
+### 14. 文档与提交
 
 - 新增 `tools/font-patch/README.md`：用法、scope 表、输出结构、TTC / name 克隆说明、
   依赖、限制、示例。
@@ -557,7 +566,7 @@ python3 -m ota2fastboot \
   5. `docs(font-patch): document the standalone font tool`
   6. `docs: archive font patch plan`
 
-## 15. 里程碑 / TODO
+### 15. 里程碑 / TODO
 
 - [x] M1 骨架：`tools/font-patch/` 入口、错误、日志、参数解析、来源探测。
 - [x] M2 sfnt：表目录、cmap、fvar、name、checksum、单 face 提取、TTC 包装。
@@ -570,7 +579,7 @@ python3 -m ota2fastboot \
 - [x] M9 中英文 README、工具 README、计划归档与索引。
 - [x] M10 清理临时解包与验证镜像。
 
-## 16. 风险与未验证
+### 16. 风险与未验证
 
 - **XML 重序列化**：会丢注释格式（保留注释内容）、改变空白；功能不受影响，但需要
   自检 family 数与字体引用。若遇到命名空间或非标准结构，跳过并报告，不硬改。
@@ -590,7 +599,7 @@ python3 -m ota2fastboot \
   保护规则需单独确认。
 - **未验证项**：GMS 身份识别、TTC 在所有应用中的兼容性、name 克隆影响。
 
-## 17. 验收标准
+### 17. 验收标准
 
 - `--dry-run` 能准确列出将替换的槽位与跳过原因；
 - 默认 `main` 不碰 emoji / 符号 / 时钟 / 其他文字；
@@ -603,9 +612,9 @@ python3 -m ota2fastboot \
 - 工具不修改源，不刷机，不进入 `ota2fastboot` 包。
 
 
-## 18. 实施结果（2026-12-01）
+### 18. 实施结果（2026-12-01）
 
-### 18.1 单元测试
+#### 18.1 单元测试
 
 ```text
 python3 -m unittest discover -s tools/font-patch/tests
@@ -616,7 +625,7 @@ Ran 36 tests ... OK
 保护槽位、四种 scope、字形覆盖、include / exclude、主题字体、overrides 结构、
 硬链接、name 克隆、reference 模式、`--force`、符号链接防护、来源探测、CLI。
 
-### 18.2 真实 GSI 目录树
+#### 18.2 真实 GSI 目录树
 
 - 输入：已解出的 crDroid VANILLA GSI 目录树 + 63 MB 可变字体（仅 `wght` 150–700）；
 - 3 个配置文件，357 个槽位，选中 23 个，保护 6 个；
@@ -626,13 +635,13 @@ Ran 36 tests ... OK
 - `fonts.xml` 中被替换槽位的 `wdth` 轴全部移除，静态槽位补 `wght`；
 - 缺失的 2 个源字体（Khmer / 旧 emoji）只报告，不创建。
 
-### 18.3 GSI + OTA 混合来源
+#### 18.3 GSI + OTA 混合来源
 
 - system 取自 GSI，product / system_ext 取自官方 `update-full` OTA；
 - 选中 20 个 system 槽位，输出 22 个文件，120.7 MiB 唯一字节；
 - `ota2fastboot --dry-run` 成功加载 overrides：system 22 files / 2 dirs / 18 hardlinks。
 
-### 18.4 构建与 AVB
+#### 18.4 构建与 AVB
 
 - 用 `--overrides` 生成完整线刷包成功（约 7.0 GiB，36 个刷机项）；
 - 从 `super.img` 解出 `system.img` 后逐项比对：
@@ -644,16 +653,16 @@ Ran 36 tests ... OK
 - SELinux 标签为 `u:object_r:system_file:s0`，与 GSI 源文件及未修改字体一致
   （该 GSI 的字体本身即 `system_file`，不是 `system_font`）。
 
-### 18.5 实机验证
+#### 18.5 实机验证
 
 - 后续混合来源构建（19.4）已实机刷入并进入系统；
 - 18.4 的纯 GSI 构建未单独刷入；
 - 字体显示已确认正常；GMS 身份识别、各应用 TTC 兼容性与 name 克隆的
   实机影响仍未逐项核对。
 
-## 19. 后续修正：混合来源的 product / system_ext
+### 19. 后续修正：混合来源的 product / system_ext
 
-### 19.1 实机结论
+#### 19.1 实机结论
 
 在 crDroid GSI（Android 16）上确认：
 
@@ -669,7 +678,7 @@ Ran 36 tests ... OK
 因此混合来源中，运行时可见的 `product` / `system_ext` 是 GSI 内嵌副本，
 不是 OTA 分区。
 
-### 19.2 工具修正
+#### 19.2 工具修正
 
 `font-patch --ota ... --gsi ...` 现在：
 
@@ -679,7 +688,7 @@ Ran 36 tests ... OK
 - 没有 `skip_mount.cfg` 证据时保持原行为（OTA 优先）；
 - 在 source note 中注明来源。
 
-### 19.3 验证
+#### 19.3 验证
 
 - 单测 43 项通过；
 - 真实 GSI + OTA dry-run：OTA 未被解包，product 槽位改为 GSI 的
@@ -688,7 +697,7 @@ Ran 36 tests ... OK
 - 实际 overrides 26 个文件，120.7 MiB 唯一字节，21 个硬链接；
 - 后续已重新构建完整线刷包并实机刷入，见 19.4。
 
-### 19.4 完整构建与实机刷入
+#### 19.4 完整构建与实机刷入
 
 通过 `dev/build-gsi.sh` 先运行 font-patch 生成 overrides，再执行转换器：
 
@@ -704,9 +713,9 @@ exec "./dev/build-gsi.sh" \
 - 实机刷入成功并进入系统，字体显示正常；
 - `/proc/mounts` 下的 product / system_ext 来源尚未逐项复核。
 
-## 20. 后续修正：旗帜 emoji 被自定义字体遮蔽（2026-12-03）
+### 20. 后续修正：旗帜 emoji 被自定义字体遮蔽（2026-12-03）
 
-### 20.1 现象与根因
+#### 20.1 现象与根因
 
 - 现象：完全跟随系统字体的应用把旗帜显示成两个字母（如 `J P`）；
   输入法 emoji 面板缺少地区旗帜。
@@ -720,7 +729,7 @@ exec "./dev/build-gsi.sh" \
 - 输入法 emoji 面板按系统主字体判断 emoji 可用性；RI 被主字体“支持”但只有
   文本字形，旗帜项被过滤或显示为字母。
 
-### 20.2 修复
+#### 20.2 修复
 
 生成 overrides 时，从自定义字体的 cmap 删除“受保护 emoji / 符号回退字体
 实际提供”的码点：
@@ -741,7 +750,7 @@ exec "./dev/build-gsi.sh" \
   name 克隆也使用过滤后的 face。
 - `cli.py`：计划与 JSON 报告输出去除数量。
 
-### 20.3 验证
+#### 20.3 验证
 
 - 单测 46 项通过；新增合成用例确认 RI 被删除、ASCII 数字保留。
 - 真实字体离线验证：用设备上的 `NotoColorEmoji.ttf`、
@@ -751,7 +760,7 @@ exec "./dev/build-gsi.sh" \
 - 真实 OTA + GSI 构建：识别 6 个保护槽位，计划保留 2121 个回退码点，
   从自定义字体删除 1180 个；生成的 26 个 overrides 文件与旧布局一致。
 
-### 20.4 构建与实机验证
+#### 20.4 构建与实机验证
 
 - [x] 重新生成 `./overrides`（26 个文件）。
 - [x] 用 `.agents/scripts/build-device.sh` 重建完整线刷包，`verify.sh` 通过。
@@ -762,9 +771,9 @@ exec "./dev/build-gsi.sh" \
   字体哈希与 overrides 一致。
 - [x] 通知栏文本与 Fcitx5 emoji 面板均显示彩色地区旗帜，其他 emoji 正常。
 
-## 21. 后续修正：GMS updatable fonts 覆盖自定义字体（2026-12-19）
+### 21. 后续修正：GMS updatable fonts 覆盖自定义字体（2026-12-19）
 
-### 21.1 现象与根因
+#### 21.1 现象与根因
 
 - 现象：构建刷入后系统界面英文、数字和半角符号显示为原字体，中文仍为自定义字体；
   设备上 `/system/fonts`、`/system/product/fonts` 与两份字体配置均与 overrides 一致。
@@ -781,7 +790,7 @@ exec "./dev/build-gsi.sh" \
 - 预装配置来源只有 `/system/etc/font_fallback.xml`（缺该文件时回退
   `/system/etc/fonts.xml`）与 `/product/etc/fonts_customization.xml`。
 
-### 21.2 修复
+#### 21.2 修复
 
 - `sfnt.py`：新增 `head.fontRevision` 读取 / 写入，输出统一设为 `0x7FFFFFFF`
   （16.16 有符号上限），重算表校验和与 standalone sfnt 的 `checkSumAdjustment`；
@@ -802,7 +811,7 @@ exec "./dev/build-gsi.sh" \
 - `tools/font-patch/README.md`：补充 revision 与 GMS updatable fonts 行为、测试
   覆盖与限制。
 
-### 21.3 验证
+#### 21.3 验证
 
 - 单测 65 项通过：覆盖 revision 读写、静态 / filter cmap / TTC / name clone、缺少
   head、非法输入、二进制 manifest 与 APK 探测、隐藏映射生成、family-list 与
@@ -827,7 +836,7 @@ exec "./dev/build-gsi.sh" \
     overrides 一致；
   - 锁屏界面英文 `CMCC`、时间数字与中文均显示自定义字体，英文 / 数字回归。
 
-### 21.4 边界
+#### 21.4 边界
 
 - GMS 后续升级若引入源 APK 中不存在的 PostScript 名，构建期无法预映射，需要重新
   运行工具生成 overrides 并构建。
@@ -835,3 +844,184 @@ exec "./dev/build-gsi.sh" \
   `/data/fonts/config/config.xml` 可留在 userdata 中，其 family 因字体文件被删除
   或 lookup 失败而被跳过，不影响显示。
 - 隐藏 named family 仅用于按 PostScript 名提供预装 revision，不被其他配置引用。
+
+---
+
+## font-patch 设备来源与紧凑字体模块
+
+日期：2026-12-19 18:14 ~ 19:09
+状态：实现、单测与只读真机端到端验证完成。
+目标目录：`tools/font-patch/`
+
+### 目标
+
+- 让 `font-patch` 支持 `--from-device [SERIAL]`，只读读取已连接 Android 设备的字体、
+  字体配置与 updatable 字体信息，并复用既有 planner / patcher 生成 overrides。
+- 通过 `--module-zip FILE` 在设备来源下额外生成 Magisk / KernelSU 通用字体替换模块
+  zip；模块按设备真实物理分区布局排列 `system/...`（或顶层 `product/...`、
+  `system_ext/...`），不触碰 `/data/fonts`，不包含 `service.sh` 或 Xposed。
+- 模块 zip 不再为每个目标字体槽位重复打包字体，只打包：
+  - 修补后的字体配置 `*.xml`；
+  - 唯一一份修补后的字体文件；
+  - 要替换的字体文件清单 `fonts.list`；
+  - 共享脚本 `common.sh`、安装脚本 `customize.sh` 与开机脚本 `post-fs-data.sh`；
+  - `module.prop` 与 `README.md`。
+- 安装时按 `fonts.list` 为所有目标路径创建指向单一字体文件的硬链接。
+- 支持简单更换字体：首次安装记录打包字体的 sha256，重启时在模块挂载前比较；
+  不一致则按清单重新创建全部硬链接并更新记录。
+- `--name-clone` 会为每个目标生成不同 name 表，无法共用单一字体，与
+  `--module-zip` 互斥并在打开设备前报错。
+- 不写死序列号、机型、路径、大小、分段、摘要或 PostScript 名清单；设备属性与 git
+  配置只作探测来源，参数可覆盖。
+- overrides 输出保持原有行为（仍生成所有目标字体文件并尽量硬链接）。
+
+### 实现
+
+#### 设备来源与 ADB 只读层
+
+- `font_patch/device.py`：
+  - `list_adb_devices` / `select_adb_device` 解析 `adb devices -l`，支持显式
+    `SERIAL`、`ANDROID_SERIAL` 和单设备自动选择；多设备、离线、未授权分别报错。
+  - `AdbClient` 只执行只读命令：`getprop`、`cat`、`readlink`、目录 `stat`、
+    `pm path`、`zipinfo -1`、`unzip -p`；不推送、不写设备。
+  - 先探测 `id -u`，再尝试 `su -c 'id -u'`；只有非交互返回 0 才用 `su -c` 包装后续
+    读取，超时或失败时回退普通 shell。设备没有 root 时仍可读取 shell 可读文件。
+  - `DeviceTree` 缓存目录列表、stat 与 readlink，按符号链接解析路径并限制深度；
+    `DeviceInfo` 只保存脱敏属性，不包含序列号。
+- `sources.py` 的 `Source` 与 `open_device_source()`：要求 `system` 分区，按真实
+  物理挂载探测 `/product`、`/system_ext`（顶层真实目录或指向 `/system/product`、
+  `/system/system_ext` 的符号链接）；不存在的可选分区跳过。
+- `updatable.py`：设备来源下先扫描 `etc/permissions` 找到声明 `UPDATE_FONTS` 的包，
+  再通过 `pm path` 定位活动 APK，用设备侧 `zipinfo` / `unzip -p` 只读 `assets/`
+  字体资源并收集 PostScript 名，避免整包拉取 APK。
+
+#### 已有隐藏映射的幂等处理
+
+- `config.py` 将具名 `family-list` 下不带属性的 `<family>` 中带 `postScriptName` 的
+  字体引用标记为 `hidden_mapping`；`plan.py` 在发现槽位和生成决策时跳过它们。
+- `apply_patch()` 对已有隐藏映射保留 `postScriptName`、`weight`、`style`，仅在目标
+  字体改名时同步文件名；全部 updatable 名已覆盖时不追加隐藏 family，出现新缺失名时
+  才按既有逻辑追加带数字后缀的新隐藏 family。
+
+#### 模块 zip
+
+- `font_patch/module.py`：
+  - `plan_module()` 校验 `--from-device` 来源、模块 id、author、目标路径和条目唯一
+    性；id 由 `fontpatch_` 加规范化 `ro.product.device`（回退 model / name）生成，
+    可用 `--module-id` 覆盖；author 取 git remote owner，回退 git `user.name`，可用
+    `--module-author` 覆盖；禁止 `<owner>` 占位符；版本与 versionCode 取自工具版本。
+  - 按设备分区前缀映射逻辑路径：`system/...` -> `system/...`，
+    `product/...`（物理 `/system/product`）-> `system/product/...`，
+    `system_ext/...` -> `system/system_ext/...`；物理顶层 `/product`、`/system_ext`
+    映射为模块顶层 `product/...`、`system_ext/...`。
+  - `plan_module()` 生成单一字体计划、`fonts.list`、`common.sh`、`customize.sh`、
+    `post-fs-data.sh`、模块 `README.md` 与 `module.prop`；有 `.ttc` wrap 槽位时选择
+    face 数最大的 TTC 槽位打包为 `font-patch.ttc`，`--ttc reference` 时打包普通
+    sfnt `font-patch.ttf`。
+  - 模块脚本不再内嵌于 Python 字符串，模板位于 `tools/font-patch/templates/`：
+    `common.sh`、`customize.sh.in`、`post-fs-data.sh.in`；`module.py` 读取模板并替换
+    字体文件名、清单名、sha 记录名与共享脚本名。
+  - `common.sh` 提供共享函数：`sha256_file()` 优先使用 `sha256sum`，回退
+    `/system/bin/sha256sum`；`link_font_targets()` 校验目标路径（拒绝绝对路径、
+    `..`、空段、反斜杠），创建目录，删除旧目标并 `ln` 硬链接；`write_sha_record()`
+    原子写入 `font.sha256`；`read_sha_record()` 读取基线。
+  - `customize.sh` 安装时创建全部硬链接，并把打包字体 sha256 原子写入
+    `font.sha256`（不在 zip 内，安装时生成）；`sha256sum` 缺失时只警告并跳过记录。
+  - `post-fs-data.sh` 用 `$0` 推导或 `MODDIR` 定位模块目录，比较打包字体与
+    `font.sha256`；不一致或记录缺失时重建全部目标硬链接并更新记录；字体、清单或
+    共享脚本缺失、哈希不可用时直接退出 0，不阻塞开机。
+  - `check_module_target()` 要求 zip 路径在 `--output` 之外、非符号链接、非目录，
+    已存在时只有 `--force` 才允许覆盖；`--dry-run` 不写 zip。
+  - `write_module()` 校验 overrides 文件与写出报告一致，流式写入 zip（固定时间戳、
+    脚本权限 0755、其余 0644），写后核对条目集合、`module.prop` / `README.md` /
+    `common.sh` / `customize.sh` / `post-fs-data.sh` / `fonts.list` 字节、文件大小、
+    CRC 与摘要，并用同目录临时文件原子替换目标。
+- `font_patch/cli.py`：
+  - 新增 `--from-device`、`--module-zip`、`--module-id`、`--module-author`，校验
+    来源互斥、依赖关系、报告与模块路径冲突；`--module-zip` 与 `--name-clone` 在打开
+    设备前互斥报错；dry-run 与计划文本输出单一字体、目标数与模块文件数。
+  - JSON 报告增加 `source.device` 与 `module` 字段；`--json` 模式下日志改走 stderr，
+    保证 stdout 为纯 JSON。
+- 文档同步更新 `tools/font-patch/README.md` 与模块内 README；目录页只保留入口与
+  用途，不展开模块细节。
+
+### 可行性评估
+
+- **启动脚本时机**：Magisk 在 `post-fs-data` 阶段先执行模块 `post-fs-data.sh`，再
+  magic mount 模块文件；KernelSU 的 `post-fs-data` 顺序是常规模块
+  `post-fs-data.sh` 在 `metamount.sh` 挂载所有模块之前。因此在该脚本中重建模块
+  目录内的硬链接，后续挂载会使用新字体，且避免在模块已挂载后改文件。
+- **哈希成本与可用性**：只读探测设备存在 `/system/bin/sha256sum`；对设备上约
+  63 MB 的字体计算一次约几十毫秒。`post-fs-data.sh` 只在开机时哈希一份字体，
+  sha256 与记录一致时直接退出；不一致才重建 23 个硬链接，开销可接受。
+- **容错**：脚本找不到 `sha256sum`、字体、清单或共享脚本时直接退出 0，不阻塞
+  开机；硬链接失败不更新记录，下次开机重试。安装脚本在 `sha256sum` 缺失时只警告
+  并跳过记录，首次开机仍可补建记录。
+- **边界**：`/data` 文件系统需支持硬链接；替换字体需与原字体格式 / TTC face 数
+  兼容（配置中保留 `index` 时单 face 字体会导致多 face 槽位异常）；不提供运行期
+  UI 或 `service.sh`；替换字体的实际开机挂载效果需用户安装模块后确认。
+
+### 验证
+
+#### 单测
+
+- 新增 `tools/font-patch/tests/test_device_module.py`，覆盖：
+  - 设备属性解析、设备选择（显式 serial / `ANDROID_SERIAL` / 多设备 / 离线 / 无设备）；
+  - root 探测成功、失败与超时回退；只读错误映射与符号链接循环拒绝；
+  - `DeviceTree` 缓存与符号链接解析；设备分区物理前缀探测；
+  - 设备侧 `pm path` + APK 字体资源探测与缺失 APK 警告；
+  - 已有隐藏映射识别、改名跟随、重复修补幂等与后缀新 family；
+  - 模块元数据 / 路径映射 / id 与 author 派生、非法输入、zip 结构 / CRC / 哈希 /
+    覆盖策略、overrides 被篡改检测；
+  - 单字体模块 zip、`common.sh` / `customize.sh` / `post-fs-data.sh` 模板渲染与
+    脚本权限、`fonts.list` 与安装时硬链接模拟、`font.sha256` 记录与
+    `post-fs-data.sh` 开机校验/换字体重建硬链接模拟；
+  - `--ttc reference` 只打包一份普通 sfnt；`--name-clone` 与 `--module-zip` 在设备
+    打开前互斥报错；
+  - CLI 互斥与依赖校验、dry-run 不写 overrides / zip、JSON 与报告不含序列号。
+- `test_font_patch.py` 保持原有测试；font-patch 测试共 93 项通过。
+- 仓库其他测试：根 `tests/` 33 项、`tools/gsi-adapt/tests` 62 项、
+  `tools/boot-patch/tests` 16 项、`tools/ota-sync/tests` 35 项、
+  `tools/recovery-patch/tests` 17 项均通过。
+
+#### 真机只读端到端
+
+- 对已连接设备执行只读 `--dry-run --json --report`：设备识别为 I2022 (2022)，
+  Android 17 (SDK 37)，物理分区映射为 `system=system`、
+  `product=system/product`、`system_ext=system/system_ext`；357 个槽位中选中 23 个、
+  保护 6 个；3 个字体配置解析正常；探测到 13 个 updatable PostScript 名。
+- 设备已有隐藏映射被识别为 11 个引用，其余 updatable 名已在其他生效配置中出现，
+  因此未追加新的隐藏 family；dry-run 未写 overrides 或 zip。
+- 执行完整本地生成（输出位于任务临时目录，验证后清理）：
+  - overrides 共 26 个文件（23 个字体 + 3 个 XML），唯一内容 120.8 MiB、表观
+    1.4 GiB、21 个硬链接；顶层只有 `product/` 与 `system/`。
+  - 模块 zip 共 10 个条目（`module.prop`、`README.md`、`common.sh`、
+    `customize.sh`、`post-fs-data.sh`、`fonts.list`、`font-patch.ttc`、3 个 XML），
+    27,439,538 字节；仅一份字体文件 `font-patch.ttc`（63,324,620 字节、4 faces、
+    `head.fontRevision=0x7FFFFFFF`）；`fonts.list` 23 行；`module.prop` 为
+    `id=fontpatch_2022`、`name=Font Patch: 保时捷 (I2022)`、`version=0.1.0`、
+    `versionCode=100`、`author=Bubble-droid`；11 个已有隐藏映射完整保留。
+  - zip `testzip()` 通过，报告中的每个条目 sha256 与 zip 一致，脚本权限均为
+    `0755`；报告与 zip 中均不含设备序列号，不含 `service.sh`。
+  - 本地解压模块并模拟安装：`customize.sh` 加载 `common.sh`，创建 23 个硬链接并
+    写入正确 `font.sha256`；`post-fs-data.sh` 在字体未变时保持硬链接不动；用新字体
+    替换 `font-patch.ttc` 并删除一个目标后，脚本重建全部 23 个目标硬链接到新
+    inode / 新内容并更新 `font.sha256`。
+  - 设备侧仅执行只读命令；未安装模块、未重启、未刷机、未修改设备或
+    `/data/fonts`。
+- 设备上 `fonts.xml` 原有两条缺失字体引用（`NotoSerifKhmer-Regular.otf`、
+  `NotoColorEmojiLegacy.ttf`）按既有行为产生警告，不影响生成。
+
+### 结论与边界
+
+- 设备来源与模块 zip 已实现并完成单测与只读真机验证；早期按槽位打包的模块约
+  602 MiB，紧凑模块降至约 27 MiB，压缩体积主要由一份字体决定，不随槽位数线性
+  增长；overrides 仍保留所有目标字体文件并尽量硬链接。
+- 模块脚本模板位于 `tools/font-patch/templates/`，共享逻辑集中在 `common.sh`，
+  模块 zip 内的两个入口脚本只负责安装时硬链接/记录与开机校验/重建。
+- 开机校验与换字体依赖 Magisk / KernelSU 的 `post-fs-data.sh` 执行时机、设备
+  `sha256sum` 与 `/data` 硬链接支持；脚本失败时退出 0，不影响开机。
+- 替换字体需保持与原生成字体兼容的格式和 face 数；换 ROM、重新分区或 GMS 字体
+  更新后仍需重新连接设备生成模块。
+- 范围边界：不安装模块、不重启、不刷机、不修改设备或 `/data/fonts`；模块挂载与
+  字体生效由 Magisk / KernelSU 在用户安装后负责。

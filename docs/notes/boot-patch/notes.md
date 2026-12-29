@@ -1,5 +1,7 @@
 # boot-patch 与 `ota2fastboot --boot`
 
+日期：2026-12-10 16:23 ~ 16:58
+
 ## 目标
 
 在现有 iQOO 9 Pro（PD2172F）GSI 工具链中：

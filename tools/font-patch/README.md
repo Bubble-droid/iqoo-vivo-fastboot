@@ -439,5 +439,4 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - 单一模块字体为 TTC 包装时，普通 `.ttf` 目标路径会指向 TTC 内容（face 0），实际
   挂载效果需在目标设备确认；不接受该做法时可用 `--ttc reference` 生成普通 sfnt。
 - TTC 包装、name 克隆和轴钳制效果需在目标设备上确认；实现与验证记录见
-  [font-patch 开发记录](../../docs/notes/font-patch/notes.md) 与
-  [设备来源与模块开发记录](../../docs/notes/font-module/notes.md)。
+  [font-patch 开发记录](../../docs/notes/font-patch/notes.md)。

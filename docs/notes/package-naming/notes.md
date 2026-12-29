@@ -1,5 +1,7 @@
 # 包名规范化、按功能拆 overlay 与本地密钥重建
 
+日期：2026-12-18 19:52 ~ 20:20
+
 ## 目标
 
 1. gsi-adapt 的 overlay APK 按功能分离，包名采用 `io.github.<owner>.<project>.overlay.<feature>.<model>`。
