@@ -34,6 +34,7 @@ set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
+HELPER_DIR="$ROOT_DIR/dev/helper/prepare-inputs"
 
 say() { printf '%s\n' "$*"; }
 die() {
@@ -281,17 +282,7 @@ trap cleanup EXIT
 
 # Print "ext4" or "erofs" for an image file.
 image_fs() {
-  python3 - "$1" <<'PY'
-import struct, sys
-with open(sys.argv[1], "rb") as handle:
-    head = handle.read(4096)
-if len(head) >= 1082 and struct.unpack_from("<H", head, 1080)[0] == 0xEF53:
-    print("ext4")
-elif len(head) >= 1028 and struct.unpack_from("<I", head, 1024)[0] == 0xE0F5E1E2:
-    print("erofs")
-else:
-    print("unknown")
-PY
+  python3 "$HELPER_DIR/image_fs.py" "$1"
 }
 
 extract_from_image() {
@@ -358,23 +349,7 @@ ensure_vendor_image() {
   make_work_dir
   say "vendor: assembling from the OTA (1.6 GiB, once)"
   VENDOR_IMAGE="$(scratch vendor.img)"
-  PYTHONPATH="$ROOT_DIR" python3 - "$OTA_PATH" "$VENDOR_IMAGE" <<'PY'
-import sys
-from pathlib import Path
-
-from ota2fastboot.log import Log
-from ota2fastboot.stream import extract_partition
-
-ota = Path(sys.argv[1])
-out = Path(sys.argv[2])
-extract_partition(
-    "vendor",
-    ota / "vendor.transfer.list",
-    out,
-    0,
-    Log(out.with_suffix(".log")),
-)
-PY
+  PYTHONPATH="$ROOT_DIR" python3 "$HELPER_DIR/extract_vendor.py" "$OTA_PATH" "$VENDOR_IMAGE"
 }
 
 fetch_haptic() {
@@ -430,126 +405,14 @@ synth_props() {
   fi
   extract_boot_hardware "$hardware"
 
-  python3 - "$vendor_prop" "$gsi_prop" "$hardware" "$output" <<'PY'
-import sys
-
-vendor_path, gsi_path, hardware_path, out_path = sys.argv[1:5]
-
-
-def parse(path):
-    values = {}
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError:
-        return values
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip()
-    return values
-
-
-vendor = parse(vendor_path)
-gsi = parse(gsi_path)
-
-values = {}
-for key in (
-    "ro.board.platform",
-    "ro.vndk.version",
-    "ro.vendor.build.fingerprint",
-    "ro.product.vendor.device",
-    "ro.product.vendor.model",
-    "ro.product.vendor.name",
-):
-    if key in vendor:
-        values[key] = vendor[key]
-
-# On a Treble device the system properties mirror the vendor ones.
-for source, target in (
-    ("ro.product.vendor.device", "ro.product.device"),
-    ("ro.product.vendor.model", "ro.product.model"),
-    ("ro.product.vendor.name", "ro.product.name"),
-):
-    if source in values:
-        values[target] = values[source]
-
-try:
-    with open(hardware_path, encoding="utf-8", errors="replace") as handle:
-        hardware = handle.read().strip()
-except OSError:
-    hardware = ""
-if hardware:
-    values["ro.boot.hardware"] = hardware
-
-for key in (
-    "ro.build.version.release",
-    "ro.build.version.sdk",
-    "ro.crdroid.version",
-    "ro.crdroid.build.version",
-):
-    if key in gsi:
-        values[key] = gsi[key]
-
-with open(out_path, "w", encoding="utf-8") as dst:
-    for key in sorted(values):
-        dst.write(f"[{key}]: [{values[key]}]\n")
-PY
+  python3 "$HELPER_DIR/synth_props.py" "$vendor_prop" "$gsi_prop" "$hardware" "$output"
 }
 
 # Replace values that identify one physical device, so a snapshot captured from
 # a phone can be shared. Everything the profiles match on is kept.
 sanitize_props() {
   local source="$1" output="$2"
-  python3 - "$source" "$output" <<'PY'
-import re
-import subprocess
-import sys
-
-SENSITIVE = {
-    "ro.boot.serialno",
-    "ro.serialno",
-    "ro.build.uuid",
-    "ro.product.build.uuid",
-    "ro.system.build.uuid",
-    "ro.system_ext.build.uuid",
-    "ro.vendor.build.uuid",
-    "ro.odm.build.uuid",
-    "ro.boot.vbmeta.device",
-    "ro.boot.vbmeta.digest",
-    "gsm.sim.operator.alpha",
-    "gsm.sim.operator.numeric",
-    "gsm.sim.operator.iso-country",
-    "gsm.sim.state",
-}
-
-line_re = re.compile(r"^\[(?P<key>[^\]]+)\]:\s*\[(?P<value>.*)\]\s*$")
-
-if sys.argv[1] == "adb":
-    result = subprocess.run(
-        ["adb", "shell", "getprop"], capture_output=True, text=True
-    )
-    if result.returncode != 0:
-        sys.stderr.write(result.stderr)
-        sys.exit(result.returncode)
-    text = result.stdout
-else:
-    with open(sys.argv[1], encoding="utf-8", errors="replace") as src:
-        text = src.read()
-
-out = []
-for line in text.splitlines():
-    match = line_re.match(line)
-    if match and match.group("key") in SENSITIVE:
-        out.append(f"[{match.group('key')}]: []")
-    else:
-        out.append(line)
-
-with open(sys.argv[2], "w", encoding="utf-8") as dst:
-    dst.write("\n".join(out) + "\n")
-PY
+  python3 "$HELPER_DIR/sanitize_props.py" "$source" "$output"
 }
 
 fetch_device_props() {
@@ -660,93 +523,7 @@ release_download() {
   need python3
   [[ -n "$repo" ]] ||
     die "gh not found and no GitHub repository configured (set RELEASE_REPO=owner/repo)"
-  python3 - "$repo" "$tag" "$pattern" "$dir" <<'PY'
-import fnmatch
-import http.client
-import json
-import os
-import sys
-import urllib.error
-import urllib.parse
-import urllib.request
-
-repo, tag, pattern, dest_dir = sys.argv[1:5]
-server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
-api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
-headers = {"User-Agent": "prepare-inputs"}
-token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-if token:
-    headers["Authorization"] = f"Bearer {token}"
-NET_ERRORS = (
-    urllib.error.HTTPError,
-    urllib.error.URLError,
-    OSError,
-    http.client.HTTPException,
-)
-LOOKUP_ERRORS = NET_ERRORS + (ValueError,)
-
-
-def open_url(url, extra_headers=None):
-    request_headers = dict(headers)
-    if extra_headers:
-        request_headers.update(extra_headers)
-    request = urllib.request.Request(url, headers=request_headers)
-    return urllib.request.urlopen(request, timeout=60)
-
-
-def download(url, name):
-    if name in ("", ".", "..") or "/" in name or "\\" in name:
-        raise SystemExit(f"unsafe release asset name: {name!r}")
-    target = os.path.join(dest_dir, name)
-    print(f"  downloading {name}", flush=True)
-    with open_url(url) as response, open(target, "wb") as out:
-        expected = response.headers.get("Content-Length")
-        total = 0
-        while True:
-            chunk = response.read(1 << 20)
-            if not chunk:
-                break
-            out.write(chunk)
-            total += len(chunk)
-    if expected is not None and int(expected) != total:
-        raise SystemExit(
-            f"short download for {name}: got {total} bytes, expected {expected}"
-        )
-
-
-def asset_url(name):
-    quoted_tag = urllib.parse.quote(tag, safe="")
-    quoted_name = urllib.parse.quote(name, safe="")
-    return f"{server_url}/{repo}/releases/download/{quoted_tag}/{quoted_name}"
-
-
-if any(char in pattern for char in "*?["):
-    api = f"{api_url}/repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
-    try:
-        with open_url(api, {"Accept": "application/vnd.github+json"}) as response:
-            release = json.load(response)
-    except LOOKUP_ERRORS as exc:
-        raise SystemExit(f"release lookup failed: {api}: {exc}")
-    assets = [
-        asset
-        for asset in release.get("assets", [])
-        if fnmatch.fnmatchcase(asset.get("name", ""), pattern)
-    ]
-    if not assets:
-        raise SystemExit(f"no assets matched {pattern} in release {tag} ({repo})")
-    try:
-        for asset in assets:
-            name = asset["name"]
-            download(asset.get("browser_download_url") or asset_url(name), name)
-    except NET_ERRORS as exc:
-        raise SystemExit(f"download failed: {exc}")
-else:
-    url = asset_url(pattern)
-    try:
-        download(url, pattern)
-    except NET_ERRORS as exc:
-        raise SystemExit(f"download failed: {url}: {exc}")
-PY
+  python3 "$HELPER_DIR/release_download.py" "$repo" "$tag" "$pattern" "$dir"
 }
 
 # Download the single archive into the scratch directory, verify its digest,
@@ -844,41 +621,7 @@ ota_ready() {
 
 extract_ota_zip() {
   local archive="$1" dest="$2"
-  python3 - "$archive" "$dest" <<'PY'
-import os
-import shutil
-import stat
-import sys
-import zipfile
-
-archive, dest = sys.argv[1], sys.argv[2]
-root = os.path.realpath(dest)
-os.makedirs(root, exist_ok=True)
-extracted = 0
-with zipfile.ZipFile(archive) as bundle:
-    for info in bundle.infolist():
-        name = info.filename
-        parts = [part for part in name.split("/") if part]
-        if not parts or name.startswith("/") or any(part in (".", "..") for part in parts):
-            raise SystemExit(f"unsafe member in {archive}: {name!r}")
-        target = os.path.realpath(os.path.join(root, *parts))
-        if os.path.commonpath([root, target]) != root:
-            raise SystemExit(f"member escapes extraction root: {name!r}")
-        mode = (info.external_attr >> 16) & 0xFFFF
-        if name.endswith("/") or stat.S_ISDIR(mode):
-            os.makedirs(target, exist_ok=True)
-            continue
-        if stat.S_ISLNK(mode):
-            raise SystemExit(f"symlink not supported in OTA archive: {name!r}")
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with bundle.open(info) as src, open(target, "wb") as dst:
-            shutil.copyfileobj(src, dst, 1 << 20)
-        if mode:
-            os.chmod(target, stat.S_IMODE(mode))
-        extracted += 1
-if not extracted:
-    raise SystemExit(f"empty archive: {archive}")
-PY
+  python3 "$HELPER_DIR/extract_ota_zip.py" "$archive" "$dest"
 }
 
 fetch_firmware() {

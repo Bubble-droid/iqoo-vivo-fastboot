@@ -140,6 +140,9 @@ release 镜像布局见 [releases/README.md](../releases/README.md)。
 `GITHUB_API_URL` 可指向 GitHub Enterprise 或镜像。临时文件在
 `build/tmp/prepare-inputs/`，退出即删。资产摘要与来源见
 `releases/build-inputs/notes.md` 与 `releases/firmware-pd2172f-a15/notes.md`。
+内嵌的 Python 步骤拆为 `dev/helper/prepare-inputs/` 下的独立脚本（镜像文件系统探测、
+vendor 组装、属性合成与脱敏、release 下载、OTA zip 解压），由
+`prepare-inputs.sh` 通过 `python3` 调用。
 
 ## dev/generate-keys.sh
 
