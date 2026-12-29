@@ -459,3 +459,128 @@ PackageManager 注册。
   GSI 默认值与 `system` 内配置决定。
 - `apksigner` 缺失时签名相关检查跳过并告警。
 - 未验证清理后实机的显示、Wi-Fi、网络连接与长期稳定性。
+
+## 9. GSI 构建删除未挂载的 OEM 分区并自动跳过修复（2026-12-29）
+
+日期：2026-12-29
+状态：实现、单元测试、脚本静态/函数检查与真实 OTA + GSI 构建验证完成；
+实机刷入不在本次范围，未操作设备。
+说明：本节修正第 2 节“始终保留 `oem`”的行为，其余清理与缩容机制沿用第 7、8 节。
+
+### 9.1 目标与 TODO
+
+- `--gsi` 构建按 `skip_mount.cfg` 删除未挂载的 `oem` 逻辑分区，不再为
+  `repair_oem` 单独保留。
+- 构建时在 `package.env` 记录 `OEM_IN_SUPER`，刷机脚本在 OEM 分区不存在时
+  自动跳过 OEM 修复；同时在 fastbootd 中检查 `oem` 分区是否存在作为兜底。
+- 兼容旧包（无 `OEM_IN_SUPER` 字段时按存在处理）与非 GSI /
+  `--keep-skipped-partitions`。
+
+TODO：
+
+- [x] 修改 `_drop_skipped` 删除 oem 特例并更新单测
+- [x] `package.env` 增加 `OEM_IN_SUPER` 并更新 `package.py` / `builder.py`
+- [x] 更新 bash / PowerShell 刷机与 fix-oem 脚本自动跳过
+- [x] 更新报告、包 README、用户文档
+- [x] 单元测试、脚本语法检查、真实构建验证
+- [x] 归档开发记录并本地提交
+
+### 9.2 背景与问题
+
+第 2 节曾因为 `repair_oem` 要执行 `fastboot flash oem` 而始终保留 `oem`。
+实际上 OTA 的 `oem/dynamic_partitions_op_list_<variant>` 把 `oem` 作为
+`super` 内的逻辑分区创建（本样本 `921600` 字节），`skip_mount.cfg` 又声明
+运行时不挂载 `/oem`；保留它只是为了刷机脚本写入，白白占用 `super` 空间。
+
+`vbmeta_oem` 是独立物理分区，不是 `super` 内的逻辑分区；构建不改写其内容，
+顶层 `vbmeta` 的 chain 仍保留原厂公钥，因此跳过 `vbmeta_oem` 刷写不会破坏
+AVB 链。
+
+### 9.3 最终行为
+
+- `--gsi` 构建按 `skip_mount.cfg` 删除 `oem`，与 `product`、`system_ext`
+  一致；释放的空间留作 `super` 空闲。
+- 非 GSI 构建、`--keep-skipped-partitions`、`--oem none` 行为保持：
+  前两者保留 `oem`，后者本来就不创建 `oem`。
+- `package.env` 新增 `OEM_IN_SUPER=0/1`，由构建时 `plan.sizes` 是否包含
+  `oem` 决定。旧包没有该字段时脚本默认按 `1` 处理。
+- bash `repair_oem` 与 PowerShell `Repair-Oem`：
+  - `OEM_IN_SUPER != 1` 时在确认与刷写前直接提示并返回 0；
+  - 旧包（默认 `1`）在刷完 `vbmeta_oem` 并 `reboot fastboot` 进入 fastbootd
+    后，用 `fastboot getvar partition-size:oem` 检测逻辑分区；不存在则提示并
+    跳过 `oem` 镜像刷写，避免 `fastboot flash oem` 失败停在 fastbootd。
+- `fix-oem` 手动工具：包内 `super` 不含 `oem` 时入口直接提示并退出 0；
+  旧包进入 fastbootd 后同样检测 `oem` 分区是否存在。
+- `partition_exists` / `Test-PartitionExists` 只把非零的十六进制或十进制
+  `partition-size:<name>:` 输出视为存在；`FAILED` 或 `0x0` 视为不存在。
+
+### 9.4 实现
+
+- `ota2fastboot/builder.py`：`_drop_skipped()` 移除 `oem` 特例；
+  `install_scripts()` 传入 `oem_in_super = plan.oem_name != "none" and
+  "oem" in plan.sizes`。
+- `ota2fastboot/package.py`：`write_package_env()` 增加 `oem_in_super` 参数，
+  写出 `OEM_IN_SUPER`。
+- `ota2fastboot/report.py`：
+  - 包 README 与 BUILD.md 在 `oem` 被删除时说明自动跳过 OEM 修复，
+    不再展示 `fix-oem` 更换制式命令；
+  - 顺带修正中文包 README 中“释放空间分配给 system”的旧文案为“留作 super
+    空闲空间”，与 `_drop_skipped` 和 BUILD.md 一致。
+- `scripts/bash/common.sh`：默认 `OEM_IN_SUPER=1`，新增 `partition_exists()`，
+  `repair_oem()` 增加包元数据判断与运行时检测。
+- `scripts/bash/fix-oem.sh`：入口按 `OEM_IN_SUPER` 跳过；刷写 `oem` 前检测
+  分区存在性。
+- `scripts/windows/common.ps1`、`scripts/windows/fix-oem.ps1`：对应的
+  `$script:OemInSuper`、`Test-PartitionExists` 与跳过逻辑。
+- `tests/test_super_skip.py`：`oem` 删除断言、`OEM_IN_SUPER` 写出测试、
+  README 在 `oem` 保留/删除两种情况的文案测试。
+- `docs/guide/{zh,en}/{features,scope,usage}.md`：更新 `oem` 删除与自动跳过
+  说明；`--keep-skipped-partitions` 明确包含 `oem`。
+
+### 9.5 验证
+
+#### 9.5.1 单元测试与静态检查
+
+- `python3 -m compileall -q ota2fastboot common tests` 通过。
+- `python3 -m unittest discover -s tests`：66 项全部通过。
+- `bash -n` 检查全部 bash 脚本通过；`shellcheck -x` 仅剩既有告警，新增代码
+  无告警。
+- 临时下载便携 PowerShell 7.7.1 到 `.agents/references/powershell/`，用
+  `[System.Management.Automation.Language.Parser]::ParseFile` 解析全部 7 个
+  `scripts/windows/*.ps1`，全部通过。
+- 用 mock 的 `fb` / fake `fastboot` 测试 bash 与 PowerShell 的
+  `partition_exists` / `Test-PartitionExists`：存在（十六进制/十进制）为真，
+  `FAILED` 与 `0x0` 为假。
+- mock `repair_oem` 验证：`OEM_IN_SUPER=0` 不刷写直接返回；旧包模式在
+  `oem` 不存在时只刷 `vbmeta_oem`、重启 fastbootd 后跳过 `oem`；存在时刷写
+  两个镜像。
+- PowerShell `Read-PackageEnv` 读取 `OEM_IN_SUPER=0` 为假，`Repair-Oem`
+  输出跳过提示且不调用 fastboot。
+- `git diff --check` 通过。
+
+#### 9.5.2 真实 OTA + GSI 构建
+
+样本：`PD2172F_EX_A_15.3.19.0.W30.V000L1` +
+`crDroid-13.1-GSI_treble_arm64-ab-VANILLA-20261202.img`，默认清理开启，
+`--avb-key` 使用本机密钥。
+
+- 构建退出码 0；日志记录 `skip_mount.cfg: /oem, /product, /system_ext` 与
+  `dropping partitions ... /oem (900.0 KiB), /product (1.4 GiB), /system_ext
+  (285.2 MiB)`，不再出现 `keeping /oem in super`。
+- `meta/build.json`：`super_partitions` 为 `odm`、`system`、`vendor`、
+  `vendor_dlkm`、`vgc`；`gsi_skipped_partitions` 包含 `oem: 921600`。
+- 包内 `package.env`：`OEM_IN_SUPER=0`。
+- `meta/BUILD.md` 写明 `in super: no` 与自动跳过；包内 `README.md` 写明
+  `oem` 未写入 `super`、不提供 OEM 制式更换，不再展示 `fix-oem` 命令。
+- 包内 `verify.sh` 通过（53 个文件）；包内全部 `.sh` 通过 `bash -n`。
+- 包内 `./fix-oem.sh --list` 输出包不含 `oem`、OEM 修复不可用并退出 0，
+  未访问设备。
+
+### 9.6 风险与限制
+
+- 实机刷入与首次开机未在本次执行；实机刷入前仍需按约定先征得用户同意。
+- 旧包（无 `OEM_IN_SUPER`）在设备缺少 `oem` 时仍会先刷 `vbmeta_oem` 并重启
+  fastbootd，再检测并跳过 `oem`；新包会提前跳过，不产生这次额外重启。
+- `fix-oem` 在包不含 `oem` 时直接退出，包内仍保留构建时打包的 OEM 镜像文件。
+- Windows 脚本通过 PowerShell 解析器与函数级 mock 验证，未在 Windows 主机上
+  实机执行。

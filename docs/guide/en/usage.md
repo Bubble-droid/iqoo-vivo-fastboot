@@ -137,7 +137,7 @@ After modifying an image (for example, patching `boot.img` with Magisk or Kernel
 
 The script reads the partition name, size, salt, hash algorithm and signing algorithm from the existing footer, recomputes the hash or dm-verity hashtree, and signs it again with your private key. The key is not packaged: pass `--key`, set `AVB_KEY`, or place `avb.pem` next to the script. `boot`, `dtbo` and `vendor_boot` are hash-footer images; `vbmeta*` is re-signed in place; logical partition images extracted from `super` get a new hashtree and require a `vbmeta_system` rebuild with `ota2fastboot`. The top-level `vbmeta` chain stores public keys, not digests, so it does not need rebuilding when the same key is used.
 
-The safe flash writes `boot`, `dtbo`, `vendor_boot`, `recovery`, `vm-bootsys`, `vbmeta*`, `super` and repairs the OEM identity. Fastboot remains reachable, so an older package can be flashed back if it fails. The full flash also writes `xbl`, `abl`, `tz`, `hyp`, `storage` and the rest of the bootloader chain; an interrupted bootloader write may be unrecoverable without EDL.
+The safe flash writes `boot`, `dtbo`, `vendor_boot`, `recovery`, `vm-bootsys`, `vbmeta*`, `super` and repairs the OEM identity when the package `super` includes the `oem` partition (skipped automatically otherwise). Fastboot remains reachable, so an older package can be flashed back if it fails. The full flash also writes `xbl`, `abl`, `tz`, `hyp`, `storage` and the rest of the bootloader chain; an interrupted bootloader write may be unrecoverable without EDL.
 
 `flash-safe.sh` / `flash-safe.cmd` is the old name and remains as a compatibility alias.
 
@@ -179,7 +179,7 @@ By default only the OEM variant used in `super` is packaged. Add `--all-oem` at 
 | `--vgc NAME\|auto\|none` | VGC variant placed in `super`. Default `auto`: uses the `--probe-device` identity, otherwise `V000` |
 | `--device-size SIZE` | Device `super` partition size. Default `15032385536` (14 GiB, iQOO 9 / 9 Pro); `--probe-device` uses the phone value |
 | `--gsi PATH` | Replace `system` with a GSI: `PATH` is a `system.img` or a directory containing it. Sparse images are expanded, the logical `system` partition grows when needed, and the hashtree / AVB chain is re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
-| `--keep-skipped-partitions` | With `--gsi`: keep OTA logical partitions that `skip_mount.cfg` says not to mount instead of dropping them |
+| `--keep-skipped-partitions` | With `--gsi`: keep OTA logical partitions (including `oem`) that `skip_mount.cfg` says not to mount instead of dropping them |
 | `--keep-stock-files` | With `--gsi`: disable automatic cleanup of stock files (stale ART artifacts, stock overlays, unusable or helper-only stock APKs) in still-mounted OTA partitions; enabled by default |
 | `--recovery IMG` | Replace the physical `recovery` partition with `IMG`: a recovery image or a directory containing `recovery.img`. Sparse images are expanded, the image is checked against the OTA recovery partition size, and its AVB hash footer is recomputed and re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |
 | `--boot IMG` | Replace the physical `boot` partition with `IMG`: a boot image or a directory containing `boot.img`. The image is checked against the OTA boot partition size, and its AVB hash footer is recomputed and re-signed; requires `--avb-key` and cannot be combined with `--keep-avb` |

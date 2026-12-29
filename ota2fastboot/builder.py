@@ -210,12 +210,6 @@ def _drop_skipped(
     for name in sorted(set(skipped)):
         if name == "system" or name not in sizes:
             continue
-        if name == "oem":
-            # repair_oem flashes the OEM identity into the logical oem
-            # partition after super is written.  Keep it in super so that
-            # partition still exists in fastbootd.
-            log("  keeping /oem in super: the OEM repair step flashes it")
-            continue
         dropped[name] = sizes.pop(name)
         groups.pop(name, None)
     if not dropped:
@@ -623,6 +617,7 @@ def install_scripts(
         props,
         "|".join(models),
         plan.oem_name,
+        plan.oem_name != "none" and "oem" in plan.sizes,
         avb_stripped,
         plan.device_size,
         plan.device_size_source,

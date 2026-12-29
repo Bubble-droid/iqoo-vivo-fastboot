@@ -137,7 +137,7 @@ build/out/fastboot/<OTA 名称>-fastboot/
 
 脚本从现有 footer 读取分区名、大小、salt、哈希算法和签名算法，重算 hash / dm-verity hashtree，再用你的私钥签名。私钥不在包内：用 `--key` 指定，或设置 `AVB_KEY`，或把 `avb.pem` 放在脚本旁。`boot`、`dtbo`、`vendor_boot` 是 hash footer；`vbmeta*` 原地重签；从 `super` 拆出的逻辑分区会重算 hashtree，之后需用 `ota2fastboot` 重建 `vbmeta_system`。顶层 `vbmeta` 的 chain 只存公钥，不存镜像摘要，同一把 key 重签无需重建。
 
-安全线刷会写入 `boot`、`dtbo`、`vendor_boot`、`recovery`、`vm-bootsys`、`vbmeta*`、`super`，并在最后修复 OEM 身份，风险低：失败后仍可进入 Fastboot。完整线刷额外写入 `xbl`、`abl`、`tz`、`hyp`、`storage` 等，风险高：bootloader 写入中断可能无法用 EDL 之外的方式恢复。
+安全线刷会写入 `boot`、`dtbo`、`vendor_boot`、`recovery`、`vm-bootsys`、`vbmeta*`、`super`，并在包内 `super` 包含 `oem` 分区时修复 OEM 身份（不含时自动跳过），风险低：失败后仍可进入 Fastboot。完整线刷额外写入 `xbl`、`abl`、`tz`、`hyp`、`storage` 等，风险高：bootloader 写入中断可能无法用 EDL 之外的方式恢复。
 
 `flash-safe.sh` / `flash-safe.cmd` 为旧名称，保留为 `flash` 的兼容别名。
 
@@ -179,7 +179,7 @@ OEM 修复：
 | `--vgc NAME\|auto\|none` | 放进 `super` 的 VGC 变体。默认 `auto`：使用 `--probe-device` 报告的 VGC 身份，否则优先 `V000` |
 | `--device-size SIZE` | 设备 `super` 分区大小。默认 `15032385536`（14 GiB，iQOO 9 / 9 Pro）；`--probe-device` 时改用手机报告值 |
 | `--gsi PATH` | 用 GSI 替换 `system`：`PATH` 可以是 `system.img`，也可以是包含 `system.img` 的目录。自动展开 sparse、按需放大 `system` 逻辑分区、重算 hashtree 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
-| `--keep-skipped-partitions` | 配合 `--gsi`：保留 `skip_mount.cfg` 声明不挂载的 OTA 逻辑分区，不删除 |
+| `--keep-skipped-partitions` | 配合 `--gsi`：保留 `skip_mount.cfg` 声明不挂载的 OTA 逻辑分区（含 `oem`），不删除 |
 | `--keep-stock-files` | 配合 `--gsi`：关闭仍挂载原厂分区的自动清理（ART 预编译产物、原厂 overlay、不可用或仅辅助服务的原厂 APK 等）；默认启用 |
 | `--recovery IMG` | 用 `IMG` 整体替换物理 `recovery` 分区：`IMG` 可以是 recovery 镜像，也可以是包含 `recovery.img` 的目录。自动展开 sparse、按 OTA recovery 分区大小校验、重算 hash footer 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |
 | `--boot IMG` | 用 `IMG` 整体替换物理 `boot` 分区：`IMG` 可以是 boot 镜像，也可以是包含 `boot.img` 的目录。按 OTA boot 分区大小校验，重算 hash footer 并重签 AVB；需要 `--avb-key`，不能与 `--keep-avb` 同用 |

@@ -13,6 +13,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from ota2fastboot.builder import _drop_skipped, plan_super  # noqa: E402
 from ota2fastboot.gsi import GsiInfo, required_partition_size  # noqa: E402
+from ota2fastboot.package import write_package_env  # noqa: E402
+from ota2fastboot.report import render_package_readme  # noqa: E402
 
 
 class _Log:
@@ -45,19 +47,18 @@ def _gsi(data_size: int) -> GsiInfo:
 
 
 class DropSkippedTests(unittest.TestCase):
-    def test_oem_stays_in_super_for_repair(self) -> None:
+    def test_oem_is_dropped_like_other_skipped_partitions(self) -> None:
         sizes = {"system": 1000, "oem": 900, "product": 2000, "system_ext": 300}
         groups = {name: "default" for name in sizes}
         log = _Log()
 
         dropped = _drop_skipped(sizes, groups, {"oem", "product", "system_ext"}, log)
 
-        self.assertEqual(dropped, {"product": 2000, "system_ext": 300})
-        self.assertEqual(sizes["system"], 1000)
-        self.assertEqual(sizes["oem"], 900)
-        self.assertNotIn("oem", dropped)
-        self.assertIn("oem", groups)
-        self.assertTrue(any("keeping /oem" in line for line in log.lines))
+        self.assertEqual(dropped, {"oem": 900, "product": 2000, "system_ext": 300})
+        self.assertEqual(sizes, {"system": 1000})
+        self.assertNotIn("oem", groups)
+        self.assertTrue(any("/oem" in line for line in log.lines))
+        self.assertFalse(any("keeping /oem" in line for line in log.lines))
 
     def test_dropped_space_is_not_added_to_system(self) -> None:
         sizes = {"system": 1000, "product": 2000}
@@ -79,6 +80,59 @@ class DropSkippedTests(unittest.TestCase):
         self.assertEqual(dropped, {})
         self.assertEqual(sizes, {"system": 1000})
         self.assertEqual(log.lines, [])
+
+
+class PackageEnvTests(unittest.TestCase):
+    def test_oem_in_super_flag(self) -> None:
+        for present in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                write_package_env(
+                    out,
+                    {"pre-device": "device", "post-version": "v"},
+                    "device",
+                    "oem",
+                    present,
+                    True,
+                    14 << 30,
+                    "default",
+                    0,
+                    _Log(),
+                )
+                text = (out / "package.env").read_text(encoding="utf-8")
+                self.assertIn(
+                    f"OEM_IN_SUPER={1 if present else 0}", text
+                )
+
+
+class OemReportTests(unittest.TestCase):
+    def _readme(self, dropped: dict[str, int]) -> str:
+        return render_package_readme(
+            package=Path("ota"),
+            props={"pre-device": "device", "post-version": "v"},
+            model_regex="device",
+            oem_name="oem",
+            vgc_name="vgc",
+            oem_variant_count=1,
+            all_oem=False,
+            device_size=14 << 30,
+            target_platform="linux",
+            platform_tools_bundled=False,
+            avb_stripped=True,
+            gsi=_gsi(1 << 20),
+            gsi_skipped=dropped,
+        )
+
+    def test_readme_skips_oem_repair_when_oem_is_dropped(self) -> None:
+        text = self._readme({"oem": 921600})
+        self.assertIn("刷机脚本会自动跳过 OEM 修复", text)
+        self.assertIn("不提供 OEM 制式更换", text)
+        self.assertNotIn("./fix-oem.sh", text)
+
+    def test_readme_keeps_oem_repair_when_oem_is_present(self) -> None:
+        text = self._readme({})
+        self.assertIn("./fix-oem.sh", text)
+        self.assertNotIn("不提供 OEM 制式更换", text)
 
 
 class SystemSizeTests(unittest.TestCase):

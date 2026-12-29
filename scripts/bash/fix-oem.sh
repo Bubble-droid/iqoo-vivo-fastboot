@@ -70,6 +70,11 @@ done
 . "$SCRIPT_DIR/common.sh"
 load_package_env "$SCRIPT_DIR"
 
+if [ "${OEM_IN_SUPER:-1}" != "1" ]; then
+    echo " -- OEM partition is not in super; OEM repair is not available for this package."
+    exit 0
+fi
+
 set_title "Fix vivo/iQOO OEM identity"
 
 declare -a names=() paths=() kinds=()
@@ -293,6 +298,10 @@ if [ "$ptype" = "file" ]; then
     vbmeta="$OEM_DIR/vbmeta_oem_${selected_name%.img}.img"
     flash_part vbmeta_oem "$vbmeta"
     reboot_fastboot
+    if ! partition_exists oem; then
+        echo " -- OEM partition does not exist on the device; skipping OEM image flash."
+        exit 0
+    fi
     flash_part oem "$selected_path"
 else
     slot_info="$(fb getvar current-slot 2>&1)" || slot_info=""

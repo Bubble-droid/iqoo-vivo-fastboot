@@ -77,12 +77,12 @@ def render_package_readme(
     version = props.get("post-version", props.get("post-build-incremental", "unknown"))
     device = props.get("pre-device", "unknown")
     windows = target_platform == "windows"
-    fix_cmd = ".\\fix-oem.cmd" if windows else "./fix-oem.sh"
     dropped = gsi_skipped or {}
+    oem_in_super = oem_name != "none" and "oem" not in dropped
     oem_text = (
-        f"未写入 `super`，刷机后仍可通过 `{fix_cmd}` 修复"
-        if oem_name == "none" or "oem" in dropped
-        else f"`{oem_name}`"
+        f"`{oem_name}`"
+        if oem_in_super
+        else "未写入 `super`，刷机脚本会自动跳过 OEM 修复"
     )
     if all_oem:
         oem_note = f"已打包全部 {oem_variant_count} 个 OEM 变体。"
@@ -169,6 +169,11 @@ def render_package_readme(
             f"{tools_note}\n\n"
             "Linux 与 macOS 包只包含 bash 脚本。"
         )
+
+    if oem_in_super:
+        fix_section = f"刷完后如需更换制式：\n\n{fix_block}"
+    else:
+        fix_section = "本包 `super` 不含 `oem` 逻辑分区，不提供 OEM 制式更换。"
 
     if avb_stripped:
         avb_note = (
@@ -282,7 +287,7 @@ def render_package_readme(
             mount_note = (
                 f"- GSI 的 `skip_mount.cfg` 声明运行时不挂载 {skipped_text}；"
                 "这些分区已从 `super` 删除，释放 "
-                f"{fmt_size(sum(dropped.values()))} 分配给 `system`。"
+                f"{fmt_size(sum(dropped.values()))} 留作 `super` 空闲空间。"
                 "运行时的 `product` / `system_ext` 等来自 GSI 内嵌副本。\n"
                 "- 其余动态分区（`vendor`、`odm`、`vendor_dlkm` 等）仍来自 "
                 "OTA。\n"
@@ -342,7 +347,8 @@ def render_package_readme(
 {flash_block}
 
 刷机脚本会写入 `boot`、`dtbo`、`vendor_boot`、`recovery`、`vm-bootsys`、
-`vbmeta*`、`super`，并在最后修复 OEM 身份。需要连同 modem 组一起写入时：
+`vbmeta*`、`super`；包内 `super` 包含 `oem` 逻辑分区时会在最后修复 OEM 身份，
+不包含时自动跳过。需要连同 modem 组一起写入时：
 
 {modem_block}
 
@@ -360,9 +366,9 @@ def render_package_readme(
 - {oem_note}
 
 刷机脚本会优先读取手机当前的 OEM 身份并恢复对应镜像；无法读取时才回退到
-本包默认值。刷完后如需更换制式：
+本包默认值；`super` 不含 `oem` 分区时自动跳过 OEM 修复。
 
-{fix_block}
+{fix_section}
 
 ## 平台说明
 
@@ -412,6 +418,7 @@ def render_build_md(
     boot: BootImage | None = None,
 ) -> str:
     del log  # kept for call-site symmetry with the other builders
+    oem_in_super = oem_name != "none" and "oem" not in (gsi_skipped or {})
     lines = [
         "# Fastboot package build report",
         "",
@@ -887,8 +894,6 @@ def render_build_md(
             "recovery path is unavailable. `flash-safe.cmd` remains as an alias",
             "for `flash.cmd`.",
             "",
-            "If the OEM identity is wrong after flashing, run `.\\fix-oem.cmd` and",
-            "select the variant that matches the phone.",
         ]
     else:
         flashing = [
@@ -906,11 +911,24 @@ def render_build_md(
             "recovery path is unavailable. `flash-safe.sh` remains as an alias",
             "for `flash.sh`.",
             "",
-            "If the OEM identity is wrong after flashing, run `./fix-oem.sh` and",
-            "select the variant that matches the phone.",
         ]
 
-    oem_in_super = oem_name != "none" and "oem" not in (gsi_skipped or {})
+    if oem_in_super:
+        if target_platform == "windows":
+            flashing += [
+                "If the OEM identity is wrong after flashing, run `.\\fix-oem.cmd` and",
+                "select the variant that matches the phone.",
+            ]
+        else:
+            flashing += [
+                "If the OEM identity is wrong after flashing, run `./fix-oem.sh` and",
+                "select the variant that matches the phone.",
+            ]
+    else:
+        flashing.append(
+            "`super` has no `oem` partition, so OEM repair is skipped automatically."
+        )
+
     lines += [
         "",
         f"OEM variant: `{oem_name}` ({oem_note}); in super: "

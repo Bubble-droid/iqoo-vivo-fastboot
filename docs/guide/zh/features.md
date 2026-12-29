@@ -15,7 +15,7 @@
 - **分区大小**：`--gsi` 时 `system` 逻辑分区直接按 GSI 实际所需大小设置（数据 + hashtree + 4 MiB 余量，4 KiB 对齐），不再沿用 OTA 的原 `system` 大小，因此国行大 `system` 底包也不会留下数 GiB 的空分区。`--overrides` 放不下时仍会自动扩容，并重新检查 `super` 总容量。
 - **AVB**：GSI 自带的 hashtree / footer 由别的密钥签名，构建会先 `erase_footer`，再按目标分区大小重算 hashtree，并用 `--avb-key` 重签 `system`、`vbmeta_system` 和顶层 `vbmeta`。因此 `--gsi` 不能和 `--keep-avb` 同用。
 - **内核基线**：从 GSI 的 `build.prop` 读取 Android SDK，按 Android 15/16 → 5.10、Android 17+ → 5.15 的基线比较 OTA `boot.img` 的内核版本。设备内核偏低时只打印警告，不阻断出包。基线只是经验参考：Android 17 的 crDroid 13.1 GSI 已在 5.10.233 上实测启动，因此警告不代表一定失败，但仍可能出现依赖新内核的功能缺失。
-- **删除未挂载分区**：构建读取 GSI 内的 `system_ext/etc/init/config/skip_mount.cfg`，按 AOSP 的 glob 语义匹配逻辑分区挂载点。crDroid GSI 声明跳过 `/product`、`/system_ext`、`/oem`，因此 `product`、`system_ext` 不再写入 `super`，空间留作 `super` 空闲；`oem`（约 0.9 MiB）保留，供 `repair_oem` 写入。运行时的 `product` / `system_ext` 来自 GSI 内嵌副本。没有该文件或未匹配时保持旧布局；`--keep-skipped-partitions` 可强制保留全部 OTA 分区。sparse GSI 在 `--dry-run` 下不展开，无法探测，会保留全部分区。
+- **删除未挂载分区**：构建读取 GSI 内的 `system_ext/etc/init/config/skip_mount.cfg`，按 AOSP 的 glob 语义匹配逻辑分区挂载点。crDroid GSI 声明跳过 `/product`、`/system_ext`、`/oem`，因此 `product`、`system_ext`、`oem` 都不再写入 `super`，空间留作 `super` 空闲。运行时的 `product` / `system_ext` 来自 GSI 内嵌副本。包内 `super` 不含 `oem` 分区时，刷机脚本与 `fix-oem` 会自动跳过 OEM 修复。没有该文件或未匹配时保持旧布局；`--keep-skipped-partitions` 可强制保留全部 OTA 分区。sparse GSI 在 `--dry-run` 下不展开，无法探测，会保留全部分区。
 - **数据**：GSI 与厂商数据/加密状态不兼容时可能无法开机；首次启动前建议清空 `userdata`，刷机脚本会在重启前询问。
 
 参考：AOSP [GSI 刷写要求](https://source.android.com/setup/build/gsi#flashing-gsis) 与 [crDroid GSI Treble README](https://github.com/Doze-off/crdroid_gsi_treble/blob/16.2/README.mkdn)。

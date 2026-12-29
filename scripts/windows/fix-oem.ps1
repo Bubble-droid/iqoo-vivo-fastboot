@@ -70,6 +70,11 @@ $collectedExtra = @($script:ExtraArgs)
 $script:ExtraArgs = @($collectedExtra)
 Read-PackageEnv
 
+if (-not $script:OemInSuper) {
+    Write-Host ' -- OEM partition is not in super; OEM repair is not available for this package.'
+    exit 0
+}
+
 Set-Title 'Fix vivo/iQOO OEM identity'
 
 $choices = New-Object System.Collections.Generic.List[object]
@@ -299,6 +304,10 @@ Write-Host ''
 if ($selectedKind -eq 'file') {
     Flash-Part -Partition 'vbmeta_oem' -Image $vbmeta
     Reboot-Fastboot
+    if (-not (Test-PartitionExists -Partition 'oem')) {
+        Write-Host ' -- OEM partition does not exist on the device; skipping OEM image flash.'
+        exit 0
+    }
     Flash-Part -Partition 'oem' -Image $selectedPath
 }
 else {

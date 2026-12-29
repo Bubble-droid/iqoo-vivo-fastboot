@@ -73,7 +73,7 @@ unzip -q <full-ota>.zip -d <full-ota>
 - **不支持联发科。** 固件映射、`devcfg` 与分区命名都按高通平台编写。
 - **不自动确定 `super` 大小。** 默认 14 GiB（iQOO 9 / 9 Pro）；其他机型需显式 `--device-size`，或用 `--probe-device` 读取手机。
 - **不保证跨机型、跨版本可开机。** 不同批次的 OEM / VGC 身份、bootloader 与 anti-rollback 状态都可能不同。
-- **GSI 不保证可开机。** `--gsi` 只替换 `system`；`vendor`、`odm` 等仍来自 OTA。GSI 的 `skip_mount.cfg` 声明运行时不挂载的逻辑分区（如 `product`、`system_ext`）会从 `super` 删除，空间留作 `super` 空闲；`oem` 始终保留，因为刷机脚本的 OEM 修复步骤需要写入该逻辑分区。`--keep-skipped-partitions` 可保留旧布局。跨 Android 版本或内核基线不足时可能停在开机动画，或出现依赖新内核的功能缺失。
+- **GSI 不保证可开机。** `--gsi` 只替换 `system`；`vendor`、`odm` 等仍来自 OTA。GSI 的 `skip_mount.cfg` 声明运行时不挂载的逻辑分区（如 `product`、`system_ext`、`oem`）会从 `super` 删除，空间留作 `super` 空闲；`super` 不含 `oem` 时刷机脚本自动跳过 OEM 修复。`--keep-skipped-partitions` 可保留旧布局。跨 Android 版本或内核基线不足时可能停在开机动画，或出现依赖新内核的功能缺失。
 - **不规避 anti-rollback。** 跨版本降级可能被 bootloader 拒绝。
 - **不自动清空数据。** 刷机脚本只在重启前询问，默认保留；清空会丢失全部应用和文件。
 - **构建端只在 Linux 上验证。** macOS 未验证；Windows 只作为刷机端，不提供构建流程。

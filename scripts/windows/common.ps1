@@ -21,6 +21,7 @@ $script:PackageTitle = 'vivo/iQOO fastboot package'
 $script:PackageVersion = ''
 $script:ModelRegex = ''
 $script:OemIdentity = ''
+$script:OemInSuper = $true
 $script:AvbStripped = $false
 
 $script:DeviceMode = ''
@@ -114,6 +115,7 @@ function Read-PackageEnv {
                 'PACKAGE_VERSION' { $script:PackageVersion = $value }
                 'MODEL_REGEX' { $script:ModelRegex = $value }
                 'OEM_IDENTITY' { $script:OemIdentity = $value }
+                'OEM_IN_SUPER' { $script:OemInSuper = ($value -eq '1') }
                 'AVB_STRIPPED' { $script:AvbStripped = ($value -eq '1') }
             }
         }
@@ -304,6 +306,14 @@ function Test-Fastbootd {
     return $result.Text -match 'is-userspace:\s*yes'
 }
 
+# Check whether fastbootd knows a partition (physical or logical).
+function Test-PartitionExists {
+    param([string]$Partition)
+    $result = Get-FastbootResult -Arguments @('getvar', "partition-size:$Partition")
+    $pattern = 'partition-size:' + [regex]::Escape($Partition) + ':\s*(0x(0*[1-9a-fA-F][0-9a-fA-F]*)|[1-9][0-9]*)'
+    return $result.Text -match $pattern
+}
+
 # Put the phone into the bootloader, whichever mode it started in.  adb and
 # fastbootd both have to leave userspace before the physical partitions can be
 # written; a phone already in the bootloader stays where it is.
@@ -450,6 +460,10 @@ function Reboot-Fastboot {
 function Repair-Oem {
     $oem = if ($script:DeviceOem) { $script:DeviceOem } else { $script:OemIdentity }
     Write-Host ''
+    if (-not $script:OemInSuper) {
+        Write-Host ' -- OEM partition is not in super; skipping automatic OEM repair.'
+        return
+    }
     if (-not $oem) {
         Write-Host ' -- OEM identity unknown; skipping automatic OEM repair.'
         return
@@ -480,6 +494,10 @@ function Repair-Oem {
     }
 
     if ($hasImage) {
+        if (-not (Test-PartitionExists -Partition 'oem')) {
+            Write-Host ' -- OEM partition does not exist on the device; skipping OEM image flash.'
+            return
+        }
         Flash-Part -Partition 'oem' -Image $image
     }
     else {

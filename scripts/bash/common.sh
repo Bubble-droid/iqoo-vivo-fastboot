@@ -20,6 +20,7 @@ PACKAGE_TITLE="vivo/iQOO fastboot package"
 PACKAGE_VERSION=""
 MODEL_REGEX=""
 OEM_IDENTITY=""
+OEM_IN_SUPER=1
 AVB_STRIPPED=0
 
 DEVICE_MODE=""
@@ -216,6 +217,14 @@ is_fastbootd() {
     fb getvar is-userspace 2>&1 | grep -qE 'is-userspace:[[:space:]]*yes'
 }
 
+# Check whether fastbootd knows a partition (physical or logical).
+partition_exists() {
+    local part="$1" out
+    out="$(fb getvar "partition-size:${part}" 2>&1 || true)"
+    printf '%s\n' "$out" |
+        grep -Eq "partition-size:${part}:[[:space:]]*(0x(0*[1-9a-fA-F][0-9a-fA-F]*)|[1-9][0-9]*)"
+}
+
 # Put the phone into the bootloader, whichever mode it started in.  adb and
 # fastbootd both have to leave userspace before the physical partitions can be
 # written; a phone already in the bootloader stays where it is.
@@ -355,6 +364,10 @@ repair_oem() {
     local image="firmware-update/oem/OEM_${oem}.img"
 
     echo
+    if [ "${OEM_IN_SUPER:-1}" != "1" ]; then
+        echo " -- OEM partition is not in super; skipping automatic OEM repair."
+        return 0
+    fi
     if [ -z "$oem" ]; then
         echo " -- OEM identity unknown; skipping automatic OEM repair."
         return 0
@@ -379,6 +392,10 @@ repair_oem() {
     fi
 
     if [ -f "$image" ]; then
+        if ! partition_exists oem; then
+            echo " -- OEM partition does not exist on the device; skipping OEM image flash."
+            return 0
+        fi
         flash_part oem "$image"
     else
         echo " -- $image not found; run ./fix-oem.sh after boot to select an identity."
