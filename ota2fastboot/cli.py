@@ -70,9 +70,9 @@ def make_parser() -> argparse.ArgumentParser:
         "--keep-stock-files",
         action="store_true",
         help=(
-            "with --gsi: disable automatic cleanup of known-invalid stock "
-            "files (stale ART artifacts, inapplicable overlays, unusable APKs) "
-            "in still-mounted OTA partitions"
+            "with --gsi: disable automatic cleanup of stock files (stale "
+            "ART artifacts, stock overlays, unusable or helper-only stock "
+            "APKs) in still-mounted OTA partitions"
         ),
     )
     parser.add_argument(

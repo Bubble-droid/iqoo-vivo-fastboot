@@ -1,9 +1,9 @@
 """Detect stock-partition files that are invalid under a GSI system image.
 
-The cleanup is intentionally conservative: only files whose invalidity can be
-derived from the GSI and stock image contents are removed.  lib/bin cleanup is
-reported as candidates but not removed, because static ELF dependency checks
-cannot reliably model APEX libraries, VNDK namespaces and ``dlopen``.
+Stock overlays are removed because they would customize GSI system resources
+with stock framework/theme values.  Stock APKs are removed when they are
+unusable under the GSI or are non-persistent helper apps without activities.
+lib/bin files are left untouched.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from __future__ import annotations
 import io
 import os
 import posixpath
-import re
 import shutil
 import stat
 import struct
@@ -102,6 +101,9 @@ class ApkManifest:
     overlay_target: str | None = None
     overlay_static: bool = False
     overlay_priority: int | None = None
+    is_overlay: bool = False
+    application_persistent: bool = False
+    has_activity: bool = False
 
 
 def _ax_value(
@@ -119,6 +121,16 @@ def _ax_value(
     if data_type == 0x12:  # boolean
         return bool(data)
     return data
+
+
+def _ax_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1")
+    return False
 
 
 def _ax_attrs(
@@ -197,12 +209,18 @@ def parse_axml_manifest(raw: bytes) -> ApkManifest:
                     manifest.target_sdk = target
                 elif isinstance(target, str):
                     manifest.target_sdk = _sdk_number(target)
+            elif name == "application":
+                manifest.application_persistent = _ax_bool(
+                    attrs.get("persistent", False)
+                )
+            elif name in ("activity", "activity-alias"):
+                manifest.has_activity = True
             elif name == "overlay":
+                manifest.is_overlay = True
                 target = attrs.get("targetPackage")
                 if isinstance(target, str):
                     manifest.overlay_target = target
-                static = attrs.get("isStatic")
-                manifest.overlay_static = bool(static) if static is not None else False
+                manifest.overlay_static = _ax_bool(attrs.get("isStatic", False))
                 priority = attrs.get("priority")
                 if isinstance(priority, int):
                     manifest.overlay_priority = priority
@@ -218,11 +236,23 @@ def parse_axml_manifest(raw: bytes) -> ApkManifest:
     return manifest
 
 
+_SDK_CODENAMES = {
+    "Q": 29,
+    "R": 30,
+    "S": 31,
+    "T": 33,
+    "U": 34,
+    "V": 35,
+    "B": 36,
+    "C": 37,
+}
+
+
 def _sdk_number(value: str) -> int | None:
     value = value.strip()
     if value.isdigit():
         return int(value)
-    return None
+    return _SDK_CODENAMES.get(value.upper())
 
 
 def parse_apk_manifest(data: bytes) -> ApkManifest:
@@ -377,26 +407,6 @@ class _ImageView:
                 return True
         return False
 
-    def read_symlink(self, rel: str) -> str | None:
-        if self._erofs is not None:
-            try:
-                nid = self._erofs.find("/" + rel)
-                inode = self._erofs.inode(nid)
-                if _inode_kind(inode["mode"]) != "symlink":
-                    return None
-                return self._erofs.read_data(inode).decode("utf-8", "replace")
-            except Exception:
-                return None
-        assert self._ext4 is not None
-        try:
-            ino = self._ext4.find("/" + rel)
-            inode = self._ext4.inode(ino)
-            if _inode_kind(inode["mode"]) != "symlink":
-                return None
-            return self._ext4.read_data(inode).decode("utf-8", "replace")
-        except Exception:
-            return None
-
 
 def _image_fs(path: Path) -> str | None:
     try:
@@ -459,7 +469,6 @@ class CleanupItem:
 @dataclass
 class StockCleanupPlan:
     items: list[CleanupItem] = field(default_factory=list)
-    candidates: list[CleanupItem] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     scanned: dict[str, dict] = field(default_factory=dict)
 
@@ -496,9 +505,6 @@ class StockCleanupPlan:
                 "partitions": partitions,
                 "paths": [item.to_dict() for item in self.items],
             },
-            "candidates": {
-                "lib_bin": [item.to_dict() for item in self.candidates],
-            },
             "warnings": list(self.warnings),
             "scanned": self.scanned,
         }
@@ -523,7 +529,6 @@ class _Detector:
         self.log = log
         self.gsi_sdk = gsi_sdk
         self.plan = StockCleanupPlan()
-        self.aapt2 = shutil.which("aapt2")
         self.apksigner = shutil.which("apksigner")
         self._temp_dir: Path | None = None
         self._gsi_packages: dict[str, ApkInfo] | None = None
@@ -533,8 +538,6 @@ class _Detector:
         self._framework: ApkInfo | None = None
         self._libraries: set[str] | None = None
         self._cert_cache: dict[str, str | None] = {}
-        self._resource_cache: dict[str, set[tuple[str, str]] | None] = {}
-        self.stock_apks_cache: list[ApkInfo] = []
 
     def close(self) -> None:
         if self._temp_dir is not None:
@@ -708,49 +711,6 @@ class _Detector:
                     result.append(info)
         return result
 
-    def dump_resources(self, info: ApkInfo) -> set[tuple[str, str]] | None:
-        if not self.aapt2:
-            return None
-        key = f"{info.partition}:{info.rel}"
-        if key in self._resource_cache:
-            return self._resource_cache[key]
-        path: Path | None = None
-        result = None
-        try:
-            path = self._materialize(info.loader())
-            result = subprocess.run(
-                [self.aapt2, "dump", "resources", str(path)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-        except Exception as error:
-            self.plan.warnings.append(
-                f"{info.partition}/{info.rel}: cannot dump resources ({error})"
-            )
-        finally:
-            if path is not None:
-                path.unlink(missing_ok=True)
-        resources: set[tuple[str, str]] | None = None
-        if result is not None:
-            if result.returncode != 0:
-                detail = (result.stderr or result.stdout).strip()
-                self.plan.warnings.append(
-                    f"{info.partition}/{info.rel}: aapt2 dump resources failed: "
-                    f"{detail[-500:]}"
-                )
-            else:
-                resources = set()
-                for line in result.stdout.splitlines():
-                    match = re.match(
-                        r"\s*resource\s+0x[0-9a-fA-F]+\s+([^/\s]+)/([^\s]+)",
-                        line,
-                    )
-                    if match:
-                        resources.add((match.group(1), match.group(2)))
-        self._resource_cache[key] = resources
-        return resources
-
     def apk_cert(self, info: ApkInfo) -> str | None:
         if not self.apksigner:
             return None
@@ -855,6 +815,16 @@ class _Detector:
                     f"minSdkVersion {manifest.min_sdk} is newer than "
                     f"GSI SDK {self.gsi_sdk}"
                 )
+            if (
+                reason is None
+                and manifest.min_sdk is not None
+                and manifest.target_sdk is not None
+                and manifest.min_sdk > manifest.target_sdk
+            ):
+                reason = (
+                    f"minSdkVersion {manifest.min_sdk} is newer than "
+                    f"targetSdkVersion {manifest.target_sdk}"
+                )
             if reason is None and manifest.uses_libraries and libraries is not None:
                 missing = [
                     name
@@ -902,6 +872,12 @@ class _Detector:
                             "package also exists in the GSI with a different "
                             "signature and is shadowed"
                         )
+            if (
+                reason is None
+                and not manifest.application_persistent
+                and not manifest.has_activity
+            ):
+                reason = "non-persistent stock app has no activities"
             if reason is not None:
                 removed.append(info)
                 self.plan.items.append(
@@ -915,309 +891,43 @@ class _Detector:
                 )
         return removed
 
-    def _collect_overlays(
-        self,
-        overlays: list[ApkInfo],
-        removed_packages: set[str],
-    ) -> None:
-        if not self.aapt2:
-            self.plan.warnings.append(
-                "aapt2 not found; overlay resource checks were skipped"
-            )
+    def _collect_overlays(self, overlays: list[ApkInfo]) -> None:
         for info in overlays:
-            manifest = info.manifest
-            target = manifest.overlay_target
-            if not target:
-                continue
-            target_info: ApkInfo | None = None
-            if target == "android":
-                self._scan_gsi_apks()
-                target_info = self._framework
-            else:
-                if target not in removed_packages:
-                    target_info = self.resolve_gsi_package(target)
-                if target_info is None and target not in removed_packages:
-                    for other in self.stock_apks_cache:
-                        if (
-                            other.manifest.package == target
-                            and other.partition + ":" + other.rel
-                            not in {
-                                item.partition + ":" + item.path
-                                for item in self.plan.items
-                            }
-                        ):
-                            target_info = other
-                            break
-            if target_info is None:
-                self.plan.items.append(
-                    CleanupItem(
-                        partition=info.partition,
-                        path=info.rel,
-                        category="overlay",
-                        reason=(
-                            f"overlay target package {target!r} is not present "
-                            "in the GSI or retained stock partitions"
-                        ),
-                        size=info.size,
-                    )
+            self.plan.items.append(
+                CleanupItem(
+                    partition=info.partition,
+                    path=info.rel,
+                    category="overlay",
+                    reason=(
+                        "stock overlay would override GSI system resources/theme"
+                    ),
+                    size=info.size,
                 )
-                continue
-            if not manifest.overlay_static or not self.aapt2:
-                continue
-            overlay_resources = self.dump_resources(info)
-            if not overlay_resources:
-                continue
-            target_resources = self.dump_resources(target_info)
-            if not target_resources:
-                continue
-            if overlay_resources.isdisjoint(target_resources):
-                self.plan.items.append(
-                    CleanupItem(
-                        partition=info.partition,
-                        path=info.rel,
-                        category="overlay",
-                        reason=(
-                            "all overlaid resources are absent from target "
-                            f"{target!r} in the GSI"
-                        ),
-                        size=info.size,
-                    )
-                )
-
-    def _available_entries(self) -> dict[str, set[str]]:
-        result: dict[str, set[str]] = {}
-        for name, image in [("system", self.gsi), *sorted(self.stock.items())]:
-            result[name] = {rel for rel, _kind, _size in image.entries()}
-        return result
-
-    def _runtime_path_exists(
-        self, target: str, entries: dict[str, set[str]]
-    ) -> bool:
-        target = posixpath.normpath(target)
-        if target.startswith("/apex/"):
-            # APEX payloads are mounted at runtime and are not part of the
-            # GSI system image tree.
-            return True
-        if target.startswith("/system/"):
-            rel = target[len("/system/") :]
-            return (
-                f"system/{rel}" in entries.get("system", set())
-                or rel in entries.get("system", set())
             )
-        if target.startswith("/product/"):
-            rel = target[len("/product/") :]
-            return (
-                f"product/{rel}" in entries.get("system", set())
-                or f"system/product/{rel}" in entries.get("system", set())
-            )
-        if target.startswith("/system_ext/"):
-            rel = target[len("/system_ext/") :]
-            return (
-                f"system_ext/{rel}" in entries.get("system", set())
-                or f"system/system_ext/{rel}" in entries.get("system", set())
-            )
-        for partition in ("vendor", "odm", "vendor_dlkm"):
-            prefix = f"/{partition}/"
-            if target.startswith(prefix):
-                rel = target[len(prefix) :]
-                return rel in entries.get(partition, set())
-        return False
-
-    def _elf_dependencies(
-        self, data: bytes
-    ) -> tuple[str | None, list[str], int] | None:
-        """Return (interp, needed, elf_type) for a little/big-endian ELF."""
-
-        if len(data) < 52 or data[:4] != b"\x7fELF":
-            return None
-        elf_class = data[4]
-        elf_data = data[5]
-        if elf_class not in (1, 2) or elf_data not in (1, 2):
-            return None
-        endian = "<" if elf_data == 1 else ">"
-        try:
-            elf_type = struct.unpack_from(endian + "H", data, 16)[0]
-            if elf_class == 2:
-                if len(data) < 64:
-                    return None
-                e_phoff = struct.unpack_from(endian + "Q", data, 32)[0]
-                e_phentsize, e_phnum = struct.unpack_from(endian + "HH", data, 54)
-            else:
-                e_phoff = struct.unpack_from(endian + "I", data, 28)[0]
-                e_phentsize, e_phnum = struct.unpack_from(endian + "HH", data, 42)
-        except struct.error:
-            return None
-        if e_phentsize <= 0 or e_phoff >= len(data):
-            return None
-        loads: list[tuple[int, int, int]] = []
-        interp: str | None = None
-        dynamic: tuple[int, int] | None = None
-        for index in range(e_phnum):
-            base = e_phoff + index * e_phentsize
-            if base + e_phentsize > len(data):
-                break
-            try:
-                p_type = struct.unpack_from(endian + "I", data, base)[0]
-                if elf_class == 2:
-                    p_offset, p_vaddr, _paddr, p_filesz = struct.unpack_from(
-                        endian + "QQQQ", data, base + 8
-                    )
-                else:
-                    p_offset, p_vaddr, _paddr, p_filesz = struct.unpack_from(
-                        endian + "IIII", data, base + 4
-                    )
-            except struct.error:
-                continue
-            if p_type == 1:  # PT_LOAD
-                loads.append((p_vaddr, p_offset, p_filesz))
-            elif p_type == 2:  # PT_DYNAMIC
-                dynamic = (p_offset, p_filesz)
-            elif p_type == 3:  # PT_INTERP
-                raw = data[p_offset : p_offset + p_filesz]
-                interp = raw.split(b"\0", 1)[0].decode("utf-8", "replace")
-        needed: list[str] = []
-        if dynamic is not None:
-            dyn_offset, dyn_size = dynamic
-            strtab = 0
-            strsz = 0
-            needed_offsets: list[int] = []
-            entry_size = 16 if elf_class == 2 else 8
-            fmt = endian + ("qQ" if elf_class == 2 else "iI")
-            pos = dyn_offset
-            end = min(len(data), dyn_offset + dyn_size)
-            while pos + entry_size <= end:
-                tag, value = struct.unpack_from(fmt, data, pos)
-                pos += entry_size
-                if tag == 0:
-                    break
-                if tag == 1:
-                    needed_offsets.append(value)
-                elif tag == 5:
-                    strtab = value
-                elif tag == 10:
-                    strsz = value
-            if strtab and strsz:
-                str_offset = None
-                for vaddr, offset, filesz in loads:
-                    if vaddr <= strtab < vaddr + filesz:
-                        str_offset = offset + (strtab - vaddr)
-                        break
-                if str_offset is not None and str_offset < len(data):
-                    table = data[str_offset : str_offset + strsz]
-                    for item in needed_offsets:
-                        if item >= len(table):
-                            continue
-                        end_item = table.find(b"\0", item)
-                        if end_item < 0:
-                            end_item = len(table)
-                        name = table[item:end_item].decode("utf-8", "replace")
-                        if name:
-                            needed.append(name)
-        return interp, needed, elf_type
-
-    def _collect_lib_bin_candidates(self) -> None:
-        entries = self._available_entries()
-        available_names: set[str] = set()
-        for paths in entries.values():
-            for rel in paths:
-                available_names.add(posixpath.basename(rel))
-        prefixes = ("/vendor/", "/odm/", "/vendor_dlkm/", "/system/")
-        count = 0
-        total = 0
-        elf_scanned = 0
-        symlinks_scanned = 0
-        for partition in sorted(self.stock):
-            image = self.stock[partition]
-            for rel, kind, size in image.entries():
-                in_lib_bin = rel.startswith("bin/") or rel.startswith("lib/") or rel.startswith("lib64/")
-                if kind == "file" and in_lib_bin:
-                    count += 1
-                    total += size
-                    try:
-                        data = image.read_bytes(rel)
-                    except Exception as error:
-                        self.plan.warnings.append(
-                            f"{partition}/{rel}: cannot read for ELF check ({error})"
-                        )
-                        continue
-                    info = self._elf_dependencies(data)
-                    if info is None:
-                        continue
-                    elf_scanned += 1
-                    interp, needed, _elf_type = info
-                    problems: list[str] = []
-                    if interp and not self._runtime_path_exists(interp, entries):
-                        problems.append(f"DT_INTERP target missing: {interp}")
-                    missing_needed = sorted(
-                        name for name in needed if posixpath.basename(name) not in available_names
-                    )
-                    if missing_needed:
-                        problems.append(
-                            "unresolved DT_NEEDED: " + ", ".join(missing_needed)
-                        )
-                    if problems:
-                        self.plan.candidates.append(
-                            CleanupItem(
-                                partition=partition,
-                                path=rel,
-                                category="elf",
-                                reason="; ".join(problems),
-                                size=size,
-                            )
-                        )
-                if kind != "symlink":
-                    continue
-                target = image.read_symlink(rel)
-                if not target or not target.startswith(prefixes):
-                    continue
-                symlinks_scanned += 1
-                if not self._runtime_path_exists(target, entries):
-                    self.plan.candidates.append(
-                        CleanupItem(
-                            partition=partition,
-                            path=rel,
-                            category="symlink",
-                            reason=f"dangling internal symlink -> {target}",
-                            size=0,
-                        )
-                    )
-        self.plan.scanned["lib_bin"] = {
-            "files": count,
-            "bytes": total,
-            "elf_scanned": elf_scanned,
-            "symlinks_scanned": symlinks_scanned,
-        }
-        self.plan.warnings.append(
-            "lib/bin files were left untouched: static dependency checks cannot "
-            "reliably model APEX, VNDK and linker namespaces"
-        )
 
     def run(self) -> StockCleanupPlan:
         self._scan_gsi_apks()
         stock_apks = self.scan_stock_apks()
-        self.stock_apks_cache = stock_apks
         self.plan.scanned["stock_apks"] = len(stock_apks)
         self.plan.scanned["gsi_apks"] = len(self._gsi_apks or [])
         self.plan.items.extend(self._collect_oat())
+        overlays = [
+            info
+            for info in stock_apks
+            if info.manifest.is_overlay or info.rel.startswith("overlay/")
+        ]
+        overlay_ids = {id(info) for info in overlays}
         apps = [
             info
             for info in stock_apks
-            if info.rel.startswith("app/") or info.rel.startswith("priv-app/")
+            if id(info) not in overlay_ids
+            and (
+                info.rel.startswith("app/")
+                or info.rel.startswith("priv-app/")
+            )
         ]
-        overlays = [
-            info for info in stock_apks if info.rel.startswith("overlay/")
-        ]
-        removed_apks = self._collect_unusable_apks(apps + overlays)
-        removed_packages = {
-            info.manifest.package
-            for info in removed_apks
-            if info.manifest.package
-        }
-        self._collect_overlays(
-            [info for info in overlays if info not in removed_apks],
-            removed_packages,
-        )
-        self._collect_lib_bin_candidates()
+        self._collect_unusable_apks(apps)
+        self._collect_overlays(overlays)
         return self.plan
 
 
@@ -1229,7 +939,7 @@ def detect_stock_cleanup(
     log: Log,
     gsi_sdk: int | None = None,
 ) -> StockCleanupPlan:
-    """Inspect still-mounted stock partitions for known-invalid files."""
+    """Inspect still-mounted stock partitions for files to clean."""
 
     mounted: dict[str, Path] = {}
     for name, path in raw_parts.items():

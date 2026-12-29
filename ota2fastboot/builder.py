@@ -1095,14 +1095,9 @@ def _run(
                     f"{fmt_size(stock_cleanup_plan.total_bytes())} of file data"
                 )
             else:
-                log("  no invalid stock files found")
+                log("  no stock files to clean")
             for warning in stock_cleanup_plan.warnings:
                 log(f"  warning: {warning}")
-            for candidate in stock_cleanup_plan.candidates:
-                log(
-                    f"  candidate {candidate.partition}/{candidate.path}: "
-                    f"{candidate.reason} (not removed)"
-                )
             stock_cleanup_report = stock_cleanup_plan.to_dict()
 
     overridden: set[str] = set()

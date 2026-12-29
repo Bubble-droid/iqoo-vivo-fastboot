@@ -258,13 +258,13 @@ def render_package_readme(
         count = removed.get("items", 0)
         if count:
             cleanup_line = (
-                f"\n- 已自动清理仍挂载原厂分区中的 {count} 个无效文件"
+                f"\n- 已自动清理仍挂载原厂分区中的 {count} 个文件"
                 f"（{fmt_size(removed.get('bytes', 0))}），并按清理后的实际"
                 "镜像大小重建受影响分区。"
             )
         else:
             cleanup_line = (
-                "\n- 已检查仍挂载的原厂分区，未发现需要清理的无效文件。"
+                "\n- 已检查仍挂载的原厂分区，未发现需要清理的文件。"
             )
 
     if gsi is None:
@@ -550,9 +550,9 @@ def render_build_md(
             "",
             "## GSI stock cleanup",
             "",
-            "Known-invalid files in still-mounted stock partitions were removed",
-            "before AVB re-signing; affected images were rebuilt at their actual",
-            "cleaned size.",
+            "Stock files removed from still-mounted stock partitions before AVB",
+            "re-signing; affected images were rebuilt at their actual cleaned",
+            "size.",
             "",
             f"Removed {removed.get('items', 0)} paths, "
             f"{removed.get('bytes', 0)} bytes "
@@ -601,15 +601,6 @@ def render_build_md(
                     f"{item.get('fs', 0)} |"
                 )
             lines.append("")
-        candidates = (
-            (stock_cleanup.get("candidates") or {}).get("lib_bin") or []
-        )
-        if candidates:
-            lines += [
-                f"lib/bin report-only candidates: {len(candidates)} "
-                "(not removed; see `meta/build.json`).",
-                "",
-            ]
         warnings = stock_cleanup.get("warnings") or []
         if warnings:
             lines += ["Warnings: " + "; ".join(str(item) for item in warnings), ""]

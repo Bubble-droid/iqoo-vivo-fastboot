@@ -137,11 +137,14 @@ def _manifest_bytes(
     *,
     package: str,
     version_code: int | None = None,
-    min_sdk: int | None = None,
+    min_sdk: int | str | None = None,
+    target_sdk: int | None = None,
     shared_user_id: str | None = None,
     overlay_target: str | None = None,
     overlay_static: bool | None = None,
     uses_libraries: list[tuple[str, bool]] | None = None,
+    persistent: bool | None = None,
+    has_activity: bool = False,
 ) -> bytes:
     pool = _Pool()
     chunks: list[bytes] = []
@@ -151,8 +154,13 @@ def _manifest_bytes(
     if shared_user_id is not None:
         manifest_attrs.append(("sharedUserId", shared_user_id))
     chunks.append(_start_chunk(pool, "manifest", manifest_attrs))
-    if min_sdk is not None:
-        chunks.append(_start_chunk(pool, "uses-sdk", [("minSdkVersion", min_sdk)]))
+    if min_sdk is not None or target_sdk is not None:
+        sdk_attrs: list[tuple[str, str | int | bool]] = []
+        if min_sdk is not None:
+            sdk_attrs.append(("minSdkVersion", min_sdk))
+        if target_sdk is not None:
+            sdk_attrs.append(("targetSdkVersion", target_sdk))
+        chunks.append(_start_chunk(pool, "uses-sdk", sdk_attrs))
         chunks.append(_end_chunk(pool, "uses-sdk"))
     if overlay_target is not None:
         overlay_attrs: list[tuple[str, str | int | bool]] = [
@@ -162,6 +170,17 @@ def _manifest_bytes(
             overlay_attrs.append(("isStatic", overlay_static))
         chunks.append(_start_chunk(pool, "overlay", overlay_attrs))
         chunks.append(_end_chunk(pool, "overlay"))
+    if persistent is not None or has_activity:
+        app_attrs: list[tuple[str, str | int | bool]] = []
+        if persistent is not None:
+            app_attrs.append(("persistent", persistent))
+        chunks.append(_start_chunk(pool, "application", app_attrs))
+        if has_activity:
+            chunks.append(
+                _start_chunk(pool, "activity", [("name", ".Main")])
+            )
+            chunks.append(_end_chunk(pool, "activity"))
+        chunks.append(_end_chunk(pool, "application"))
     for library, required in uses_libraries or []:
         chunks.append(
             _start_chunk(
@@ -190,16 +209,12 @@ class _FakeImage:
         self,
         files: dict[str, bytes] | None = None,
         *,
-        symlinks: dict[str, str] | None = None,
         extra_entries: list[tuple[str, str, int]] | None = None,
     ) -> None:
         self.files = files or {}
-        self.symlinks = symlinks or {}
         self._entries: dict[str, tuple[str, int]] = {}
         for rel, data in self.files.items():
             self._entries[rel] = ("file", len(data))
-        for rel, target in self.symlinks.items():
-            self._entries[rel] = ("symlink", len(target))
         for rel, kind, size in extra_entries or []:
             self._entries[rel] = (kind, size)
 
@@ -210,9 +225,6 @@ class _FakeImage:
 
     def read_bytes(self, rel: str) -> bytes:
         return self.files[rel]
-
-    def read_symlink(self, rel: str) -> str | None:
-        return self.symlinks.get(rel)
 
 
 def _detector(
@@ -248,6 +260,23 @@ class ManifestParserTests(unittest.TestCase):
             manifest.uses_libraries,
             [("org.example.lib", True), ("optional.lib", False)],
         )
+        self.assertTrue(manifest.is_overlay)
+        self.assertFalse(manifest.application_persistent)
+        self.assertFalse(manifest.has_activity)
+
+    def test_parses_sdk_codename_and_application_fields(self) -> None:
+        raw = _manifest_bytes(
+            package="com.example.app",
+            min_sdk="S",
+            target_sdk=30,
+            persistent=True,
+            has_activity=True,
+        )
+        manifest = parse_axml_manifest(raw)
+        self.assertEqual(manifest.min_sdk, 31)
+        self.assertEqual(manifest.target_sdk, 30)
+        self.assertTrue(manifest.application_persistent)
+        self.assertTrue(manifest.has_activity)
 
     def test_rejects_non_axml(self) -> None:
         with self.assertRaises(ValueError):
@@ -256,7 +285,7 @@ class ManifestParserTests(unittest.TestCase):
 
 class DetectionTests(unittest.TestCase):
     def test_removes_oat_and_keeps_apk(self) -> None:
-        apk = _apk_bytes(package="com.example.foo")
+        apk = _apk_bytes(package="com.example.foo", has_activity=True)
         gsi = _FakeImage({"system/bin/linker64": b"x"})
         vendor = _FakeImage(
             {"app/Foo/Foo.apk": apk},
@@ -280,99 +309,77 @@ class DetectionTests(unittest.TestCase):
             [item.path for item in plan.items],
         )
 
-    def test_overlay_target_missing_is_removed(self) -> None:
-        overlay = _apk_bytes(
-            package="com.example.overlay",
+    def test_all_overlays_are_removed(self) -> None:
+        framework = _apk_bytes(package="android")
+        active = _apk_bytes(
+            package="com.example.active",
+            overlay_target="android",
+            overlay_static=True,
+        )
+        missing = _apk_bytes(
+            package="com.example.missing",
             overlay_target="com.missing.package",
             overlay_static=True,
         )
-        gsi = _FakeImage({"system/bin/linker64": b"x"})
-        vendor = _FakeImage({"overlay/Old/Old.apk": overlay})
-        detector, temp = _detector(gsi, {"vendor": vendor})
-        try:
-            plan = detector.run()
-        finally:
-            detector.close()
-            temp.cleanup()
-        self.assertEqual(plan.removals(), {"vendor": ["overlay/Old/Old.apk"]})
-        self.assertIn("com.missing.package", plan.items[0].reason)
-
-    def test_overlay_resource_checks(self) -> None:
-        framework = _apk_bytes(package="android")
-        keep = _apk_bytes(
-            package="com.example.keep",
-            overlay_target="android",
-            overlay_static=True,
-        )
-        drop = _apk_bytes(
-            package="com.example.drop",
-            overlay_target="android",
-            overlay_static=True,
-        )
-        partial = _apk_bytes(
-            package="com.example.partial",
-            overlay_target="android",
-            overlay_static=True,
-        )
-        gsi = _FakeImage(
-            {"system/framework/framework-res.apk": framework},
-        )
+        gsi = _FakeImage({"system/framework/framework-res.apk": framework})
         vendor = _FakeImage(
             {
-                "overlay/Keep/Keep.apk": keep,
-                "overlay/Drop/Drop.apk": drop,
-                "overlay/Partial/Partial.apk": partial,
+                "overlay/Active/Active.apk": active,
+                "overlay/Missing/Missing.apk": missing,
             }
         )
         detector, temp = _detector(gsi, {"vendor": vendor})
-        detector.aapt2 = "aapt2"
-        resource_map = {
-            "overlay/Keep/Keep.apk": {("bool", "present")},
-            "overlay/Drop/Drop.apk": {("bool", "absent")},
-            "overlay/Partial/Partial.apk": {
-                ("bool", "present"),
-                ("bool", "absent"),
-            },
-            "system/framework/framework-res.apk": {("bool", "present")},
-        }
-        detector.dump_resources = lambda info: resource_map.get(info.rel)  # type: ignore[method-assign]
         try:
             plan = detector.run()
         finally:
             detector.close()
             temp.cleanup()
-        self.assertEqual(plan.removals(), {"vendor": ["overlay/Drop/Drop.apk"]})
-        self.assertIn("all overlaid resources", plan.items[0].reason)
+        self.assertEqual(
+            plan.removals(),
+            {
+                "vendor": [
+                    "overlay/Active/Active.apk",
+                    "overlay/Missing/Missing.apk",
+                ]
+            },
+        )
+        self.assertTrue(
+            all("GSI system resources/theme" in item.reason for item in plan.items)
+        )
 
-    def test_overlay_with_no_resources_parser_is_kept(self) -> None:
-        framework = _apk_bytes(package="android")
+    def test_overlay_in_app_path_is_removed(self) -> None:
         overlay = _apk_bytes(
-            package="com.example.unknown",
+            package="com.example.overlay",
             overlay_target="android",
             overlay_static=True,
         )
-        gsi = _FakeImage({"system/framework/framework-res.apk": framework})
-        vendor = _FakeImage({"overlay/Unknown/Unknown.apk": overlay})
+        gsi = _FakeImage({"system/bin/linker64": b"x"})
+        vendor = _FakeImage({"app/Overlay/Overlay.apk": overlay})
         detector, temp = _detector(gsi, {"vendor": vendor})
-        detector.aapt2 = "aapt2"
-        detector.dump_resources = lambda info: None  # type: ignore[method-assign]
         try:
             plan = detector.run()
         finally:
             detector.close()
             temp.cleanup()
-        self.assertEqual(plan.removals(), {})
+        self.assertEqual(
+            plan.removals(),
+            {"vendor": ["app/Overlay/Overlay.apk"]},
+        )
 
     def test_unusable_apks(self) -> None:
         framework = _apk_bytes(package="android")
-        too_new = _apk_bytes(package="com.example.new", min_sdk=99)
+        too_new = _apk_bytes(
+            package="com.example.new", min_sdk=99, has_activity=True
+        )
         missing_lib = _apk_bytes(
             package="com.example.lib",
             uses_libraries=[("org.example.missing", True)],
+            has_activity=True,
         )
         platform_uid = _apk_bytes(
             package="com.example.platform",
             shared_user_id="android.uid.system",
+            has_activity=True,
         )
         gsi = _FakeImage(
             {
@@ -410,10 +417,47 @@ class DetectionTests(unittest.TestCase):
             },
         )
 
+    def test_invalid_sdk_and_non_persistent_helpers_are_removed(self) -> None:
+        invalid = _apk_bytes(
+            package="com.example.invalid",
+            min_sdk=32,
+            target_sdk=31,
+            persistent=True,
+        )
+        helper = _apk_bytes(package="com.example.helper")
+        persistent = _apk_bytes(package="com.example.persistent", persistent=True)
+        activity = _apk_bytes(package="com.example.activity", has_activity=True)
+        gsi = _FakeImage({"system/bin/linker64": b"x"})
+        vendor = _FakeImage(
+            {
+                "app/Invalid/Invalid.apk": invalid,
+                "app/Helper/Helper.apk": helper,
+                "app/Persistent/Persistent.apk": persistent,
+                "app/Activity/Activity.apk": activity,
+            }
+        )
+        detector, temp = _detector(gsi, {"vendor": vendor})
+        try:
+            plan = detector.run()
+        finally:
+            detector.close()
+            temp.cleanup()
+        removed = {item.path: item.reason for item in plan.items}
+        self.assertEqual(
+            set(removed),
+            {
+                "app/Invalid/Invalid.apk",
+                "app/Helper/Helper.apk",
+            },
+        )
+        self.assertIn("targetSdkVersion", removed["app/Invalid/Invalid.apk"])
+        self.assertIn("no activities", removed["app/Helper/Helper.apk"])
+
     def test_provided_library_is_not_removed(self) -> None:
         apk = _apk_bytes(
             package="com.example.lib",
             uses_libraries=[("org.example.present", True)],
+            has_activity=True,
         )
         gsi = _FakeImage(
             {
@@ -433,8 +477,12 @@ class DetectionTests(unittest.TestCase):
 
     def test_shadowed_package_version_rules(self) -> None:
         gsi_app = _apk_bytes(package="com.example.same", version_code=10)
-        older = _apk_bytes(package="com.example.same", version_code=9)
-        newer = _apk_bytes(package="com.example.same", version_code=11)
+        older = _apk_bytes(
+            package="com.example.same", version_code=9, has_activity=True
+        )
+        newer = _apk_bytes(
+            package="com.example.same", version_code=11, has_activity=True
+        )
         gsi = _FakeImage({"system/app/Same/Same.apk": gsi_app})
         vendor = _FakeImage(
             {
@@ -461,16 +509,9 @@ class DetectionTests(unittest.TestCase):
             ["app/Older/Older.apk"],
         )
 
-    def test_lib_bin_is_report_only(self) -> None:
+    def test_lib_bin_files_are_ignored(self) -> None:
         gsi = _FakeImage({"system/lib64/libc.so": b"not elf"})
-        vendor = _FakeImage(
-            {},
-            symlinks={"lib64/libgone.so": "/vendor/lib64/missing.so"},
-            extra_entries=[
-                ("lib64/libfoo.so", "file", 10),
-            ],
-        )
-        vendor.files["lib64/libfoo.so"] = b"not elf"
+        vendor = _FakeImage({"lib64/libfoo.so": b"not elf"})
         detector, temp = _detector(gsi, {"vendor": vendor})
         try:
             plan = detector.run()
@@ -478,10 +519,8 @@ class DetectionTests(unittest.TestCase):
             detector.close()
             temp.cleanup()
         self.assertEqual(plan.removals(), {})
-        reasons = [item.reason for item in plan.candidates]
-        self.assertTrue(any("dangling internal symlink" in reason for reason in reasons))
-        self.assertIn("lib_bin", plan.scanned)
-        self.assertGreaterEqual(plan.scanned["lib_bin"]["files"], 1)
+        self.assertNotIn("lib_bin", plan.scanned)
+        self.assertNotIn("candidates", plan.to_dict())
 
 
 class MergeTests(unittest.TestCase):

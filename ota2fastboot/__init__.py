@@ -51,10 +51,10 @@ What the converter does:
    with ``system.img`` or the image itself); sparse images are expanded, the
    logical ``system`` partition grows when needed, and the GSI's AVB footer is
    replaced by one signed with ``--avb-key``.  Still-mounted stock partitions
-   are cleaned of known-invalid files by default (``--keep-stock-files``
-   disables it): stale ART artifacts, overlays whose target is absent and
-   unusable APKs are removed, and affected images are rebuilt at their actual
-   cleaned size before AVB signing.  With ``--overrides`` build-time
+   are cleaned by default (``--keep-stock-files`` disables it): stale ART
+   artifacts, stock overlays and unusable or helper-only stock APKs are
+   removed, and affected images are rebuilt at their actual cleaned size
+   before AVB signing.  With ``--overrides`` build-time
    files are merged into the supported dynamic partitions (``system``,
    ``system_ext``, ``product``, ``vendor``, ``vendor_dlkm``, ``odm``) on ext4
    or EROFS before the AVB chain is rebuilt; system-as-root override paths

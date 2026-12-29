@@ -264,3 +264,198 @@ framework 预编译的 ART 产物、目标应用已不存在的 overlay APK，�
 - 仅验证本样本 OTA 与 crDroid GSI；其他机型、GSI 与长期运行稳定性未验证；清理规则
   可能随 GSI 实现差异出现漏报/保守保留。
 - 实机启动、overlay 生效、ART 重新编译与 vendor HAL 行为仍需另行实机验证。
+
+## 8. 原厂 overlay 与保守保留 APK 清理（2026-12-29）
+
+日期：2026-12-29
+状态：实现、单元测试与真实 OTA + GSI 构建验证完成；未做实机刷入验证。
+说明：本节规则取代第 7 节中“按目标包/资源保留 overlay”和“lib/bin 扫描只报告”
+的旧行为，其余清理与缩容机制沿用第 7 节。
+
+### 8.1 实机只读审计
+
+对已连接设备（Android 17 / SDK 37，刷入清理功能之前的旧构建）做只读排查，
+未写入、未 remount、未删除、未重启。原厂 `vendor`、`odm`、`vendor_dlkm` 均为
+EROFS 只读挂载；`/odm` 无 app/apk/bin，只有配置、权限 XML 与 SELinux 策略；
+`/vendor_dlkm` 只有 `etc` 与 339 个内核模块。
+
+设备仍包含旧规则会删除的 6 个 `app/*/oat` 目录和 7 个 `STATE_MISSING_TARGET`
+overlay（BBKAccount、BBKCloud、VivoBrowser、VivoDaemonService、VivoOffice、
+VivoShare、VivoResRRO，target `vivo`）。已注册 `/vendor` 包为 6 个 app + 11 个
+overlay；`/vendor/overlay` 实际有 12 个 APK，其中 `WifiResTarget_cape.apk` 与
+`WifiResTarget_spf.apk` 同包名但只注册了 `_spf`；`powermodule_java.apk` 未被
+PackageManager 注册。
+
+#### 已确认生效
+
+- `CneApp.apk`（`com.qualcomm.qti.cne`）：共享 UID
+  `com.qualcomm.qti.qtidataservices`，persistent 进程 `.qtidataservices` 正在运行；
+  `ServiceRecord` 显示启动请求来自 `LOCKED_BOOT_COMPLETED`，负责 Qualcomm 网络
+  连接引擎。
+- `CACertService.apk`（`vendor.qti.hardware.cacert.server`）：同共享 UID/进程，
+  `CACertService` 已启动（`startRequested=true`），提供 CA 证书服务。
+- `FrameworksResTarget_Vendor.apk`（`android.overlay.target`）：`STATE_ENABLED`，
+  13 条 idmap 映射到 `framework-res`（圆角、蓝牙电流、Doze、5G、导航栏等设备配置）。
+- `VivoFrameworksResRRO.apk`（`android.overlay.vrro`）：`STATE_ENABLED`，27 条映射
+  到 `framework-res`（cutout、状态栏高度、圆角、颜色等）；仅
+  `config_secondaryHomeComponent` 一条找不到。
+- `WifiResTarget.apk`（`com.android.wifi.resources.overlay.target`）：
+  `STATE_ENABLED`，4 条映射到 APEX 内 `ServiceWifiResources`（SoftAP 桥接、
+  MultiSta 并发等）。
+- `WifiResTarget_spf.apk`（`com.android.wifi.resources.overlay.taro`）：
+  `STATE_ENABLED`，11 条映射到 `ServiceWifiResources`（5/6GHz、SAE H2E、SoftAP
+  6GHz/11ax 等）；5 条旧资源在 Android 17 缺失但仍启用。
+
+#### 四个保留 overlay 的具体覆盖
+
+- `FrameworksResTarget_Vendor.apk`：`config_defaultPinnerServiceFiles`（把 vendor
+  QGL/GLNext 库和性能 oat 加入 pinner）、`config_dozeAlwaysOnDisplayAvailable=true`、
+  `config_dozeAlwaysOnEnabled=false`、`config_showNavigationBar=true`、
+  `config_telephony5gNonStandalone=true`、`config_telephony5gStandalone=true`、
+  `config_useDevInputEventForAudioJack=true`、圆角 `20dp`、蓝牙电流/电压参数。
+- `VivoFrameworksResRRO.apk`：`config_biometric_sensors=["0:2:15"]`、
+  `config_fillMainBuiltInDisplayCutout=false`、`config_supportsCamToggle=false`、
+  `config_supportsMicToggle=false`、`config_useRoundIcon=true`、6 个颜色
+  （accent/background/primary 等）、`rounded_corner_radius=81px`、状态栏高度
+  32dp、`config_icon_mask`、`config_mainBuiltInDisplayCutout`、
+  `config_secondaryHomePackage/Component`、`xml/power_profile`。
+- `WifiResTarget.apk`：4 个 Wi-Fi 开关全部设为 `false`
+  （`config_wifiBridgedSoftApSupported`、
+  `config_wifiMultiStaLocalOnlyConcurrencyEnabled`、
+  `config_wifiMultiStaNetworkSwitchingMakeBeforeBreakEnabled`、
+  `config_wifiMultiStaRestrictedConcurrencyEnabled`）。
+- `WifiResTarget_spf.apk`：14 个 Wi-Fi bool 设为 `true`（5/6GHz、SAE H2E、SoftAP
+  6GHz/11ax/beamformer、后台扫描等）、
+  `config_wifi_partial_scan_results_fetching_period_ms=1000`、
+  `config_wifi_tcp_buffers="524288,1048576,2097152,524288,1048576,4194304"`。
+
+这些 overlay 虽在实机生效，但会覆盖 GSI 自带的系统资源与主题，因此改为全部删除。
+
+#### 已注册但当前未见实际调用
+
+- `IWlanService.apk`（`vendor.qti.iwlan`）：已注册，声明 `IWlanDataService`/
+  `IWlanNetworkService`/`QualifiedNetworksServiceImpl`，但没有 `ServiceRecord`、
+  没有进程；当前 GSI 的 `com.google.android.iwlan` 正被 `com.android.phone` 绑定运行。
+- `TrustZoneAccessService.apk`（`com.qualcomm.qti.qms.service.trustzoneaccess`）：
+  已注册，导出 `TZAccessService`，当前无绑定、无进程；面向 QMS/原厂框架的客户端在
+  GSI 中不存在。
+- `TimeService.apk`（`com.qualcomm.timeservice`）：已注册，仅 `TIME_SET` 广播接收器，
+  当前无进程；原生 `time_daemon` 在运行。
+- `com.qualcomm.qti.gpudrivers.taro.api32.apk`：已注册，`ro.gfx.driver.1` 指向它，
+  `dumpsys gpu` 识别为 `Pre-release Game Driver`；APK 仅 8.5KB，含空
+  whitelist/manifest，实际 GL/Vulkan 驱动在 `/vendor/lib64`，`driverPackageName=system`。
+
+#### 确认无效 / 冗余
+
+- `powermodule_java.apk`（`com.qti.powermodule`）：`pm list packages -u`、
+  `dumpsys package` 均无此包，无进程/服务；清单 `minSdkVersion=S(31)`、
+  `targetSdkVersion=30`。具体被 PackageManager 跳过的原因未从当前 logcat 确认。
+- `WifiResTarget_cape.apk`：与 `WifiResTarget_spf.apk` 同包名
+  `com.android.wifi.resources.overlay.taro`，但内容不同；PackageManager 只注册了
+  `_spf`，`_cape` 未注册且无进程。
+
+#### 待删 app manifest 特征
+
+- `IWlanService.apk`：`minSdkVersion=32`、`targetSdkVersion=31`（min > target），
+  非 persistent、无 Activity，仅有 3 个 telephony service。
+- `powermodule_java.apk`：`minSdkVersion="S"`（31）、`targetSdkVersion=30`
+  （min > target），persistent=true、无 Activity。
+- `TrustZoneAccessService.apk`：min/target=31，非 persistent、无 Activity，仅 1 个
+  导出 service。
+- `TimeService.apk`：min=31、target=33，非 persistent、无 Activity，仅 1 个
+  `TIME_SET` receiver。
+- `com.qualcomm.qti.gpudrivers.taro.api32.apk`：min=32、target=34，非 persistent、
+  无 Activity、无组件。
+- 保留：`CneApp.apk`、`CACertService.apk` 均 persistent=true，是
+  `.qtidataservices` 进程的实际启动者。
+
+#### bin / lib
+
+- `/vendor/bin` 407 个条目（含 181 个 toybox/toolbox 符号链接、脚本、测试/诊断
+  工具），`/vendor/bin/hw` 83 个 HAL 二进制；`/vendor/lib` 1030 项、
+  `/vendor/lib64` 1352 项、`/vendor/lib/modules` 339 项、`/vendor_dlkm/lib/modules`
+  339 项。
+- 实机约 120 个 vendor bin 进程在运行，`/vendor/bin/hw` 83 个中约 70 个在运行
+  （含以进程名 `media.hwcodec` 运行的 `vendor.qti.media.c2@1.0-service`、
+  `.qti.media.c2audio@1.0-service`）。运行中的 HAL/守护进程覆盖音频、蓝牙、相机、
+  DRM/CAS、门禁、GNSS、健康、红外、Keymaster/Keymint、灯、NFC、电源、安全元件、
+  传感器、热控、USB、WiFi、显示/媒体、vivo 专有 HAL 等，均为正常启动所需。
+- `/vendor/bin/hw` 当前未运行的代表项：旧版 `android.hardware.keymaster@4.0-service-qti`
+  （4.1 在跑）、`android.hardware.media.omx@1.0-service`（Codec2 在跑）、
+  `android.hardware.secure_element@1.2-service`（`vendor.qti.secure_element@1.2-service`
+  在跑）、`vendor.qti.hardware.alarm@1.0-service`、
+  `vendor.qti.hardware.factory@1.0-service`、
+  `vendor.qti.memory.pasrmanager@1.0-service`、`vendor.qti.psiclient@1.0-service`、
+  `vendor.novatek.hardware.visdisplaysrv@1.0-service-dummy`、`hostapd`（热点时按需
+  启动）、以及 `capabilityconfigstoretest`/`lcmctl_test`/`test_asan`。
+- `/vendor/bin` 未直接出现在 init rc 的条目主要是 toybox 命令链接、测试/工厂/诊断
+  工具（`diag_*`、`fm*`、`ftm*`、`qmi-framework-tests`、`qseecom_sample_client`、
+  `teetest_client`、`qvrcameratest` 等）和按脚本/条件调用的辅助程序；正常运行时
+  logcat 中 `CANNOT LINK EXECUTABLE`、`library not found`、`dlopen failed` 均为 0。
+- 旧 R4 静态扫描报告 91 个候选（90 个 ELF 未解析 `DT_NEEDED` + 1 个悬空符号链接），
+  实机运行正常说明静态依赖分析误报较多。按用户要求已完全移除 lib/bin 扫描、
+  candidate 日志与 `stock_cleanup.candidates` 字段。
+
+### 8.2 最终规则
+
+- 删除仍挂载原厂分区中的全部 overlay APK（manifest 含 `<overlay>` 或位于
+  `overlay/` 下），不再依赖 `aapt2` 做资源对比。
+- 删除不可用或无效的原厂 app APK：`minSdkVersion` 高于 GSI SDK、
+  `minSdkVersion` 高于 `targetSdkVersion`、平台共享 UID 签名冲突、缺失 required
+  `<uses-library>`、与 GSI 同包名且签名不同且版本不高于 GSI 版本而被遮蔽；签名比较
+  使用 `apksigner`，缺失时跳过并告警。
+- 删除非 persistent 且不含 Activity 的原厂 app APK（仅 service、receiver 或无组件，
+  例如辅助服务与驱动元数据包）；带 Activity 或声明 `android:persistent` 的应用保留。
+- 保留原有 `oat` 清理、用户 `--overrides` 优先、`--keep-stock-files` 关闭、清理后
+  重建并缩容等行为；lib/bin 不扫描、不删除。
+- AXML 解析新增 `application.persistent`、`activity`/`activity-alias` 与
+  `<overlay>` 标记，`minSdkVersion`/`targetSdkVersion` 支持 Android 代号
+  （Q=29、R=30、S=31、T=33、U=34、V=35、B=36、C=37）。
+
+### 8.3 实现
+
+- `ota2fastboot/stock_cleanup.py`：移除 `aapt2` 资源对比与全部 lib/bin ELF/符号链接
+  扫描代码；`_collect_overlays()` 直接删除全部 overlay；`_collect_unusable_apks()`
+  新增 `minSdkVersion > targetSdkVersion` 与“非 persistent 且无 Activity”规则；
+  删除 `candidates` 字段及 `to_dict()` 中的 `candidates` 输出。
+- `ota2fastboot/builder.py`：不再打印 candidate 日志。
+- `ota2fastboot/report.py`：移除 lib/bin 候选报告，清理文案改为“原厂文件”。
+- `ota2fastboot/cli.py`、`ota2fastboot/__init__.py` 与 `README.md`、
+  `README.en.md`、`docs/guide/{zh,en}/{features,scope,usage}.md` 同步新规则；
+  `apksigner` 仍为可选依赖，`aapt2` 不再用于清理。
+
+### 8.4 单元测试
+
+`python3 -m compileall -q ota2fastboot tests` 通过；
+`python3 -m unittest discover -s tests` 63 项全部通过。覆盖：
+
+- AXML 解析 `overlay`、`persistent`、`activity`、SDK 代号；
+- 全部 overlay（含 `overlay/` 与 `app/` 路径）删除；
+- `minSdkVersion > targetSdkVersion` 与非 persistent 无 Activity 规则，persistent
+  与带 Activity 应用保留；
+- 原有不可用 APK 规则、lib/bin 忽略且无 `candidates` 输出；
+- `merge_cleanup_plan()`、`--keep-stock-files`、ext4 缩容与报告。
+
+### 8.5 真实构建验证
+
+样本：`PD2172F_EX_A_15.3.19.0.W30.V000L1` +
+`crDroid-13.1-GSI_treble_arm64-ab-VANILLA-20261202.img`。
+
+- 默认清理构建退出码 0；共删除 23 项、2231378 字节：6 个 `oat`、5 个 app APK
+  （`IWlanService`、`TimeService`、`TrustZoneAccessService`、`gpudrivers.taro.api32`、
+  `powermodule_java`）和 12 个 overlay APK；保留 `CneApp.apk`、`CACertService.apk`。
+- `vendor` EROFS 重建并缩容：1704067072 -> 1664794624 字节（文件系统
+  1651609600 字节）；`meta/build.json` 无 `candidates` 字段，`scanned` 仅含
+  `stock_apks: 19`、`gsi_apks: 843`；构建日志无 candidate/DT_NEEDED 输出。
+- 包内 `verify.sh` 通过（53 个文件）；移除 lib/bin 扫描前后的两次构建删除项、
+  字节数与 `vendor` 缩容结果完全一致。
+- 未做：实机刷入清理后构建的验证（按约定需另行征得用户同意）。
+
+### 8.6 风险与限制
+
+- “非 persistent 且无 Activity”会删除其他机型上仅提供绑定服务或广播接收器的原厂
+  helper APK；这是按当前需求采用的激进规则，需要时可用 `--keep-stock-files` 关闭。
+- 全部 overlay 删除后，原厂针对显示、圆角、Wi-Fi 能力的设备配置不再生效，改由
+  GSI 默认值与 `system` 内配置决定。
+- `apksigner` 缺失时签名相关检查跳过并告警。
+- 未验证清理后实机的显示、Wi-Fi、网络连接与长期稳定性。
