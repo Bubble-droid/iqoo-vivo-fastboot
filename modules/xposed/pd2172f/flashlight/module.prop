@@ -1,0 +1,6 @@
+id=pd2172f_flashlight_fix
+name=PD2172F Flashlight Brightness Fix
+version=0.1.0
+versionCode=1
+author=<owner>
+description=Adds 10-level flashlight brightness slider on PD2172F GSI by bridging SystemUI to the torch sysfs.

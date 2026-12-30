@@ -234,18 +234,21 @@ build_xposed_module() {
   if [[ -d "$module_dir/stubs" ]]; then
     stub_roots+=("$module_dir/stubs")
   fi
+  local hook_pkg_dir="${package_name//.//}"
+  local -a hook_sources=()
+  mapfile -t hook_sources < <(find "$module_dir/hook" -name '*.java' | sort)
   local -a stub_sources=()
   mapfile -t stub_sources < <(find "${stub_roots[@]}" -name '*.java' | sort)
-  local -a javac_sources=("$hook_source")
+  local -a javac_sources=("${hook_sources[@]}")
   if ((${#stub_sources[@]})); then
     javac_sources+=("${stub_sources[@]}")
   fi
   (
     cd "$build_dir" || exit 1
     "$JAVAC" -source 8 -target 8 -nowarn "${javac_sources[@]}" -d classes
-    # Only the hook classes go into the dex. Never bundle io.github.libxposed
-    # or any android.* compile-time stubs.
-    mapfile -t hook_classes < <(find classes -name "${entry_name}*.class" | sort)
+    # Only the hook package classes go into the dex. Never bundle
+    # io.github.libxposed or any android.* compile-time stubs.
+    mapfile -t hook_classes < <(find "classes/$hook_pkg_dir" -name '*.class' | sort)
     [[ ${#hook_classes[@]} -gt 0 ]] ||
       module_die "javac failed: no ${entry_name} classes"
     "$D8" --min-api 26 --output "$build_dir/apk" "${hook_classes[@]}"

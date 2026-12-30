@@ -1,0 +1,6 @@
+id=pd2172f_flashlight_bridge
+name=PD2172F Flashlight Brightness Bridge
+version=0.1.0
+versionCode=1
+author=<owner>
+description=[starting] Root bridge for PD2172F GSI flashlight brightness: maps SystemUI level to torch sysfs.
