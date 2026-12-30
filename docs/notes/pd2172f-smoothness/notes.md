@@ -428,3 +428,119 @@
 
 - 下次刷入包含新 overrides 的镜像后，开机 `sys.boot_completed=1` 会执行 `props.blur` 的 exec；可通过 `disable_window_blurs=1` 与 `mBlurEnabled=false` 确认。
 - 回滚：从 profile 删除 `props.blur` 的 `boot_completed` 或整个组件后重新构建 overrides。
+
+## 2026-12-30：小窗界面掉帧优化计划
+
+### 目标
+
+- 延续 2026-12-29 的「全局动画流畅度、刷新率与性能优化」计划，定位并优化小窗应用的小窗界面内掉帧感。
+- 保持既有 ShadeFix、模糊禁用等最终配置不回退；改动需可复现、可回滚。
+- 只读排查阶段不修改设备；任何设置写入、模块/APK 安装、重启或强杀进程前先征得用户同意。
+
+### 约束
+
+- 不写死机型、序列号、路径、大小；优先复用既有模块与系统配置。
+- 任务产物放 `./.agents/works/small-window-jank/`，命令输出重定向到 `tmp/`。
+- 单文件长度遵守 AGENTS.md 上限；开发记录超限时新建同任务线续篇。
+- 不把开发过程/验证记录写进 README；用户可见行为变化才同步 README。
+
+### TODO
+
+- [x] 确认设备当前状态：模块、模糊/渲染配置、小窗功能实现与入口。
+- [x] 复现并量化小窗界面掉帧：gfxinfo、framestats、SurfaceFlinger/窗口状态。
+- [x] 全屏/小窗同应用 A/B 对照（Settings，同一组 8 次 swipe）并定位根因。
+- [x] 实现最小可行修复（Xposed 模块，虚拟显示改为宿主视图 1:1 并修正 resize 密度正反馈）。
+- [x] 安装模块并重启验证；对比帧统计、framestats、截图与缩放/点按回归。
+- [x] 1:1 方案已达标，无需移植上游 SurfaceView/BLAST 路径。
+- [x] 同步文档、归档开发记录、清理临时物、提交。
+
+### 已确认信息
+
+- 既有全局优化最终方案：禁用全局模糊 + ShadeFix（SystemUI 缓存 `statusbar_colored_icons`、Launcher 强制 `pref_blur_depth=0`）。
+- 既有记录：`docs/notes/pd2172f-smoothness/notes.md`；本次记录并入同文件。
+- 关联模块：`modules/xposed/pd2172f/shade/`、`modules/xposed/pd2172f/freeform/`。
+- 设备：I2022，Android 17 / SDK 37，crDroid 17 GSI（系统文件 2026-12-02），KernelSU + Vector 2.2+。
+- 设备小窗实现仍在旧版 TextureView 路径，早于上游 17.0 的 LMOFreeform 重构（`a83fe14` 版本）。
+- 上游 `0de7fded` 已改为 SurfaceView + BLASTBufferQueue；提交说明指出旧实现每帧经 TextureView 复制。
+
+### 设备固件与上游差异
+
+- `services.jar` 含旧版 `FreeformWindow`（TextureView）、`FreeformConfig`、`LMOFreeformDisplayAdapter`。
+- 旧版尺寸计算：物理屏 1080x2400 / 440dpi，`measureSize` 得窗口 756x960，`measureScale` 得 `scale=min(1080/756,2400/960)=1.42857`，`freeformWidth/Height=1080x1371`；虚拟显示 buffer 为 1080x1371，再由 TextureView 缩放到 756x960；像素约 2.04 倍。
+- 旧版 `LMOFreeformDisplayAdapter.FreeformDisplayDevice.getDisplayDeviceInfoLocked()` 设 `presentationDeadlineNanos = 1e9/120 + 1e9/120 ≈ 16.67ms`，而 Display 0 实际 `presDeadline=11.33ms`；Display 3 模式为 120.00001Hz、`renderFrameRate=0.0`。
+- 旧版关闭小窗存在清理缺陷：DisplayManager 已移除 Display 3，但 SF 残留 `RequestedLayerState{Display 3 ... layerStack=3}`；再次启动小窗改用 Display 4，SF 同时存在残留 Display 3 层。上游 `59b7aa2`（`FLAG_DESTROY_CONTENT_ON_REMOVAL`）与 `7cae6de` 修复；重启后残留清除，本次不扩大改动范围。
+- 旧版 `resizeLocked()` 未置 `PENDING_RESIZE`（上游 `fd7da1f` 修复）；上游 `e16d74e` 避免 system server ANR。
+
+### 复现与 A/B 数据（2026-12-30，UTC+8）
+
+- 启动命令：`am broadcast -n com.libremobileos.freeform/.receiver.StartFreeformReceiver -a com.libremobileos.freeform.START_FREEFORM --es packageName com.android.settings --es activityName com.android.settings.Settings --ei userId 0`
+- 手势：`input swipe 540 1250 540 620 300` / 反向，间隔 0.4s，共 4 组 8 次；每次重置 timestats 与 gfxinfo。
+- 小窗 Display 3（1080x1371@120，presDeadline 16.67ms，TextureView 路径）：
+  - gfxinfo：611 帧 janky 72（11.78%），90th 22ms；framestats（120 帧）：`SyncStart-SyncQueued` p50 5.46ms、`DequeueBufferDuration` p50 5.66ms/p90 9.19ms、`SwapBuffers-IssueDraw` p50 7.29ms、`FrameCompleted-Intended` p50 18.34ms、`DisplayPresent-Intended` p50 40.68ms；deadline miss 10.8%。
+  - SF timestats：Display 0 `totalFrames=627 missedFrames=169`；Display 3 `totalFrames=606 janky=168`（appBufferStuffing 384、sfScheduling 82、sfLongCpu 75）；宿主聚合层 `totalTimelineFrames=592 janky=97`。
+- 小窗 Display 4 二次复现（同一路径）：gfxinfo 652 帧 janky 43（6.60%），90th 19ms；framestats p90 `DequeueBufferDuration` 7.76ms、`SyncStart-SyncQueued` 9.00ms、`SwapBuffers-IssueDraw` 9.41ms；SF timestats Display 0 `662 帧 / missed 74`，Settings 层 `647 帧 / janky 107`（appBufferStuffing 366、sfScheduling 55、sfLongCpu 38）。
+- 全屏 Settings（同应用同手势，Display 0）：
+  - gfxinfo：684 帧 janky 7（1.02%），90th 9ms。
+  - framestats：`SyncStart-SyncQueued` p50 0.11ms、`DequeueBufferDuration` p50 0.02ms、`SwapBuffers-IssueDraw` p50 1.93ms、`FrameCompleted-Intended` p50 6.41ms、`DisplayPresent-Intended` p50 24.00ms；deadline miss 0.8%。
+  - SF timestats：684 帧 missedFrames 2；Settings 层 janky 2（appBufferStuffing 300、sfScheduling 1、sfLongCpu 0）。
+- 结论：掉帧不在 Settings 应用自身或测试手势，而在小窗双显示链路；主要阻塞发生在 app 生产者等待 buffer（`DequeueBufferDuration`/`SyncQueued→SyncStart`）以及渲染提交（`IssueDraw→SwapBuffers`），与 1080x1371→756x960 超采样 + TextureView 每帧额外合成/消费路径一致。
+
+### 实现结论
+
+- 最终模块：`modules/xposed/pd2172f/freeform/`（0.2.0，system/0 作用域），hook `FreeformWindow.measureScale()` 后设 `freeformWidth/Height = width/height`、`scale = 1`、`densityDpi = round(物理屏 densityDpi / 原始 scale)`；物理密度取 `context.resources.displayMetrics.densityDpi`，不依赖 `FreeformConfig` 当前密度。
+- 修复后同协议验证：gfxinfo 741 帧 janky 1（0.13%）、90th 7ms；SF Display 0 `757 帧 missed 0`、Settings 层 `738 帧 janky 2`；framestats `DequeueBufferDuration` p50/p90 0.02ms、`SyncStart-SyncQueued` p50 0.09ms、`FrameCompleted-Intended` p50 5.10ms、`DisplayPresent-Intended` p50 24.00ms、逾期帧 0%。
+- 缩放回归：连续两次放大得 `804x1008 328dpi`、`852x1056 347dpi`，界面等比放大且点击坐标映射正确；第一版按 config 缓存密度的方案会在 resize 时正反馈缩小，已彻底移除。
+
+### 授权记录
+
+- 2026-12-30：用户允许操作设备复现小窗并做只读性能采样（启动小窗、发送滑动/点按手势、读取 gfxinfo/atrace/logcat）。
+- 2026-12-30：用户同意安装测试 Xposed 模块、Vector 启用 `system/0` 作用域并重启复测；回滚为 Vector 禁用/卸载并重启。
+
+### 采样文件
+
+- `.agents/works/small-window-jank/tmp/measure/`：`small-timestats-1.txt`、`small-framestats-1.txt`、`small-timestats-2.txt`、`small-framestats-2.txt`、`full-timestats-1.txt`、`full-framestats-1.txt`、`fix3-timestats.txt`、`fix3-framestats.txt`、`fs-ab-summary.txt`、`fs-final-summary.txt`、各阶段截图等。
+- `.agents/works/small-window-jank/tmp/state/`：设备状态快照。
+
+## 2026-12-30：定位小窗 TextureView 超采样瓶颈并实现 1:1 虚拟显示
+
+### 目标
+
+延续 `pd2172f-smoothness`（全局动画流畅度、刷新率与性能优化），定位并优化小窗应用在小窗界面内的掉帧感；不回退禁用全局模糊 + ShadeFix 的最终方案。
+
+### 根因定位
+
+- 小窗组件为 LibreMobileOS LMOFreeform / Sidebar：`com.libremobileos.freeform`、`com.libremobileos.sidebar`，`FreeformWindow` 位于 `services.jar` 的 `classes3.dex`，运行于 `system_server`。设备 GSI 系统文件日期 2026-12-02，早于上游 crDroid 17.0 的 `0de7fde` SurfaceView + BLASTBufferQueue 重构，仍走旧版 `TextureView`/`SurfaceTexture` 路径。
+- 旧版 `FreeformWindow.measureScale()`：`scale = min(1080/756, 2400/960) = 1.4285715`，`freeformWidth/Height = 1080x1371`，`densityDpi = 440`；虚拟显示渲染 1080x1371，再经 TextureView 每帧复制并缩放到宿主 756x960，像素约 2.04 倍。
+- 同协议 A/B（Settings，8 次 `input swipe`）：
+  - 原始小窗（Display 3）：gfxinfo 611 帧 janky 72（11.78%），90th 22ms；再次复现（Display 4）652 帧 janky 43（6.60%）。SF timestats Display 0 missedFrames 169 / 74；Settings 层 janky 168 / 107，其中 appBufferStuffing 384 / 366、sfScheduling 82 / 55、sfLongCpu 75 / 38。
+  - 全屏 Settings：gfxinfo 684 帧 janky 7（1.02%），90th 9ms；SF missedFrames 2，Settings 层 janky 2。
+  - framestats 小窗 vs 全屏：`DequeueBufferDuration` p50 5.66ms vs 0.02ms、`SyncStart-SyncQueued` p50 5.46ms vs 0.11ms、`SwapBuffers-IssueDraw` p50 7.29ms vs 1.93ms、`FrameCompleted-Intended` p50 18.34ms vs 6.41ms、`DisplayPresent-Intended` p50 40.68ms vs 24.00ms；逾期帧 10.8% vs 0.8%。
+- 结论：瓶颈在小窗双显示链路的生产者 buffer 反压与宿主 TextureView 复制/缩放，不在 Settings 应用本身或滑动手势。
+- 其他已确认的上游差异：旧版 `presentationDeadlineNanos` 为 8.33ms，adapter 加一帧得 16.67ms（与 120Hz 的 8.33ms 帧间隔不一致）；关闭小窗后 SF 残留 `Display 3` 层（上游 `59b7aa2` `FLAG_DESTROY_CONTENT_ON_REMOVAL`、`7cae6de` 修复）；旧版 `resizeLocked()` 缺 `PENDING_RESIZE`（上游 `fd7da1f`）；上游 `e16d74e` 避免 system server ANR。本次不扩大范围。
+
+### 方案与实现
+
+- 新增 `modules/xposed/pd2172f/freeform/`（libxposed API 102，作用域 `system/0`）：hook `FreeformWindow.measureScale()`，保留上游原始 scale 计算，然后把 `freeformWidth/Height` 改为 `width/height`、`scale = 1`、`densityDpi = round(physicalDensity / originalScale)`（初始 440 / 1.4285715 = 308）。dp 视口与视觉大小不变，触摸映射随 `scale = 1` 正确，去掉 2.04 倍超采样与 TextureView 缩放。
+- `FreeformFix.java` 通过反射访问 Android 与 LMOFreeform 内部类，hook 使用 `PROTECTIVE` 异常模式；失败记录 `hook failed` 并退回原行为。
+- 同步更新 `modules/README.md`、根 `README.md` / `README.en.md` 与新模块 README。
+
+### 关键坑：调整小窗尺寸后界面无限缩小
+
+- 第一版（0.1.0）用 `WeakHashMap<FreeformConfig, Integer>` 缓存“首次密度”，resize 时按缓存基准除当前 `scale`。实际 `ScaleTouchListener.onTouch(ACTION_UP)` 只修改 `rootView.layoutParams` 的宽高并重新调用 `measureScale()`，`FreeformConfig.densityDpi` 不变；而 `FreeformConfig` 在重建时会被新实例继承已缩小的密度，缓存失效后发生正反馈：日志出现 `804x1008 density 308 -> 229`、`770x773 30`、`798x960 117`，每缩放一次界面就小一圈。
+- 第二版（0.2.0）改为从 `context.resources.displayMetrics.densityDpi`（物理屏 440）取恒定基准，每次都用上游 `measureScale()` 算出的原始 `scale` 折算，不再读取或缓存 `freeformConfig.densityDpi` 作为基准。
+- 期间一次尝试读取 `android.view.DisplayInfo.densityDpi` 失败：`NoSuchFieldException: No field densityDpi in class Landroid/view/DisplayInfo`（该字段在 Android 17 改名/隐藏），已去掉该依赖，改用 `context.getResources().getDisplayMetrics().densityDpi`。
+
+### 验证记录
+
+- 构建：`./modules/xposed/pd2172f/freeform/build.sh` 产出 `pd2172f-freeform-0.2.0.apk`；`./dev/build-modules.sh --dry-run` 纳入新模块。
+- 设备：KernelSU + Vector 2.2+，启用模块并设置 `system/0` 作用域，重启后 `system_server` 日志 `hooked FreeformWindow.measureScale`。
+- 虚拟显示：`dumpsys display` 为 756x960 @308dpi；启动日志 `freeform 756x960 @308dpi (base 440, was 1080x1371 scale 1.4285715)`。
+- 同协议 8 次滑动（修复后）：gfxinfo 741 帧 janky 1（0.13%），90th 7ms；SF Display 0 `totalFrames=757 missedFrames=0`，Settings 层 `738 帧 janky 2`，appBufferStuffing 110。framestats：`DequeueBufferDuration` p50/p90 0.02ms、`SyncStart-SyncQueued` p50 0.09ms、`SwapBuffers-IssueDraw` p50 1.69ms、`FrameCompleted-Intended` p50 5.10ms、`DisplayPresent-Intended` p50 24.00ms、逾期帧 0%，已达到甚至优于全屏对照。
+- 缩放回归：连续两次右下角拖动放大，虚拟显示依次为 `804x1008 328dpi`、`852x1056 347dpi`，截图确认界面随窗口等比放大、文字与控件比例正常，不再无限缩小；缩放后点击“已连接的设备”可正常进入页面，坐标映射正确。
+- 既有方案未回退：模糊禁用 + ShadeFix 保持启用。
+
+### 结论与回滚
+
+- 1:1 虚拟显示方案在本 GSI 上足以消除小窗滑动掉帧，无需移植上游 SurfaceView/BLAST（Xposed 实现风险与复杂度更高）。
+- 回滚：Vector 禁用/卸载 `io.github.bubbledroid.iqoo_vivo_fastboot.xposed.freeformfix.pd2172f` 并重启，恢复原 1080x1371 @440dpi 小窗。
+- 上游刷新后若 `FreeformWindow` 改走 SurfaceView/BLAST，本模块 hook 失败即自动退回原实现，届时可移除。

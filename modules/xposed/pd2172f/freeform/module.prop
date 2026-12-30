@@ -1,0 +1,6 @@
+id=pd2172f_freeform_fix
+name=PD2172F Freeform Window Smoothness Fix
+version=0.2.0
+versionCode=2
+author=<owner>
+description=Reduces freeform window jank by rendering the virtual display at the host view resolution.

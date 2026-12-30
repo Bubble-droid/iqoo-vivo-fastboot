@@ -11,6 +11,7 @@
 | [battery](xposed/pd2172f/battery/README.md) | Xposed | 修复双电芯电池容量显示 | [README](xposed/pd2172f/battery/README.md) |
 | [doze](xposed/pd2172f/doze/README.md) | Xposed | 熄屏短时显示指纹图标与 AOD | [README](xposed/pd2172f/doze/README.md) |
 | [shade](xposed/pd2172f/shade/README.md) | Xposed | 缓存 SystemUI 状态栏设置读取并关闭 Launcher 全屏模糊 | [README](xposed/pd2172f/shade/README.md) |
+| [freeform](xposed/pd2172f/freeform/README.md) | Xposed | 降低 GSI 小窗虚拟显示渲染分辨率以消除掉帧 | [README](xposed/pd2172f/freeform/README.md) |
 
 共享构建实现位于 [`common/`](common/)：`build-lib.sh` 提供 Xposed APK 构建
 （`build_xposed_module`）、KernelSU zip 打包（`package_kernelsu_module`）与底层
