@@ -27,3 +27,4 @@
 | [PD2172F GSI 通知栏/QS 与 Launcher 流畅度优化（禁用模糊 + ShadeFix）](pd2172f-smoothness/notes.md) | 2026-12-28 | 定位 SystemUI 每帧 SettingsProvider binder 根因与 Launcher 模糊开销，新增 ShadeFix Xposed 模块并固化禁用模糊配置 |
 | [模块构建脚本公共化与去重](modules-build-shared/notes.md) | 2026-12-29 | 抽取 Xposed APK 构建与 KernelSU zip 打包公共函数，模块 build.sh 仅保留特有参数 |
 | [PD2172F GSI 手电筒亮度调节与状态同步（Xposed + KernelSU）](pd2172f-flashlight/notes.md) | 2026-12-30 | 开放 10 档亮度、同步三处开关，并修复 LED trigger 解绑导致的相机/手电筒回归 |
+| [最终构建产物与实机环境的异常进程排查](device-audit/notes.md) | 2026-12-30 | 解包最终 fastboot 产物与设备运行态交叉比对，确认无原厂监测/上报类驻留组件 |
