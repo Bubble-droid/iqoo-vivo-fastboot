@@ -8,13 +8,12 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import ConfigFile, FontRef, UpdatableFamily, _indent
+from .config import ConfigFile, FontRef, UpdatableFamily, _indent, parse_config
 from .errors import FontPatchError
 from .log import Log
 from .plan import (
     _SCOPE_CATEGORIES,
     _active_font_configs,
-    _existing_postscript_names,
     _matches,
     _used_family_names,
     collect_fallback_codepoints,
@@ -676,13 +675,56 @@ def make_profile_plan(
     return plan
 
 
+def _existing_profile_postscript_names(
+    plan: ProfilePlan,
+    active_configs: list[ConfigFile],
+) -> set[str]:
+    """Return updatable names still covered after profile rewriting."""
+
+    output_files = {
+        (output.partition, output.basename) for output in plan.outputs
+    }
+    names: set[str] = set()
+    for original in active_configs:
+        text = plan.patched_texts.get(original.logical_path)
+        config = (
+            original
+            if text is None
+            else parse_config(original.partition, original.rel, text)
+        )
+        partition = plan.source.partitions.get(config.partition)
+        if partition is None:
+            continue
+        for ref in config.fonts:
+            filename = ref.filename.strip()
+            if not filename or "/" in filename or "\\" in filename:
+                continue
+            if (config.partition, filename) in output_files:
+                if ref.post_script_name:
+                    names.add(ref.post_script_name)
+                continue
+            try:
+                exists = partition.tree.is_file(
+                    partition.path(f"fonts/{filename}")
+                )
+            except (OSError, KeyError, FontPatchError):
+                continue
+            if not exists:
+                continue
+            if ref.post_script_name:
+                names.add(ref.post_script_name)
+            elif len(filename) > 4:
+                names.add(filename[:-4])
+    return names
+
+
 def _build_profile_updatable_family(
     plan: ProfilePlan, output_names: dict[Path, str], log: Log
 ) -> UpdatableFamily | None:
     if not plan.updatable_names:
         return None
     active_configs = _active_font_configs(plan.configs)
-    existing = _existing_postscript_names(plan.source, active_configs)
+    existing = _existing_profile_postscript_names(plan, active_configs)
     missing = sorted(name for name in plan.updatable_names if name not in existing)
     if not missing:
         return None

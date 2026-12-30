@@ -62,13 +62,13 @@ Android：
 
 | 角色 | 宿主字体 | 字重 / 样式 |
 | --- | --- | --- |
-| 拉丁 `sans-serif` | Roboto | Medium 500（默认）、Bold 700，均含 Italic |
-| 拉丁 `serif` | Noto Serif | Medium 500（默认）、Bold 700，均含 Italic |
+| 拉丁 `sans-serif` | Roboto | Bold 700，含 Italic |
+| 拉丁 `serif` | Noto Serif | Bold 700，含 Italic |
 | 拉丁 `monospace` | DejaVu Sans Mono | Bold 700 + Bold Oblique |
-| `system-ui` | Noto Sans CJK SC | Medium 500、Bold 700 |
-| Android product 默认 UI（`google-sans*`、`variable-*`） | Roboto | Medium 500（默认）、Bold 700，均含 Italic |
-| CJK 无衬线（zh-Hans / zh-Hant / ja / ko） | Noto Sans CJK SC / TC / JP / KR | Medium 500、Bold 700 |
-| CJK 衬线（同上语言） | Noto Serif CJK SC / TC / JP / KR | Medium 500、Bold 700 |
+| `system-ui` | Noto Sans CJK SC | Bold 700 |
+| Android product 默认 UI（`google-sans*`、`variable-*`） | Roboto | Bold 700，含 Italic |
+| CJK 无衬线（zh-Hans / zh-Hant / ja / ko） | Noto Sans CJK SC / TC / JP / KR | Bold 700 |
+| CJK 衬线（同上语言） | Noto Serif CJK SC / TC / JP / KR | Bold 700 |
 | CJK 等宽回退（`fallbackFor="monospace"`） | Noto Sans Mono CJK SC / TC / JP / KR | Bold 700 |
 
 同时为 `system-ui` 补 named family，并添加 `ui-sans-serif`、`ui-serif`、
@@ -90,8 +90,8 @@ Android 与 Linux fontconfig 的差异：
   hinting / antialias / rgba / 合成粗斜体策略，以及按请求动态匹配的桌面级
   规则；这些由 Android framework / Skia / 应用和系统设置决定。
 - profile 替换 product 默认 UI 时按角色提供的字重 / 样式展开；原可变字体的
-  100–900 字重会收敛到角色字重（`linux-fontconfig` 为 500 / 700）。不同 OEM
-  的 product 默认 UI 族名可能不同，需在 profile 中配置匹配规则。
+  100–900 字重会收敛到角色字重（`linux-fontconfig` 全部角色统一为 700）。不同
+  OEM 的 product 默认 UI 族名可能不同，需在 profile 中配置匹配规则。
 
 ### profile.json
 
@@ -346,7 +346,9 @@ first-stage 跳过挂载 OTA 的 `product` / `system_ext`；跳过时对应分�
   `postScriptName` 字体）按隐藏映射处理，不作为普通字体槽位；重复以已修补设备为
   来源时保留其 `postScriptName` / `weight` / `style`，仅在目标字体改名时同步文件名，
   全部名字都已覆盖时不重复追加隐藏 family；出现新的缺失名字时才追加带数字后缀的
-  新隐藏 family。
+  新隐藏 family；
+- profile 重写生效配置后，原本引用但已被改为 `font-patch-*` 输出的源字体名不再视为
+  已覆盖，仍会进入隐藏映射，避免 GMS 用动态字体覆盖 profile 输出。
 
 计划文本与 `--json` 报告包含 `updatable` 字段（探测与映射数量、所在配置、隐藏
 family 名与目标字体）。`--dry-run` 不写输出，也会报告这些映射。`--json` 报告还包含
@@ -525,7 +527,7 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - profile 加载校验、`fc-match` 解析与错误处理、角色规则匹配、family-list 匹配、
   product `fonts_customization.xml` 默认 UI 替换与主题字体跳过、`add_families`
   的 `customizationType`、CJK monospace fallback、`system-ui` 与别名添加、
-  重复修补幂等性、多字体输出与 TTC revision；
+  profile 重写后 updatable 隐藏映射、重复修补幂等性、多字体输出与 TTC revision；
 - `--from-device` / 本地来源 / `--module-zip` / 模块元数据参数校验、单字体与
   profile 多字体模块 zip、离线 build props 元数据推导与无属性回退、
   省略 `--output` 的仅模块生成与 dry-run、临时 overrides 清理、

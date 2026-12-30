@@ -1,11 +1,10 @@
 {
   "name": "linux-fontconfig",
-  "description": "Host Linux fontconfig recipe: Roboto sans-serif (Medium default, Bold), Noto Serif serif (Medium default, Bold), DejaVu Sans Mono Bold monospace, Noto Sans CJK SC for system-ui, Roboto for Android product default UI families (google-sans*, variable-*), and language-specific Noto Sans/Serif CJK Medium/Bold and Noto Sans Mono CJK Bold fallbacks.",
+  "description": "Host Linux fontconfig recipe with Bold defaults: Roboto sans-serif Bold, Noto Serif serif Bold, DejaVu Sans Mono Bold monospace, Noto Sans CJK SC Bold for system-ui, Roboto for Android product default UI families (google-sans*, variable-*), and language-specific Noto Sans/Serif CJK Bold and Noto Sans Mono CJK Bold fallbacks.",
   "roles": {
     "sans": {
       "family": "Roboto",
       "weights": [
-        500,
         700
       ],
       "styles": [
@@ -16,7 +15,6 @@
     "serif": {
       "family": "Noto Serif",
       "weights": [
-        500,
         700
       ],
       "styles": [
@@ -37,7 +35,6 @@
     "ui": {
       "family": "Noto Sans CJK SC",
       "weights": [
-        500,
         700
       ],
       "styles": [
@@ -47,7 +44,6 @@
     "cjk_sans_zh_hans": {
       "family": "Noto Sans CJK SC",
       "weights": [
-        500,
         700
       ],
       "styles": [
@@ -57,7 +53,6 @@
     "cjk_sans_zh_hant": {
       "family": "Noto Sans CJK TC",
       "weights": [
-        500,
         700
       ],
       "styles": [
@@ -67,7 +62,6 @@
     "cjk_sans_ja": {
       "family": "Noto Sans CJK JP",
       "weights": [
-        500,
         700
       ],
       "styles": [
@@ -77,7 +71,6 @@
     "cjk_sans_ko": {
       "family": "Noto Sans CJK KR",
       "weights": [
-        500,
         700
       ],
       "styles": [
@@ -87,7 +80,6 @@
     "cjk_serif_zh_hans": {
       "family": "Noto Serif CJK SC",
       "weights": [
-        500,
         700
       ],
       "styles": [
@@ -97,7 +89,6 @@
     "cjk_serif_zh_hant": {
       "family": "Noto Serif CJK TC",
       "weights": [
-        500,
         700
       ],
       "styles": [
@@ -107,7 +98,6 @@
     "cjk_serif_ja": {
       "family": "Noto Serif CJK JP",
       "weights": [
-        500,
         700
       ],
       "styles": [
@@ -117,7 +107,6 @@
     "cjk_serif_ko": {
       "family": "Noto Serif CJK KR",
       "weights": [
-        500,
         700
       ],
       "styles": [

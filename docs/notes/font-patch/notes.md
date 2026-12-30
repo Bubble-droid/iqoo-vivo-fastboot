@@ -1323,3 +1323,86 @@ exec "./dev/build-gsi.sh" \
   装饰主题字体仍需 `--theme-fonts` 显式开启，且受规则匹配限制。
 - 不同 OEM 的 product 默认 UI 族名可能不同，需要在 profile 中配置对应规则；
   新模块的实际挂载与字体显示效果仍需在目标设备安装并重启后确认。
+
+---
+
+## font-patch Bold profile 与 updatable 动态字体覆盖修复
+
+日期：2026-12-30 14:05 ~ 14:50
+状态：实现、单测、离线构建与实机验证完成。
+
+### 目标
+
+- 将内置 `linux-fontconfig` profile 从 Medium / Bold 改为全角色统一 Bold 700。
+- 排查安装 Bold 模块后设置界面英文、数字仍为细体而中文为粗体导致的字重 /
+  颜色深度不一致。
+- 保持 profile 模式与单字体模式一致的 GMS updatable 字体保护行为。
+
+### 排查与根因
+
+- 现象：设置「关于设备」中纯中文标题为粗体，`Android 版本 17`、`crDroid 版本
+  13.1`、IP、运行时间、百分比与状态栏数字仍为细体，同屏字重与墨色不一致。
+- 第一版 Bold 模块用 VANILLA GSI 离线生成，`updatable.detected` 为空，没有生成
+  `font-patch-updatable` 隐藏映射；设备实际运行 GAPPS GSI。
+- 设备 `/data/fonts/config/config.xml` 保存 GMS updatable font 配置，其中
+  `google-sans-flex` 指向 `/data/fonts/files/.../GoogleSansFlex-Regular.ttf`
+  （weight 400）。框架默认 body / headline family 与 Settings 英文、数字均使用
+  `google-sans-flex`；中文缺字回退到已替换的 Noto Sans CJK Bold，导致粗细混用。
+- 改用 GAPPS GSI dry-run 后探测到 13 个 updatable PostScript 名，但只映射 11 个，
+  `GoogleSans-Regular` 与 `GoogleSansFlex-Regular` 被误判为已覆盖。
+- 根因在 `font_patch/profile_plan.py`：`_build_profile_updatable_family()` 调用
+  `_existing_postscript_names()` 检查修补前的生效配置。`google-sans` /
+  `google-sans-flex` 原本引用 `GoogleSans-Regular.ttf` /
+  `GoogleSansFlex-Regular.ttf`；profile 重写后引用已改为
+  `font-patch-Roboto-Bold.ttf`，但旧判断仍从源引用文件名推导出这两个名字并视为
+  已覆盖，漏生成隐藏映射。
+- 单字体模式此前已通过 revision 上限与隐藏映射处理同类问题；本次遗漏的是 profile
+  重写后按修补前配置判断 updatable 覆盖。
+
+### 实现
+
+- `profiles/linux-fontconfig/profile.json`：11 个角色权重统一改为 `[700]`，描述
+  更新为 Bold 默认；`test_profile.py` 同步内置 profile 权重断言。
+- `font_patch/profile_plan.py`：
+  - 新增 `_existing_profile_postscript_names()`，解析 `plan.patched_texts` 中修补后
+    的活跃配置，并识别 `plan.outputs` 生成的字体文件；
+  - 输出 `font-patch-*` 引用不再以源文件名推导 PostScript 名，仅保留显式
+    `postScriptName` 或修补后仍指向存在源字体的未改写引用；
+  - `_build_profile_updatable_family()` 改用该函数计算缺失名字。
+- `tests/test_profile.py`：
+  - `ProfileFixture` 增加合成 updatable provider；
+  - 新增 `test_profile_updatable_mapping_covers_rewritten_source_names`，确认被重写
+    的 `GoogleSans-Regular` / `GoogleSansFlex-Regular` 进入隐藏映射，未改写的
+    `GoogleSansClock-Regular` 不重复映射，隐藏 family 写入 product 配置。
+- `tools/font-patch/README.md`：同步 Bold 默认表、字重收敛边界、profile 重写后的
+  updatable 覆盖说明与测试覆盖。
+
+### 验证
+
+- 单测：`python3 -m unittest discover -s tools/font-patch/tests -v` 共 124 项通过。
+- 真实 OTA + GAPPS GSI 离线验证：
+  - dry-run 探测 13 个 updatable PostScript 名并全部映射至
+    `product/etc/fonts_customization.xml` 的 `font-patch-updatable`，目标字体
+    `font-patch-Roboto-Bold.ttf`；
+  - 生成模块 zip 18 个条目、40,153,851 字节，`testzip()` 通过，sha256
+    `c3bf905d7ddfef58c52904a7480e457ec645c5469a8c9e479f787b11f5223e76`；
+  - product XML 中 `font-patch-updatable` 包含全部 13 个显式 `postScriptName`，
+    均指向 `font-patch-Roboto-Bold.ttf`，且该目标存在于模块 product 字体目录。
+- 实机（经用户授权）：推送新 zip，用 `ksud module install` 覆盖
+  `/data/adb/modules/fontpatch_2022` 并重启；未修改 `/data/fonts`，未执行
+  `cmd font clear`。
+  - `/data/fonts/files` 为空，`cmd font status` 显示 `Number of updated font
+    files: 0`，`config.xml` 保留但未再加载动态字体文件；
+  - `dumpsys font` 中无 `/data/fonts` 路径；`google-sans-flex` 仅剩一个命名族，
+    指向 `/product/fonts/font-patch-Roboto-Bold.ttf`（weight / italic 700，
+    `rev=32768.500`）；`font-patch-updatable` 隐藏族存在；
+  - 设置「关于设备」截图确认 `Android 版本 17`、`crDroid 版本 13.1`、IP、运行
+    时间、`0%`、Build 号与中文均为 Bold，字重与颜色深度一致。
+
+### 结论与边界
+
+- profile 重写源字体引用后，必须按修补后的生效配置判断 updatable 覆盖；按源配置
+  会把已被替换掉的原文件名误判为仍存在，导致漏生成隐藏映射，被 GMS 动态字体覆盖。
+- 隐藏映射依赖源内 updater APK 字体资源探测；用不含 GMS 的 VANILLA GSI 离线构建
+  无法预知 GMS 独有 PostScript 名，应使用与设备一致的 GAPPS GSI 或设备来源。
+- Bold 方案保留为 `linux-fontconfig` 正式默认，全部角色统一为 700。

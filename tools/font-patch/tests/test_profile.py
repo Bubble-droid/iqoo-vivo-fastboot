@@ -36,7 +36,7 @@ from font_patch.profile_plan import make_profile_plan  # noqa: E402
 from font_patch.sfnt import MAX_FONT_REVISION, parse_faces, wrap_ttc  # noqa: E402
 from font_patch.sources import PartitionRoot, Source, open_source  # noqa: E402
 from font_patch.tree import open_tree  # noqa: E402
-from test_font_patch import _EMPTY_LOG, make_font  # noqa: E402
+from test_font_patch import _EMPTY_LOG, make_apk, make_font  # noqa: E402
 
 
 PROFILE_XML = """<?xml version="1.0" encoding="utf-8"?>
@@ -248,6 +248,25 @@ class ProfileFixture:
                 make_font(family),
             )
 
+    def add_updatable_provider(self, assets: dict[str, bytes]) -> None:
+        self._write(
+            self.source / "system/etc/permissions/privapp-permissions-test.xml",
+            """<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <privapp-permissions package="com.example.updater">
+        <permission name="android.permission.UPDATE_FONTS"/>
+    </privapp-permissions>
+</permissions>
+""",
+        )
+        self._write(
+            self.source / "system/priv-app/Updater/Updater.apk",
+            make_apk(
+                "com.example.updater",
+                {f"assets/{name}": data for name, data in assets.items()},
+            ),
+        )
+
 
 class ProfileLoadTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -263,10 +282,10 @@ class ProfileLoadTest(unittest.TestCase):
         self.assertIn("linux-fontconfig", names)
         profile = load_profile("linux-fontconfig")
         self.assertEqual(profile.name, "linux-fontconfig")
-        self.assertEqual(profile.roles["sans"].weights, (500, 700))
-        self.assertEqual(profile.roles["serif"].weights, (500, 700))
+        self.assertEqual(profile.roles["sans"].weights, (700,))
+        self.assertEqual(profile.roles["serif"].weights, (700,))
         self.assertEqual(profile.roles["mono"].weights, (700,))
-        self.assertEqual(profile.roles["cjk_sans_zh_hans"].weights, (500, 700))
+        self.assertEqual(profile.roles["cjk_sans_zh_hans"].weights, (700,))
         self.assertEqual(profile.roles["cjk_mono_zh_hans"].weights, (700,))
         self.assertTrue(profile.fallbacks)
         self.assertTrue(profile.aliases)
@@ -839,6 +858,82 @@ class ProfilePlanTest(unittest.TestCase):
             if element.tag == "alias"
         }
         self.assertEqual(aliases.get("product-ui-alias"), "product-ui")
+
+    def test_profile_updatable_mapping_covers_rewritten_source_names(
+        self,
+    ) -> None:
+        self.fixture.write_product_customization()
+        profile, roles = self._load_profile_with_rules(
+            {"role": "sans", "family": "*"}
+        )
+        self.fixture.add_updatable_provider(
+            {
+                "GoogleSans-Regular.ttf": make_font("GoogleSans"),
+                "GoogleSansFlex-Regular.ttf": make_font("GoogleSansFlex"),
+                "GoogleSansClock-Regular.ttf": make_font("GoogleSansClock"),
+                "Extra-Bold.ttf": make_font(
+                    "Extra", extra_names={6: "Extra-Bold"}
+                ),
+            }
+        )
+        plan = self._plan_product(profile, roles)
+        self.assertEqual(
+            plan.updatable_names,
+            [
+                "Extra-Bold",
+                "GoogleSans-Regular",
+                "GoogleSansClock-Regular",
+                "GoogleSansFlex-Regular",
+            ],
+        )
+        updatable = plan.updatable_family
+        self.assertIsNotNone(updatable)
+        assert updatable is not None
+        self.assertEqual(
+            updatable.config_key, "product/etc/fonts_customization.xml"
+        )
+        self.assertEqual(updatable.family_name, "font-patch-updatable")
+        self.assertEqual(
+            updatable.font_filename, "font-patch-sans-regular.ttf"
+        )
+        self.assertEqual(
+            updatable.post_script_names,
+            [
+                "Extra-Bold",
+                "GoogleSans-Regular",
+                "GoogleSansFlex-Regular",
+            ],
+        )
+
+        output = self.root / "overrides-updatable"
+        write_overrides(plan, output, force=False, log=_EMPTY_LOG)
+        patched = parse_config(
+            "product",
+            "etc/fonts_customization.xml",
+            (
+                output / "product/etc/fonts_customization.xml"
+            ).read_text(encoding="utf-8"),
+        )
+        hidden_lists = [
+            element
+            for element in patched.root
+            if element.tag == "family-list"
+            and element.get("name") == "font-patch-updatable"
+        ]
+        self.assertEqual(len(hidden_lists), 1)
+        self.assertEqual(
+            hidden_lists[0].get("customizationType"), "new-named-family"
+        )
+        mapped = {
+            ref.post_script_name: ref.filename
+            for ref in patched.fonts
+            if ref.hidden_mapping
+        }
+        self.assertEqual(mapped, {
+            "Extra-Bold": "font-patch-sans-regular.ttf",
+            "GoogleSans-Regular": "font-patch-sans-regular.ttf",
+            "GoogleSansFlex-Regular": "font-patch-sans-regular.ttf",
+        })
 
 
 class ProfileCliTest(unittest.TestCase):
