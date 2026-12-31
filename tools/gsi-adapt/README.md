@@ -501,7 +501,7 @@ TrebleApp 的 “Request IMS network” **没有预设**：它是 SharedPreferen
 `props/blur.json` 与 `props/stock.json`，由对应组件的 `source` 引用。构建时按分类
 分别生成 `product/etc/init/gsi-adapt-ims.rc`、`gsi-adapt-camera.rc`、
 `gsi-adapt-blur.rc` 与 `gsi-adapt-stock.rc`。下表列出关键属性及其作用，完整列表见
-属性文件与 [gsi-adapt 属性开发记录](../../docs/notes/gsi-adapt-props/notes.md)。
+属性文件与 [gsi-adapt 属性任务记录](../../docs/records/gsi-adapt-props/record.md)。
 
 | 属性 | 值 | 作用 |
 | --- | --- | --- |
@@ -551,7 +551,7 @@ disable_window_blurs 1` 失败；因此 `props.blur` 另配 `boot_completed`，�
 
 回滚：从 profile 删除对应 `props` 组件或属性，重新构建 overrides。
 详细调研与验证记录见
-[gsi-adapt 属性开发记录](../../docs/notes/gsi-adapt-props/notes.md)。
+[gsi-adapt 属性任务记录](../../docs/records/gsi-adapt-props/record.md)。
 
 ## 不能修的部分
 
@@ -673,7 +673,7 @@ GSI 的 `config_udfps_sensor_props` 为空，framework 在
 
 注意：`config_udfps_sensor_props` 只影响 framework/SystemUI 的识别与绘图；指纹 HAL
 与触控 AOI 在 `/vendor` 分区，刷 GSI 时保留。详细测定见
-[UDFPS 开发记录](../../docs/notes/udfps-aod/notes.md)。
+[UDFPS 任务记录](../../docs/records/udfps-aod/record.md)。
 
 ## 测试
 

@@ -67,4 +67,4 @@ adb logcat -s BatteryFix
 - `module.prop`：模块元数据（版本、描述）
 
 实现过程、反编译依据与坑见
-[开发记录](../../../../docs/notes/pd2172f-battery/notes.md)。
+[任务记录](../../../../docs/records/pd2172f-battery/record.md)。

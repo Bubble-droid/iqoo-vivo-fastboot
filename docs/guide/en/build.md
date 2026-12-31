@@ -43,7 +43,7 @@
 | `dev/generate-keys.sh` | Generates the local AVB key and APK signing keystore (canonical metadata from git, old keys backed up) |
 | `dev/clean.sh` | Removes regenerable build outputs and caches; `--resources` also cleans regenerable `build/input` but keeps device backups |
 | `tools/` | Standalone helper tools; list and usage in [`tools/README.md`](../../../tools/README.md) |
-| `docs/notes/` | Archived development notes (goals, process, conclusions, verification); index in [`docs/notes/README.md`](../../notes/README.md) |
+| `docs/records/` | Archived task records (goals, process, conclusions, verification); index in [`docs/records/README.md`](../../records/README.md) |
 | `build/` | Generated inputs, scratch files and outputs (git ignored) |
 
 See [`dev/README.md`](../../../dev/README.md) for each script's options, dependencies and examples.

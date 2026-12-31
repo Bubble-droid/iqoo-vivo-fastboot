@@ -44,7 +44,7 @@ D8=/path/to/android-sdk/build-tools/37.0.0/d8 \
 4. 模块描述会显示 `[running, PID N]` 及异常重启次数，日志自动轮转。
 
 实现过程、验证数据与调研记录见
-[开发记录](../../../../docs/notes/display-color/notes.md)。
+[任务记录](../../../../docs/records/display-color/record.md)。
 
 ## 回滚
 

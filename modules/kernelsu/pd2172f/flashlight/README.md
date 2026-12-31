@@ -35,7 +35,7 @@ D8=/path/to/d8 modules/kernelsu/pd2172f/flashlight/build.sh
 在 KernelSU Manager 中从存储安装该 zip 后重启；模块不修改系统分区。
 
 实现过程、根因与验证记录见
-[开发记录](../../../../docs/notes/pd2172f-flashlight/notes.md)。
+[任务记录](../../../../docs/records/pd2172f-flashlight/record.md)。
 
 ## 验证
 

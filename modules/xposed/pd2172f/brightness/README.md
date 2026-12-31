@@ -38,7 +38,7 @@
 关开自动亮度、熄屏再亮屏时由 `setLightSensorEnabled` 的值变化清除锁定，恢复
 自动曲线；重启后策略实例重建，天然恢复自动曲线。
 
-设计取舍与实测依据见 [开发记录](../../../../docs/notes/pd2172f-brightness/notes.md)。
+设计取舍与实测依据见 [任务记录](../../../../docs/records/pd2172f-brightness/record.md)。
 
 ## 依赖
 

@@ -20,4 +20,4 @@ English: [English documentation](../README.en.md) · [English guide index](guide
 - [辅助工具](../tools/README.md)：`ota-sync`、`font-patch`、`gsi-adapt`、`recovery-patch`、`boot-patch`
 - [KernelSU / Xposed 模块](../modules/README.md)：UDFPS、显示颜色、自动亮度、双电芯电池信息
 - [Release 输入镜像](../releases/README.md)：`build-inputs` release 与本地镜像布局
-- [开发记录](notes/README.md)：已归档任务的目标、方案、过程与验证结论
+- [任务记录](records/README.md)：已归档任务的目标、方案、过程与验证结论

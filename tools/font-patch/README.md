@@ -613,4 +613,4 @@ python3 -m unittest discover -s tools/font-patch/tests -v
 - profile 无法复现 Linux fontconfig / KDE 的桌面字号、hinting / antialias / rgba
   与动态匹配策略；只能复现字体家族、字重、样式、语言回退与别名。
 - TTC 包装、name 克隆和轴钳制效果需在目标设备上确认；实现与验证记录见
-  [font-patch 开发记录](../../docs/notes/font-patch/notes.md)。
+  [font-patch 任务记录](../../docs/records/font-patch/record.md)。

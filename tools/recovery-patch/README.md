@@ -138,7 +138,7 @@ profile 包含：
 不同固件请新建 profile，不要放宽旧 profile。
 
 内置 profile 的离线比对与实机验证记录见
-[开发记录](../../docs/notes/recovery-port/notes.md)。
+[任务记录](../../docs/records/recovery-port/record.md)。
 
 ## 测试
 

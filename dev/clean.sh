@@ -34,8 +34,8 @@ boot-device-backup* file survive; re-fetch the rest with
 ./dev/prepare-inputs.sh.
 
 Never touched: build/input/android/, .android/, .firmwares/,
-.agents/references/, releases/, .agents/works/ plans and notes (only tmp/ is
-cleaned), and any backup file named above.
+.agents/references/, releases/, .agents/works/ worklogs and records (only tmp/
+is cleaned), and any backup file named above.
 
 --resources deletes files, so run --dry-run and read the list first.
 EOF

@@ -72,7 +72,7 @@ gsi-adapt 的 `~/.config/iqoo-vivo-fastboot/gsi-adapt.p12`（可用 `XPOSED_KEYS
    仍为 `torch0_trigger`、`switch0_trigger`。
 
 实现过程、根因与验证记录见
-[开发记录](../../../../docs/notes/pd2172f-flashlight/notes.md)。
+[任务记录](../../../../docs/records/pd2172f-flashlight/record.md)。
 
 ## 回滚
 

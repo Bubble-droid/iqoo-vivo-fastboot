@@ -68,7 +68,7 @@ chmod +x ./*.sh
 | [辅助工具](tools/README.md) | `ota-sync`、`font-patch`、`gsi-adapt`、`recovery-patch`、`boot-patch` |
 | [KernelSU / Xposed 模块](modules/README.md) | 一系列 GSI 修复和适配模块 |
 | [Release 输入镜像](releases/README.md) | `build-inputs`、固件分包 release 与本地镜像布局 |
-| [开发记录](docs/notes/README.md) | 已归档任务的目标、方案、过程与验证结论 |
+| [任务记录](docs/records/README.md) | 已归档任务的目标、方案、过程与验证结论 |
 
 English: [English README](README.en.md) · [English guide index](docs/guide/en/README.md)
 
@@ -83,7 +83,7 @@ English: [English README](README.en.md) · [English guide index](docs/guide/en/R
 | `tools/` | 独立辅助工具，见 [tools/README.md](tools/README.md) |
 | `modules/` | KernelSU / Xposed 模块，见 [modules/README.md](modules/README.md) |
 | `releases/` | release 输入镜像的本地副本，见 [releases/README.md](releases/README.md) |
-| `docs/` | 使用文档与开发记录，见 [docs/README.md](docs/README.md) |
+| `docs/` | 使用文档与任务记录，见 [docs/README.md](docs/README.md) |
 | `build/` | 生成的输入、临时与输出文件（git 忽略） |
 
 更完整的目录与 `build/` 约定见 [构建目录与开发脚本](docs/guide/zh/build.md)。

@@ -78,7 +78,7 @@ script details.
 | [Helper tools](tools/README.md) | `ota-sync`, `font-patch`, `gsi-adapt`, `recovery-patch`, `boot-patch` |
 | [KernelSU / Xposed modules](modules/README.md) | A collection of GSI fix and adaptation modules |
 | [Release inputs](releases/README.md) | `build-inputs`, split firmware release and local mirror layout |
-| [Development notes](docs/notes/README.md) | Archived task goals, designs, process and verification |
+| [Task records](docs/records/README.md) | Archived task goals, designs, process and verification |
 
 Chinese: [中文 README](README.md) · [中文文档索引](docs/README.md)
 
@@ -93,7 +93,7 @@ Chinese: [中文 README](README.md) · [中文文档索引](docs/README.md)
 | `tools/` | Standalone helper tools; see [tools/README.md](tools/README.md) |
 | `modules/` | KernelSU / Xposed modules; see [modules/README.md](modules/README.md) |
 | `releases/` | Local mirror of release inputs; see [releases/README.md](releases/README.md) |
-| `docs/` | User guide and development notes; see [docs/guide/en/README.md](docs/guide/en/README.md) |
+| `docs/` | User guide and task records; see [docs/guide/en/README.md](docs/guide/en/README.md) |
 | `build/` | Generated inputs, scratch and outputs (git-ignored) |
 
 See [Build layout and developer scripts](docs/guide/en/build.md) for the full

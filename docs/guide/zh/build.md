@@ -43,7 +43,7 @@
 | `dev/generate-keys.sh` | 生成本地 AVB 密钥与 APK 签名 keystore（从 git 推导规范信息，旧密钥先备份） |
 | `dev/clean.sh` | 清理可再生成的构建产物与缓存；`--resources` 额外清理 `build/input` 可再生输入（保留设备备份） |
 | `tools/` | 独立辅助工具，清单与用法见 [`tools/README.md`](../../../tools/README.md) |
-| `docs/notes/` | 已归档的开发记录：目标、过程、结论与验证，索引见 [`docs/notes/README.md`](../../notes/README.md) |
+| `docs/records/` | 已归档的任务记录：目标、过程、结论与验证，索引见 [`docs/records/README.md`](../../records/README.md) |
 | `build/` | 生成的输入、临时与输出文件（git 忽略） |
 
 各脚本的选项、依赖与示例见 [`dev/README.md`](../../../dev/README.md)。

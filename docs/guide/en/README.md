@@ -21,4 +21,4 @@ Chinese: [中文 README](../../../README.md) · [中文文档索引](../../READM
 - [Helper tools](../../../tools/README.md): `ota-sync`, `font-patch`, `gsi-adapt`, `recovery-patch`, `boot-patch`
 - [KernelSU / Xposed modules](../../../modules/README.md): UDFPS, display color, auto-brightness, dual-cell battery info
 - [Release inputs](../../../releases/README.md): `build-inputs` release and local mirror layout
-- [Development notes](../../notes/README.md): archived task goals, designs, process and verification
+- [Task records](../../records/README.md): archived task goals, designs, process and verification
