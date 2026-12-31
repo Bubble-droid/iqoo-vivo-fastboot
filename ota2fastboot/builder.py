@@ -1067,9 +1067,7 @@ def _run(
                 raw_parts,
                 plan.sizes,
                 runtime_skipped,
-                tmp_root(),
                 log,
-                gsi.sdk,
             )
             if stock_cleanup_plan.items:
                 overrides_plan, accepted = merge_cleanup_plan(

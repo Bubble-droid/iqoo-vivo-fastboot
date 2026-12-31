@@ -25,10 +25,8 @@
 `--gsi` 默认在提取仍挂载的原厂分区后、应用 `--overrides` 与重签 AVB 前执行清理；`--keep-stock-files` 可关闭。规则依据镜像与 APK manifest 内容删除以下路径：
 
 - 删除 `<partition>/{app,priv-app}/**/oat` 目录中的原厂 ART 预编译产物（保留 APK）。
-- 删除原厂分区中的全部 overlay APK（manifest 含 `<overlay>` 或位于 `overlay/` 下）：GSI 自带系统资源与主题，原厂 overlay 会覆盖 GSI 的 framework / Wi-Fi 等资源。
-- 删除不可用或无效的原厂 app APK：`minSdkVersion` 高于 GSI SDK、`minSdkVersion` 高于 `targetSdkVersion`、平台共享 UID 签名冲突、缺失 required `<uses-library>`、与 GSI 同包名且签名不同且版本不高于 GSI 版本而被遮蔽；签名比较使用 `apksigner`，缺失时跳过对应检查并记录警告。
-- 删除非 persistent 且不含 Activity 的原厂 app APK（仅 service、receiver 或无组件，例如辅助服务与驱动元数据包）；带 Activity 或声明 `android:persistent` 的应用保留。
-- lib/bin 文件不做扫描也不自动删除，全部保留。
+- 删除原厂分区中的全部 overlay APK（manifest 含 `<overlay>` 或位于 `overlay/` 下）：GSI 自带系统资源与主题，原厂 overlay 会覆盖 GSI 的 framework / Wi-Fi 等资源；原厂硬件/平台 overlay（如 `FrameworksResTarget_Vendor.apk`、`WifiResTarget*.apk`）由 `tools/gsi-adapt` profile 中的 overlay 组件提供需要的覆盖项。
+- 原厂 app APK 全部保留（包括 Qualcomm 平台组件与仅含 service/receiver 的辅助 APK）；lib/bin 文件不做扫描也不自动删除，全部保留。
 - 未挂载或已从 `super` 删除的分区、vendor HAL/固件、`vendor_dlkm` 模块、`etc` 配置不会被清理；用户 `--overrides` 优先于自动清理，冲突路径跳过自动清理。
 - 清理并入 overrides 的删除计划，修改过的分区按清理后的实际镜像大小重建并缩容到 AVB 所需最小分区大小：EROFS 走整树重建，ext4 在可用时执行 `resize2fs -M`。新大小写回 `super` 计划，用于 `lpmake`、AVB hashtree 与报告；`meta/BUILD.md` / `meta/build.json` 记录删除清单、字节数与分区大小变化。启用清理时会忽略 `--reuse-raw` 重新提取原厂分区。
 - `--dry-run` 不提取 OTA 分区，无法预览清理结果，只记录清理会在提取后执行。

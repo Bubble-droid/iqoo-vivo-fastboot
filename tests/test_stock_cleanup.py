@@ -228,13 +228,10 @@ class _FakeImage:
 
 
 def _detector(
-    gsi: _FakeImage,
     stock: dict[str, _FakeImage],
-    *,
-    sdk: int | None = 37,
 ) -> tuple[_Detector, tempfile.TemporaryDirectory[str]]:
     temp = tempfile.TemporaryDirectory(prefix="stock-cleanup-test-")
-    detector = _Detector(gsi, stock, Path(temp.name), lambda _message: None, sdk)
+    detector = _Detector(stock)
     return detector, temp
 
 
@@ -286,7 +283,6 @@ class ManifestParserTests(unittest.TestCase):
 class DetectionTests(unittest.TestCase):
     def test_removes_oat_and_keeps_apk(self) -> None:
         apk = _apk_bytes(package="com.example.foo", has_activity=True)
-        gsi = _FakeImage({"system/bin/linker64": b"x"})
         vendor = _FakeImage(
             {"app/Foo/Foo.apk": apk},
             extra_entries=[
@@ -296,11 +292,10 @@ class DetectionTests(unittest.TestCase):
                 ("app/Foo/oat/arm64/Foo.vdex", "file", 50),
             ],
         )
-        detector, temp = _detector(gsi, {"vendor": vendor})
+        detector, temp = _detector({"vendor": vendor})
         try:
             plan = detector.run()
         finally:
-            detector.close()
             temp.cleanup()
         self.assertEqual(plan.removals(), {"vendor": ["app/Foo/oat"]})
         self.assertEqual(plan.total_bytes(), 150)
@@ -310,7 +305,6 @@ class DetectionTests(unittest.TestCase):
         )
 
     def test_all_overlays_are_removed(self) -> None:
-        framework = _apk_bytes(package="android")
         active = _apk_bytes(
             package="com.example.active",
             overlay_target="android",
@@ -321,18 +315,16 @@ class DetectionTests(unittest.TestCase):
             overlay_target="com.missing.package",
             overlay_static=True,
         )
-        gsi = _FakeImage({"system/framework/framework-res.apk": framework})
         vendor = _FakeImage(
             {
                 "overlay/Active/Active.apk": active,
                 "overlay/Missing/Missing.apk": missing,
             }
         )
-        detector, temp = _detector(gsi, {"vendor": vendor})
+        detector, temp = _detector({"vendor": vendor})
         try:
             plan = detector.run()
         finally:
-            detector.close()
             temp.cleanup()
         self.assertEqual(
             plan.removals(),
@@ -353,21 +345,18 @@ class DetectionTests(unittest.TestCase):
             overlay_target="android",
             overlay_static=True,
         )
-        gsi = _FakeImage({"system/bin/linker64": b"x"})
         vendor = _FakeImage({"app/Overlay/Overlay.apk": overlay})
-        detector, temp = _detector(gsi, {"vendor": vendor})
+        detector, temp = _detector({"vendor": vendor})
         try:
             plan = detector.run()
         finally:
-            detector.close()
             temp.cleanup()
         self.assertEqual(
             plan.removals(),
             {"vendor": ["app/Overlay/Overlay.apk"]},
         )
 
-    def test_unusable_apks(self) -> None:
-        framework = _apk_bytes(package="android")
+    def test_stock_app_apks_are_kept(self) -> None:
         too_new = _apk_bytes(
             package="com.example.new", min_sdk=99, has_activity=True
         )
@@ -381,43 +370,6 @@ class DetectionTests(unittest.TestCase):
             shared_user_id="android.uid.system",
             has_activity=True,
         )
-        gsi = _FakeImage(
-            {
-                "system/framework/framework-res.apk": framework,
-                "system/etc/permissions/platform.xml": b"<permissions/>",
-            }
-        )
-        vendor = _FakeImage(
-            {
-                "app/New/New.apk": too_new,
-                "app/Lib/Lib.apk": missing_lib,
-                "app/Platform/Platform.apk": platform_uid,
-            }
-        )
-        detector, temp = _detector(gsi, {"vendor": vendor})
-        certs = {
-            "system:system/framework/framework-res.apk": "platform",
-            "vendor:app/Platform/Platform.apk": "other",
-        }
-        detector.apk_cert = lambda info: certs.get(  # type: ignore[method-assign]
-            f"{info.partition}:{info.rel}"
-        )
-        try:
-            plan = detector.run()
-        finally:
-            detector.close()
-            temp.cleanup()
-        removed = set(plan.removals().get("vendor", []))
-        self.assertEqual(
-            removed,
-            {
-                "app/New/New.apk",
-                "app/Lib/Lib.apk",
-                "app/Platform/Platform.apk",
-            },
-        )
-
-    def test_invalid_sdk_and_non_persistent_helpers_are_removed(self) -> None:
         invalid = _apk_bytes(
             package="com.example.invalid",
             min_sdk=32,
@@ -425,98 +377,62 @@ class DetectionTests(unittest.TestCase):
             persistent=True,
         )
         helper = _apk_bytes(package="com.example.helper")
-        persistent = _apk_bytes(package="com.example.persistent", persistent=True)
-        activity = _apk_bytes(package="com.example.activity", has_activity=True)
-        gsi = _FakeImage({"system/bin/linker64": b"x"})
+        shadowed = _apk_bytes(
+            package="com.example.shadowed", version_code=1, has_activity=True
+        )
+        qualcomm = {
+            "app/CneApp/CneApp.apk": _apk_bytes(
+                package="com.qualcomm.qti.cne", persistent=True
+            ),
+            "app/CACertService/CACertService.apk": _apk_bytes(
+                package="vendor.qti.hardware.cacert.server", persistent=True
+            ),
+            "app/IWlanService/IWlanService.apk": _apk_bytes(
+                package="vendor.qti.iwlan", min_sdk=32, target_sdk=31
+            ),
+            "app/TrustZoneAccessService/TrustZoneAccessService.apk": _apk_bytes(
+                package="com.qualcomm.qti.qms.service.trustzoneaccess"
+            ),
+            "app/TimeService/TimeService.apk": _apk_bytes(
+                package="com.qualcomm.timeservice"
+            ),
+            "app/GameDriver/GameDriver.apk": _apk_bytes(
+                package="com.qualcomm.qti.gpudrivers.taro.api32",
+                min_sdk=32,
+                target_sdk=34,
+            ),
+            "app/PowerModule/PowerModule.apk": _apk_bytes(
+                package="com.qti.powermodule",
+                min_sdk=31,
+                target_sdk=30,
+                persistent=True,
+            ),
+        }
         vendor = _FakeImage(
             {
+                "app/New/New.apk": too_new,
+                "app/Lib/Lib.apk": missing_lib,
+                "app/Platform/Platform.apk": platform_uid,
                 "app/Invalid/Invalid.apk": invalid,
                 "app/Helper/Helper.apk": helper,
-                "app/Persistent/Persistent.apk": persistent,
-                "app/Activity/Activity.apk": activity,
+                "app/Shadowed/Shadowed.apk": shadowed,
+                **qualcomm,
             }
         )
-        detector, temp = _detector(gsi, {"vendor": vendor})
+        detector, temp = _detector({"vendor": vendor})
         try:
             plan = detector.run()
         finally:
-            detector.close()
-            temp.cleanup()
-        removed = {item.path: item.reason for item in plan.items}
-        self.assertEqual(
-            set(removed),
-            {
-                "app/Invalid/Invalid.apk",
-                "app/Helper/Helper.apk",
-            },
-        )
-        self.assertIn("targetSdkVersion", removed["app/Invalid/Invalid.apk"])
-        self.assertIn("no activities", removed["app/Helper/Helper.apk"])
-
-    def test_provided_library_is_not_removed(self) -> None:
-        apk = _apk_bytes(
-            package="com.example.lib",
-            uses_libraries=[("org.example.present", True)],
-            has_activity=True,
-        )
-        gsi = _FakeImage(
-            {
-                "system/etc/permissions/platform.xml": (
-                    b'<permissions><library name="org.example.present"/></permissions>'
-                )
-            }
-        )
-        vendor = _FakeImage({"app/Lib/Lib.apk": apk})
-        detector, temp = _detector(gsi, {"vendor": vendor})
-        try:
-            plan = detector.run()
-        finally:
-            detector.close()
             temp.cleanup()
         self.assertEqual(plan.removals(), {})
-
-    def test_shadowed_package_version_rules(self) -> None:
-        gsi_app = _apk_bytes(package="com.example.same", version_code=10)
-        older = _apk_bytes(
-            package="com.example.same", version_code=9, has_activity=True
-        )
-        newer = _apk_bytes(
-            package="com.example.same", version_code=11, has_activity=True
-        )
-        gsi = _FakeImage({"system/app/Same/Same.apk": gsi_app})
-        vendor = _FakeImage(
-            {
-                "app/Older/Older.apk": older,
-                "app/Newer/Newer.apk": newer,
-            }
-        )
-        detector, temp = _detector(gsi, {"vendor": vendor})
-        certs = {
-            "system:system/app/Same/Same.apk": "gsi",
-            "vendor:app/Older/Older.apk": "stock",
-            "vendor:app/Newer/Newer.apk": "stock",
-        }
-        detector.apk_cert = lambda info: certs.get(  # type: ignore[method-assign]
-            f"{info.partition}:{info.rel}"
-        )
-        try:
-            plan = detector.run()
-        finally:
-            detector.close()
-            temp.cleanup()
-        self.assertEqual(
-            plan.removals().get("vendor"),
-            ["app/Older/Older.apk"],
-        )
+        self.assertEqual(plan.scanned["stock_apks"], 13)
 
     def test_lib_bin_files_are_ignored(self) -> None:
-        gsi = _FakeImage({"system/lib64/libc.so": b"not elf"})
         vendor = _FakeImage({"lib64/libfoo.so": b"not elf"})
-        detector, temp = _detector(gsi, {"vendor": vendor})
+        detector, temp = _detector({"vendor": vendor})
         try:
             plan = detector.run()
         finally:
-            detector.close()
             temp.cleanup()
         self.assertEqual(plan.removals(), {})
         self.assertNotIn("lib_bin", plan.scanned)

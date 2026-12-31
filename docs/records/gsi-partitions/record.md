@@ -584,3 +584,72 @@ AVB 链。
 - `fix-oem` 在包不含 `oem` 时直接退出，包内仍保留构建时打包的 OEM 镜像文件。
 - Windows 脚本通过 PowerShell 解析器与函数级 mock 验证，未在 Windows 主机上
   实机执行。
+
+## 10. 原厂清理改为仅删除 ART 与 overlay（2026-12-31）
+
+日期：2026-12-31
+状态：已实现、离线验证并提交；工作区原有改动已恢复。
+说明：本节规则取代第 8 节中“不可用或无效的原厂 app APK”与“非 persistent 且无
+Activity 的原厂 app APK”的清理规则，其余清理与缩容机制沿用第 7、8 节。
+
+### 目标与边界
+
+- 将 `--gsi` 的仍挂载原厂分区清理改为只删除 6 个 `app/*/oat` 目录与全部 overlay APK。
+- 保留原厂 app APK（含 Qualcomm 平台组件：`IWlanService`、`TrustZoneAccessService`、
+  `TimeService`、`gpudrivers.taro.api32`、`powermodule_java` 等），不再按不可用
+  APK / 非 persistent 无 Activity 规则删除。
+- `FrameworksResTarget_Vendor.apk`、`WifiResTarget.apk`、`WifiResTarget_cape.apk`、
+  `WifiResTarget_spf.apk` 仍作为 overlay APK 删除，其有益覆盖项由 `gsi-adapt`
+  profile 的 `framework` / `wifi` overlay 提供。
+- 先贮藏当前 AOD 与补充 overlay 的未提交改动；本任务测试通过后仅提交清理变更，
+  再恢复贮藏。
+- 不做设备侧持久化操作。
+
+### 初始计划
+
+1. 贮藏当前工作区已跟踪与未跟踪改动，确认工作区干净。
+2. 检查 `ota2fastboot/stock_cleanup.py`、`tests/test_stock_cleanup.py`、相关文档。
+3. 移除不可用 / 仅辅助服务 APK 清理逻辑与无用 GSI/APEX/签名扫描代码，只保留
+   `oat` 与 overlay APK 检测；保留 manifest overlay 解析与用户 overrides 优先。
+4. 更新单测、CLI 帮助、README 与指南文档。
+5. 运行仓库测试与静态检查；通过后提交本次清理变更，再恢复贮藏。
+
+### 进展
+
+- 已贮藏现有工作区改动（含未跟踪文件）：
+  `stash@{0}: wip: aod and stock overlay resources`，工作区已干净。
+- 已确认当前规则在 `ota2fastboot/stock_cleanup.py`：`_collect_oat()` 删除
+  `app` / `priv-app` 下 `oat` 目录；`_collect_overlays()` 删除全部 overlay APK；
+  `_collect_unusable_apks()` 还会删除不可用 APK 与非 persistent 无 Activity APK。
+
+### 实现与验证
+
+- `ota2fastboot/stock_cleanup.py`：移除 `_collect_unusable_apks()`、GSI APK / APEX
+  扫描、签名比较与 permissions library 扫描；仅保留 `_collect_oat()` 与
+  `_collect_overlays()`。`detect_stock_cleanup()` 与 `_Detector` 不再依赖 GSI 镜像、
+  GSI SDK 与临时工作目录；`builder.py` 同步调用参数。
+- `tests/test_stock_cleanup.py`：删除不可用 APK / helper / 签名遮蔽测试，新增
+  `test_stock_app_apks_are_kept` 覆盖 minSdk、min>target、共享 UID、缺库、非 persistent
+  无 Activity、GSI 遮蔽包以及 Qualcomm 平台组件全部保留；oat 与 overlay 删除测试
+  保持通过。
+- 同步 `cli.py` 帮助、`README.md`、`README.en.md`、`docs/guide/{zh,en}/features.md`、
+  `scope.md`、`usage.md`，移除 `apksigner` 清理依赖说明，注明原厂硬件/平台 overlay
+  由 `tools/gsi-adapt` profile 组件替代。
+- 验证：`python3 -m compileall -q ota2fastboot tests` 通过；
+  `python3 -m unittest discover -s tests -v` 66 项全部通过；`git diff --check` 通过。
+- 提交：`5f38187 fix(gsi): preserve stock app APKs during cleanup`。
+- 已执行 `git stash pop` 恢复贮藏；原 AOD 与补充 overlay 的 8 个修改文件与 4 个
+  未跟踪文件已回到工作区，无冲突；恢复后 `tools/gsi-adapt/tests` 110 项通过。
+- 未做设备侧持久化操作；本次清理变更未做真实 OTA + GSI 重建验证。
+
+### TODO
+
+- [x] 贮藏现有 AOD 与补充 overlay 改动。
+- [x] 修改 `stock_cleanup.py`，只保留 `oat` 与 overlay APK 清理。
+- [x] 更新 `tests/test_stock_cleanup.py` 覆盖新规则。
+- [x] 同步 CLI 帮助、README 与指南文档。
+- [x] 运行测试与静态检查。
+- [x] 提交本次清理变更。
+- [x] 恢复贮藏并确认原有改动回到工作区。
+
+归档说明：本记录与清理改动合并为同一提交 `fix(gsi): preserve stock app APKs during cleanup`；上文中的短哈希 `5f38187` 为合并前提交。

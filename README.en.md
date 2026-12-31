@@ -54,9 +54,10 @@ script details.
   Brotli `new.dat`, plus ext4 / EROFS, boot v3/v4 and vendor_boot v3/v4.
 - Supports `--gsi`, `--recovery` / `--boot` and build-time `--overrides`, with
   automatic hashtree recalculation and AVB re-signing. `--gsi` builds also
-  clean stock files (stale ART artifacts, stock overlays, unusable or
-  helper-only stock APKs) in still-mounted OTA partitions and rebuild affected
-  images at their actual size; use `--keep-stock-files` to disable cleanup.
+  clean stock files (stale ART artifacts and stock overlay APKs) in
+  still-mounted OTA partitions while keeping stock app APKs (including
+  Qualcomm platform components), and rebuild affected images at their actual
+  size; use `--keep-stock-files` to disable cleanup.
 - Optional ADB probing for `super` size, OEM/VGC identity and model; off by
   default so builds stay reproducible.
 - Generates safe, full and modem flash item lists for Linux, macOS and Windows

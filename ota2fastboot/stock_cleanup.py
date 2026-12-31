@@ -1,22 +1,19 @@
-"""Detect stock-partition files that are invalid under a GSI system image.
+"""Detect stock-partition files that should be cleaned under a GSI system image.
 
-Stock overlays are removed because they would customize GSI system resources
-with stock framework/theme values.  Stock APKs are removed when they are
-unusable under the GSI or are non-persistent helper apps without activities.
-lib/bin files are left untouched.
+Precompiled ART artifacts and stock overlay APKs are removed because they are
+stale under the GSI or would override GSI system resources/theme.  Stock
+application APKs (including Qualcomm platform components) and lib/bin files
+are kept.
 """
 
 from __future__ import annotations
 
 import io
 import os
-import posixpath
-import shutil
 import stat
 import struct
 import subprocess
 import tempfile
-import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -443,9 +440,6 @@ class ApkInfo:
     rel: str
     manifest: ApkManifest
     size: int
-    loader: Callable[[], bytes]
-    is_gsi: bool = False
-    apex: str | None = None
 
 
 @dataclass
@@ -515,52 +509,9 @@ class StockCleanupPlan:
 
 
 class _Detector:
-    def __init__(
-        self,
-        gsi: _ImageView,
-        stock: dict[str, _ImageView],
-        work: Path,
-        log: Log,
-        gsi_sdk: int | None,
-    ) -> None:
-        self.gsi = gsi
+    def __init__(self, stock: dict[str, _ImageView]) -> None:
         self.stock = stock
-        self.work = work
-        self.log = log
-        self.gsi_sdk = gsi_sdk
         self.plan = StockCleanupPlan()
-        self.apksigner = shutil.which("apksigner")
-        self._temp_dir: Path | None = None
-        self._gsi_packages: dict[str, ApkInfo] | None = None
-        self._gsi_apks: list[ApkInfo] | None = None
-        self._apex_scanned = False
-        self._apex_temp: Path | None = None
-        self._framework: ApkInfo | None = None
-        self._libraries: set[str] | None = None
-        self._cert_cache: dict[str, str | None] = {}
-
-    def close(self) -> None:
-        if self._temp_dir is not None:
-            shutil.rmtree(self._temp_dir, ignore_errors=True)
-            self._temp_dir = None
-        if self._apex_temp is not None:
-            shutil.rmtree(self._apex_temp, ignore_errors=True)
-            self._apex_temp = None
-
-    def temp_dir(self) -> Path:
-        if self._temp_dir is None:
-            self._temp_dir = Path(
-                tempfile.mkdtemp(prefix="stock-cleanup-", dir=str(self.work))
-            )
-        return self._temp_dir
-
-    def _materialize(self, data: bytes, suffix: str = ".apk") -> Path:
-        handle = tempfile.NamedTemporaryFile(
-            prefix="apk-", suffix=suffix, dir=str(self.temp_dir()), delete=False
-        )
-        handle.write(data)
-        handle.close()
-        return Path(handle.name)
 
     def _apk_info(
         self,
@@ -568,9 +519,6 @@ class _Detector:
         rel: str,
         size: int,
         loader: Callable[[], bytes],
-        *,
-        is_gsi: bool = False,
-        apex: str | None = None,
     ) -> ApkInfo | None:
         try:
             data = loader()
@@ -585,108 +533,7 @@ class _Detector:
             rel=rel,
             manifest=manifest,
             size=size,
-            loader=loader,
-            is_gsi=is_gsi,
-            apex=apex,
         )
-
-    def _scan_gsi_apks(self) -> list[ApkInfo]:
-        if self._gsi_apks is not None:
-            return self._gsi_apks
-        result: list[ApkInfo] = []
-        for rel, kind, size in self.gsi.entries():
-            if kind != "file" or not rel.endswith(".apk"):
-                continue
-            info = self._apk_info(
-                "system",
-                rel,
-                size,
-                lambda rel=rel: self.gsi.read_bytes(rel),
-                is_gsi=True,
-            )
-            if info is None:
-                continue
-            if rel.endswith("framework-res.apk") or rel == "framework-res.apk":
-                self._framework = info
-            result.append(info)
-        self._gsi_apks = result
-        self._gsi_packages = {
-            info.manifest.package: info
-            for info in result
-            if info.manifest.package
-        }
-        return result
-
-    def _scan_apex_packages(self) -> None:
-        if self._apex_scanned:
-            return
-        self._apex_scanned = True
-        if self._gsi_packages is None:
-            self._scan_gsi_apks()
-        assert self._gsi_packages is not None
-        apexes = [
-            (rel, size)
-            for rel, kind, size in self.gsi.entries()
-            if kind == "file"
-            and rel.endswith(".apex")
-            and (rel.startswith("system/apex/") or rel.startswith("apex/"))
-        ]
-        if not apexes:
-            return
-        self._apex_temp = Path(
-            tempfile.mkdtemp(prefix="stock-cleanup-apex-", dir=str(self.work))
-        )
-        for index, (rel, size) in enumerate(apexes):
-            try:
-                data = self.gsi.read_bytes(rel)
-                with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                    names = [
-                        name
-                        for name in archive.namelist()
-                        if name == "apex_payload.img"
-                        or name.endswith("/apex_payload.img")
-                    ]
-                    if not names:
-                        continue
-                    payload = archive.read(names[0])
-                payload_path = self._apex_temp / f"{index}.img"
-                payload_path.write_bytes(payload)
-                try:
-                    with _ImageView(f"system/{rel}", payload_path, self.log) as image:
-                        for apk_rel, apk_kind, apk_size in image.entries():
-                            if apk_kind != "file" or not apk_rel.endswith(".apk"):
-                                continue
-                            try:
-                                apk_data = image.read_bytes(apk_rel)
-                                manifest = parse_apk_manifest(apk_data)
-                            except Exception:
-                                continue
-                            package = manifest.package
-                            if package and package not in self._gsi_packages:
-                                apk_path = self._materialize(apk_data)
-                                self._gsi_packages[package] = ApkInfo(
-                                    partition="system",
-                                    rel=f"{rel}!{apk_rel}",
-                                    manifest=manifest,
-                                    size=apk_size,
-                                    loader=lambda apk_path=apk_path: apk_path.read_bytes(),
-                                    is_gsi=True,
-                                    apex=rel,
-                                )
-                finally:
-                    payload_path.unlink(missing_ok=True)
-            except Exception as error:
-                self.plan.warnings.append(
-                    f"system/{rel}: cannot inspect APEX ({error})"
-                )
-
-    def resolve_gsi_package(self, package: str) -> ApkInfo | None:
-        self._scan_gsi_apks()
-        assert self._gsi_packages is not None
-        if package in self._gsi_packages:
-            return self._gsi_packages[package]
-        self._scan_apex_packages()
-        return self._gsi_packages.get(package)
 
     def scan_stock_apks(self) -> list[ApkInfo]:
         result: list[ApkInfo] = []
@@ -710,64 +557,6 @@ class _Detector:
                 if info is not None:
                     result.append(info)
         return result
-
-    def apk_cert(self, info: ApkInfo) -> str | None:
-        if not self.apksigner:
-            return None
-        key = f"{info.partition}:{info.rel}"
-        if key in self._cert_cache:
-            return self._cert_cache[key]
-        path: Path | None = None
-        try:
-            path = self._materialize(info.loader())
-            result = subprocess.run(
-                [self.apksigner, "verify", "--print-certs", str(path)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            cert = None
-            if result.returncode == 0:
-                match = re.search(
-                    r"certificate SHA-256 digest:\s*([0-9a-fA-F]+)",
-                    result.stdout,
-                )
-                if match:
-                    cert = match.group(1).lower()
-        except Exception:
-            cert = None
-        finally:
-            if path is not None:
-                path.unlink(missing_ok=True)
-        self._cert_cache[key] = cert
-        return cert
-
-    def provided_libraries(self) -> set[str] | None:
-        if self._libraries is not None:
-            return self._libraries
-        libraries: set[str] = set()
-        files = 0
-        for image in [self.gsi, *self.stock.values()]:
-            for rel, kind, _size in image.entries():
-                if kind != "file" or not rel.endswith(".xml"):
-                    continue
-                if "/etc/permissions/" not in "/" + rel and not rel.startswith(
-                    "etc/permissions/"
-                ):
-                    continue
-                try:
-                    root = ET.fromstring(image.read_bytes(rel))
-                except Exception:
-                    continue
-                files += 1
-                for element in root.iter():
-                    if element.tag.split("}")[-1] != "library":
-                        continue
-                    name = element.attrib.get("name")
-                    if name:
-                        libraries.add(name)
-        self._libraries = libraries if files else None
-        return self._libraries
 
     def _collect_oat(self) -> list[CleanupItem]:
         items: list[CleanupItem] = []
@@ -797,100 +586,6 @@ class _Detector:
                 )
         return items
 
-    def _collect_unusable_apks(
-        self, apks: list[ApkInfo]
-    ) -> list[ApkInfo]:
-        removed: list[ApkInfo] = []
-        libraries = self.provided_libraries()
-        framework_cert: str | None | bool = False
-        for info in apks:
-            manifest = info.manifest
-            reason: str | None = None
-            if (
-                manifest.min_sdk is not None
-                and self.gsi_sdk is not None
-                and manifest.min_sdk > self.gsi_sdk
-            ):
-                reason = (
-                    f"minSdkVersion {manifest.min_sdk} is newer than "
-                    f"GSI SDK {self.gsi_sdk}"
-                )
-            if (
-                reason is None
-                and manifest.min_sdk is not None
-                and manifest.target_sdk is not None
-                and manifest.min_sdk > manifest.target_sdk
-            ):
-                reason = (
-                    f"minSdkVersion {manifest.min_sdk} is newer than "
-                    f"targetSdkVersion {manifest.target_sdk}"
-                )
-            if reason is None and manifest.uses_libraries and libraries is not None:
-                missing = [
-                    name
-                    for name, required in manifest.uses_libraries
-                    if required and name not in libraries
-                ]
-                if missing:
-                    reason = "requires missing shared library: " + ", ".join(
-                        sorted(missing)
-                    )
-            if reason is None and manifest.shared_user_id:
-                if manifest.shared_user_id.startswith("android.uid."):
-                    if self.apksigner:
-                        if framework_cert is False:
-                            self._scan_gsi_apks()
-                            framework_cert = (
-                                self.apk_cert(self._framework)
-                                if self._framework is not None
-                                else None
-                            )
-                        cert = self.apk_cert(info)
-                        if (
-                            cert
-                            and isinstance(framework_cert, str)
-                            and cert != framework_cert
-                        ):
-                            reason = (
-                                f"sharedUserId {manifest.shared_user_id} conflicts "
-                                "with the GSI platform signature"
-                            )
-            if reason is None and manifest.package:
-                target = self.resolve_gsi_package(manifest.package)
-                if target is not None and self.apksigner:
-                    cert = self.apk_cert(info)
-                    target_cert = self.apk_cert(target)
-                    if (
-                        cert
-                        and target_cert
-                        and cert != target_cert
-                        and manifest.version_code is not None
-                        and target.manifest.version_code is not None
-                        and manifest.version_code <= target.manifest.version_code
-                    ):
-                        reason = (
-                            "package also exists in the GSI with a different "
-                            "signature and is shadowed"
-                        )
-            if (
-                reason is None
-                and not manifest.application_persistent
-                and not manifest.has_activity
-            ):
-                reason = "non-persistent stock app has no activities"
-            if reason is not None:
-                removed.append(info)
-                self.plan.items.append(
-                    CleanupItem(
-                        partition=info.partition,
-                        path=info.rel,
-                        category="apk",
-                        reason=reason,
-                        size=info.size,
-                    )
-                )
-        return removed
-
     def _collect_overlays(self, overlays: list[ApkInfo]) -> None:
         for info in overlays:
             self.plan.items.append(
@@ -906,27 +601,14 @@ class _Detector:
             )
 
     def run(self) -> StockCleanupPlan:
-        self._scan_gsi_apks()
         stock_apks = self.scan_stock_apks()
         self.plan.scanned["stock_apks"] = len(stock_apks)
-        self.plan.scanned["gsi_apks"] = len(self._gsi_apks or [])
         self.plan.items.extend(self._collect_oat())
         overlays = [
             info
             for info in stock_apks
             if info.manifest.is_overlay or info.rel.startswith("overlay/")
         ]
-        overlay_ids = {id(info) for info in overlays}
-        apps = [
-            info
-            for info in stock_apks
-            if id(info) not in overlay_ids
-            and (
-                info.rel.startswith("app/")
-                or info.rel.startswith("priv-app/")
-            )
-        ]
-        self._collect_unusable_apks(apps)
         self._collect_overlays(overlays)
         return self.plan
 
@@ -935,9 +617,7 @@ def detect_stock_cleanup(
     raw_parts: dict[str, Path],
     sizes: dict[str, int],
     skipped: set[str],
-    work: Path,
     log: Log,
-    gsi_sdk: int | None = None,
 ) -> StockCleanupPlan:
     """Inspect still-mounted stock partitions for files to clean."""
 
@@ -954,24 +634,16 @@ def detect_stock_cleanup(
     if not mounted or system is None or not system.is_file():
         return StockCleanupPlan()
     log(f"  mounted stock partitions: {', '.join(sorted(mounted))}")
-    log(f"  GSI system image: {system.name}")
 
     images: dict[str, _ImageView] = {}
-    gsi: _ImageView | None = None
-    detector: _Detector | None = None
     try:
-        gsi = _ImageView("system", system, log)
         for name, path in sorted(mounted.items()):
             images[name] = _ImageView(name, path, log)
-        detector = _Detector(gsi, images, work, log, gsi_sdk)
+        detector = _Detector(images)
         plan = detector.run()
     finally:
-        if detector is not None:
-            detector.close()
         for image in images.values():
             image.close()
-        if gsi is not None:
-            gsi.close()
     return plan
 
 

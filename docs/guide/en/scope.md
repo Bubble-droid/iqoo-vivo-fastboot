@@ -82,7 +82,7 @@ All five must hold before the package is a good fit for this tool.
 ## Features
 
 - Rebuilds every dynamic partition: `system`, `vendor`, `product`, `system_ext`, `odm`, `vendor_dlkm`
-- `--gsi` replaces the OTA `system` with a GSI image, expands sparse images, grows the logical partition when needed, recomputes and re-signs AVB, cleans stock files (stale ART artifacts, stock overlays, unusable or helper-only stock APKs) in still-mounted OTA partitions and rebuilds affected partitions at their actual size by default (`--keep-stock-files` disables cleanup), and compares the GSI kernel baseline with the OTA `boot.img`
+- `--gsi` replaces the OTA `system` with a GSI image, expands sparse images, grows the logical partition when needed, recomputes and re-signs AVB, cleans stock files (stale ART artifacts and stock overlay APKs) in still-mounted OTA partitions while keeping stock app APKs (including Qualcomm platform components) and rebuilds affected partitions at their actual size by default (`--keep-stock-files` disables cleanup), and compares the GSI kernel baseline with the OTA `boot.img`
 - `--recovery IMG` replaces the physical `recovery` partition with `IMG`, expands sparse images, checks the image against the OTA recovery partition size, and recomputes and re-signs its AVB hash footer
 - `--overrides DIR` merges files into the dynamic partition images at build time, for both ext4 and EROFS, then recomputes the hashtrees and re-signs AVB
 - Supports a complete `*.new.dat`, split `*.new.dat.1..N` and Brotli `*.new.dat.br` streams
@@ -116,7 +116,6 @@ All five must hold before the package is a good fit for this tool.
 | `e2fsck` | Check ext4 partition images |
 | `debugfs` / `resize2fs` | Modify ext4 partition images and shrink them after GSI cleanup |
 | `dump.erofs` / `fsck.erofs` / `mkfs.erofs` | Read, verify and rebuild EROFS partition images |
-| `apksigner` | Optional: compare APK signatures during GSI cleanup; missing tool skips the check with a warning |
 | `avbtool` | Verify and re-sign the AVB chain, recompute hashtrees; `--skip-avb` skips verification |
 | `liblz4` | Recompress the vendor_boot ramdisk and EROFS fstab when patched; `--keep-avb` skips it |
 | `adb` / `fastboot` | Only used for `--probe-device` / `--require-device`; also used to flash the package |
