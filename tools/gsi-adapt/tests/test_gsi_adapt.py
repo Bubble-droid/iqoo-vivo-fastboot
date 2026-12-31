@@ -455,11 +455,22 @@ class ProfileTest(unittest.TestCase):
         overlays = [
             item for item in profile["components"] if item["type"] == "overlay"
         ]
-        self.assertEqual([item["name"] for item in overlays], ["power", "display", "fod"])
+        self.assertEqual(
+            [item["name"] for item in overlays],
+            ["power", "display", "fod", "framework", "wifi"],
+        )
         for item in overlays:
             self.assertEqual(item["priority"], 500)
             self.assertIsNone(item["package"])
-            self.assertEqual(item["format"], item["name"])
+            expected_format = (
+                "resources"
+                if item["name"] in ("framework", "wifi")
+                else item["name"]
+            )
+            self.assertEqual(item["format"], expected_format)
+        wifi = component(profile, "overlay", "wifi")
+        self.assertEqual(wifi["target_package"], "com.android.wifi.resources")
+        self.assertEqual(wifi["target_name"], "WifiCustomization")
 
     def test_builtin_profile_uses_typed_components(self) -> None:
         profile, directory = load_profile("pd2172f-a16-crdroid")
@@ -475,6 +486,8 @@ class ProfileTest(unittest.TestCase):
                 ("overlay", "power"),
                 ("overlay", "display"),
                 ("overlay", "fod"),
+                ("overlay", "framework"),
+                ("overlay", "wifi"),
                 ("props", "ims"),
                 ("props", "camera"),
                 ("props", "blur"),
@@ -492,6 +505,8 @@ class ProfileTest(unittest.TestCase):
             "overlay/power.json",
             "overlay/display.json",
             "overlay/fod.json",
+            "overlay/framework.json",
+            "overlay/wifi.json",
             "props/ims.json",
             "props/camera.json",
             "props/blur.json",
@@ -920,6 +935,7 @@ class ProfileTest(unittest.TestCase):
             display["fractions"]["config_autoBrightnessAdjustmentMaxGamma"], "100%"
         )
         self.assertEqual(display["values"]["config_autoBrightnessShortTermModelTimeout"], 0)
+        self.assertIs(display["values"]["config_dozeAlwaysOnDisplayAvailable"], True)
         self.assertAlmostEqual(
             display["dimens"]["config_screenBrightnessDozeFloat"],
             (17 - 1) / 254.0,
@@ -1718,10 +1734,13 @@ class OverlayPlanTest(unittest.TestCase):
                 with mock.patch.object(
                     cli, "read_fod_current", return_value=FOD_CURRENT
                 ):
-                    return [
-                        cli._plan_component(by_name[name], args, self.NS, {})
-                        for name in names
-                    ]
+                    with mock.patch.object(
+                        cli, "read_overlay_resources_current", return_value={}
+                    ):
+                        return [
+                            cli._plan_component(by_name[name], args, self.NS, {})
+                            for name in names
+                        ]
 
     def _args(self, root: Path) -> argparse.Namespace:
         return argparse.Namespace(
@@ -1745,6 +1764,10 @@ class OverlayPlanTest(unittest.TestCase):
         self.assertIn("config_autoBrightnessLevels", plans[1]["values_xml"])
         self.assertIn(
             '<dimen name="config_screenBrightnessDozeFloat">0.062992</dimen>',
+            plans[1]["values_xml"],
+        )
+        self.assertIn(
+            '<bool name="config_dozeAlwaysOnDisplayAvailable">true</bool>',
             plans[1]["values_xml"],
         )
         self.assertIn("config_udfps_sensor_props", plans[2]["values_xml"])
@@ -1776,13 +1799,21 @@ class OverlayPlanTest(unittest.TestCase):
                         with mock.patch.object(
                             cli, "read_fod_current", return_value=FOD_CURRENT
                         ):
-                            plans = [
-                                cli._plan_component(item, args, self.NS, {})
-                                for item in selected
-                            ]
+                            with mock.patch.object(
+                                cli,
+                                "read_overlay_resources_current",
+                                return_value={},
+                            ):
+                                plans = [
+                                    cli._plan_component(item, args, self.NS, {})
+                                    for item in selected
+                                ]
             names = [p["domain"] for p in plans]
             if selector == "overlay":
-                self.assertEqual(names, ["power", "display", "fod"])
+                self.assertEqual(
+                    names,
+                    ["power", "display", "fod", "framework", "wifi"],
+                )
             else:
                 self.assertEqual(names, [selector])
 
@@ -1790,7 +1821,8 @@ class OverlayPlanTest(unittest.TestCase):
         profile, _ = load_profile("pd2172f-a16-crdroid")
         overlays = cli._select_components(profile, "overlay")
         self.assertEqual(
-            [item["name"] for item in overlays], ["power", "display", "fod"]
+            [item["name"] for item in overlays],
+            ["power", "display", "fod", "framework", "wifi"],
         )
         props = cli._select_components(profile, "props")
         self.assertEqual(
@@ -1897,25 +1929,30 @@ class CliTest(unittest.TestCase):
                     with mock.patch.object(
                         cli, "read_fod_current", return_value=FOD_CURRENT
                     ):
-                        with mock.patch(
-                            "gsi_adapt.apk.read_package_name",
-                            return_value="org.codeaurora.ims",
+                        with mock.patch.object(
+                            cli,
+                            "read_overlay_resources_current",
+                            return_value={},
                         ):
-                            with contextlib.redirect_stdout(buffer):
-                                code = cli.main(
-                                    [
-                                        "build",
-                                        "--profile",
-                                        "pd2172f-a16-crdroid",
-                                        "--device-props",
-                                        str(props),
-                                        "--framework-res",
-                                        str(framework),
-                                        "--output",
-                                        str(output),
-                                        "--dry-run",
-                                    ]
-                                )
+                            with mock.patch(
+                                "gsi_adapt.apk.read_package_name",
+                                return_value="org.codeaurora.ims",
+                            ):
+                                with contextlib.redirect_stdout(buffer):
+                                    code = cli.main(
+                                        [
+                                            "build",
+                                            "--profile",
+                                            "pd2172f-a16-crdroid",
+                                            "--device-props",
+                                            str(props),
+                                            "--framework-res",
+                                            str(framework),
+                                            "--output",
+                                            str(output),
+                                            "--dry-run",
+                                        ]
+                                    )
             self.assertEqual(code, 0)
             self.assertFalse(output.exists())
             self.assertIn("battery.capacity", buffer.getvalue())
@@ -2085,23 +2122,28 @@ class CliTest(unittest.TestCase):
                         "gsi_adapt.probe.read_fod_current",
                         return_value=FOD_CURRENT,
                     ):
-                        with contextlib.redirect_stdout(buffer):
-                            code = cli.main(
-                                [
-                                    "probe",
-                                    "--profile",
-                                    "pd2172f-a16-crdroid",
-                                    "--device-props",
-                                    str(props),
-                                    "--framework-res",
-                                    str(framework),
-                                    "--json",
-                                ]
-                            )
+                        with mock.patch(
+                            "gsi_adapt.probe.read_overlay_resources_current",
+                            return_value={},
+                        ):
+                            with contextlib.redirect_stdout(buffer):
+                                code = cli.main(
+                                    [
+                                        "probe",
+                                        "--profile",
+                                        "pd2172f-a16-crdroid",
+                                        "--device-props",
+                                        str(props),
+                                        "--framework-res",
+                                        str(framework),
+                                        "--json",
+                                    ]
+                                )
             self.assertEqual(code, 0)
             result = json.loads(buffer.getvalue())
             self.assertEqual(
-                set(result["overlays"]), {"power", "display", "fod"}
+                set(result["overlays"]),
+                {"power", "display", "fod", "framework", "wifi"},
             )
             fod_changes = {
                 change["key"]: change["target"]
@@ -2123,6 +2165,9 @@ class CliTest(unittest.TestCase):
             self.assertEqual(
                 display_changes["config_screenBrightnessDozeFloat"],
                 "0.062992",
+            )
+            self.assertEqual(
+                display_changes["config_dozeAlwaysOnDisplayAvailable"], "true"
             )
             self.assertEqual(
                 set(result["props"]), {"ims", "camera", "blur", "stock"}

@@ -1,0 +1,17 @@
+{
+  "values": {
+    "config_wifi5ghzSupport": true,
+    "config_wifi6ghzSupport": true,
+    "config_wifiEnablePartialInitialScan": true,
+    "config_wifiSaeH2eSupported": true,
+    "config_wifiSoftap6ghzSupported": true,
+    "config_wifiSoftapHeSuBeamformeeSupported": true,
+    "config_wifiSoftapHeSuBeamformerSupported": true,
+    "config_wifiSoftapIeee80211axSupported": true,
+    "config_wifi_background_scan_support": true,
+    "config_wifi_softap_acs_supported": true
+  },
+  "strings": {
+    "config_wifi_tcp_buffers": "524288,1048576,2097152,524288,1048576,4194304"
+  }
+}

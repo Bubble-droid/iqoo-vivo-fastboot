@@ -812,3 +812,4 @@ on load_persist_props_action
 只有两条：让 telephony 允许 LTE，以及装上能被当作平台签名的 IMS APK。前者是
 用户设置，后者已固化成第 11 节的 ims domain。
 
+> 后续任务（AOD 开关恢复与补充原厂 overlay，2026-12-30 ~ 2026-12-31）见 [record-2.md](record-2.md)。

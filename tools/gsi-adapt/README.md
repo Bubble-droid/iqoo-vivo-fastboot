@@ -11,14 +11,20 @@
 - `overlay`：改 `framework-res` 资源，按功能各生成一个独立 overlay APK：
   - `power`：`res/xml/power_profile.xml`。GSI 的该文件基本是 AOSP 占位值，会让耗电
     统计、mAh 换算和“预计可用时间”严重失真。
-  - `display`：自动亮度曲线、亮度→背光映射与熄屏 Doze 默认亮度。GSI 的曲线为空，
-    自动亮度不可用；亮度映射为空，亮度条拉到最低时背光为 0，屏幕全黑；
-    `config_screenBrightnessDozeFloat=0.0` 会让熄屏指纹图标与 AOD 过暗。
+  - `display`：自动亮度曲线、亮度→背光映射、熄屏 Doze 亮度与 AOD 开关可用性。
+    GSI 的曲线为空导致自动亮度不可用；亮度映射为空会让亮度条最低时屏幕全黑；
+    `config_screenBrightnessDozeFloat=0.0` 会让熄屏指纹/AOD 过暗，
+    `config_dozeAlwaysOnDisplayAvailable=false` 会让系统设置隐藏 AOD 开关。
   - `fod`：`config_udfps_sensor_props` 及 `values` 里的熄屏 UDFPS 开关
     （`config_screen_off_udfps_enabled`、`config_screen_off_udfps_default_on`）。
     GSI 的该数组为空，framework 把 HIDL 指纹识别成后置传感器，SystemUI 因此不显示
     屏下指纹图标、不注册 UDFPS 触摸；两个布尔默认关闭熄屏指纹图标与 DozeService
     的默认启动条件。
+  - `framework`：原厂 framework 设备配置（导航栏、5G 能力标志、蓝牙功耗参数、
+    pinner 文件列表、屏幕圆角、状态栏高度与挖孔路径）。
+  - `wifi`：原厂 Wi-Fi 资源（6GHz、SAE H2E、SoftAP 6GHz/11ax/beamformer、后台扫描、
+    ACS、TCP buffers），目标包 `com.android.wifi.resources`、targetName
+    `WifiCustomization`。
 - `props`：在 `product/etc/init` 按分类各写一个 init 脚本，开机预设任意静态属性
   （如原厂 `ro.vivo.os.version=6.0`、IMS 的 `persist.dbg.*` 与 PHH 多摄开关），
   供 vendor HAL 在初始化时读取；可选 `boot_completed` 在开机完成后执行命令，可选
@@ -29,11 +35,13 @@
   `build/input/gsi-adapt/org.codeaurora.ims.apk`（随 `build-inputs` 存档分发，
   不提交进 git），可用 `--ims-apk` 覆盖。
 
-三个 overlay 改的都是 `framework-res` 资源，按功能各生成一个 overlay APK，包名格式为
+除 `wifi` 外，各 overlay 改的都是 `framework-res` 资源（`wifi` 改
+`com.android.wifi.resources`），按功能各生成一个 overlay APK，包名格式为
 `io.github.<owner>.<project>.overlay.<feature>.<model>`。owner 与 project 从
 git remote 动态推导（无 remote 时用通用回退值），model 从 profile 名动态推导，均可用
 `--namespace-owner` / `--namespace-project` / `--model` 覆盖；profile 的 overlay
-组件可写 `package` 显式固定包名。按功能分开后可以单独启用或禁用某一类覆盖。
+组件可写 `package` 显式固定包名，也可写 `target_package` / `target_name` 指定目标
+包与 overlayable 名称（默认 `android`）。按功能分开后可以单独启用或禁用某一类覆盖。
 
 ## 依赖
 
@@ -150,7 +158,9 @@ overrides/
 ├── product/overlay/
 │   ├── io.github.<owner>.<project>.overlay.power.<model>.apk
 │   ├── io.github.<owner>.<project>.overlay.display.<model>.apk
-│   └── io.github.<owner>.<project>.overlay.fod.<model>.apk
+│   ├── io.github.<owner>.<project>.overlay.fod.<model>.apk
+│   ├── io.github.<owner>.<project>.overlay.framework.<model>.apk
+│   └── io.github.<owner>.<project>.overlay.wifi.<model>.apk
 ├── product/app/org.codeaurora.ims/
 │   └── org.codeaurora.ims.apk
 ├── product/bin/gsi-adapt-camera-prefs.sh
@@ -174,8 +184,9 @@ overrides/
 overlay 组件的 `priority` 决定。
 
 `build --domain` 的语义：按组件类别或组件名筛选。`overlay` / `props` / `apk` 分别构建
-该类别全部组件；`power` / `display` / `fod` 只构建对应 overlay；`ims` 同时选中
-`props.ims` 与 `apk.ims`；`all`（默认）构建 profile 里的全部组件。
+该类别全部组件；`power` / `display` / `fod` / `framework` / `wifi` 只构建对应
+overlay；`ims` 同时选中 `props.ims` 与 `apk.ims`；`all`（默认）构建 profile 里的全部
+组件。
 
 `--report FILE` 写一份 Markdown 报告（改了哪些键、当前值、目标值、警告）；
 `--json` 让 `probe` / `build --dry-run` 输出机器可读结果。
@@ -191,7 +202,9 @@ profiles/pd2172f-a16-crdroid/
 ├── overlay/
 │   ├── power.json
 │   ├── display.json
-│   └── fod.json
+│   ├── fod.json
+│   ├── framework.json
+│   └── wifi.json
 ├── props/
 │   ├── ims.json
 │   ├── camera.json
@@ -221,10 +234,12 @@ profiles/pd2172f-a16-crdroid/
     {
       "type": "overlay",      // overlay / props / apk
       "name": "power",        // 同名可出现在不同类别，例如 ims
-      "format": "power",      // overlay 渲染格式：power / display / fod
+      "format": "power",      // overlay 渲染格式：power / display / fod / resources
       "source": "overlay/power.json", // 相对 profile 目录的资源文件
       "priority": 500,        // 可选，默认 500
-      "package": "..."        // 可选：显式固定包名（默认从 git + 机型 + 名称推导）
+      "package": "...",       // 可选：显式固定包名（默认从 git + 机型 + 名称推导）
+      "target_package": "android", // 可选：目标包，默认 android
+      "target_name": "WifiCustomization" // 可选：overlayable 名称
     },
     {
       "type": "props",
@@ -281,6 +296,9 @@ profiles/pd2172f-a16-crdroid/
   `config_screenBrightnessDozeFloat`）、`arrays`（`<integer-array>` / `<array>`）。
 - `overlay/fod.json`：`arrays.config_udfps_sensor_props` 为
   `[传感器中心 x, 中心 y, 半径]`，物理分辨率坐标，必须来自原厂固件。
+- `overlay/framework.json` / `overlay/wifi.json`：通用 `resources` 格式，支持
+  `values`（bool/int）、`strings`、`dimens`（带单位字符串，如 `32dp` / `81px`）、
+  `arrays`（字符串或数字数组）。
 
 路径与校验规则：
 
@@ -412,6 +430,7 @@ AOD 在亮处几乎不可见。
 | 资源 | 值 | 说明 |
 | --- | --- | --- |
 | `config_screenBrightnessDozeFloat` | `0.062992` | 等效原厂整数 `config_screenBrightnessDoze=17`；只抬高 Doze 默认亮度，AOD 静默回黑仍由既有 DozeFix 控制 |
+| `config_dozeAlwaysOnDisplayAvailable` | `true` | 补回原厂 `FrameworksResTarget_Vendor.apk` overlay 删除后缺失的 AOD 开关可用性；否则系统设置隐藏 AOD 开关 |
 
 仅靠 overlay 时 `DozeScreenBrightness` 的上限仍是 `config_screenBrightnessDimFloat=0.05`，
 实际亮度不会超过 Dim 档位；不要同时修改整数 `config_screenBrightnessDoze`。安装
@@ -439,6 +458,18 @@ AOSP 在用户于自动亮度模式下拖动亮度条时，会把“该 lux 下�
 
 没有采用 even-dimmer：它需要额外往 `/product/etc/displayconfig` 放 XML，并会引入
 “Extra dim” 功能，改动面比亮度映射数组大。
+
+## framework / wifi 的取值依据
+
+`framework` 与 `wifi` 只移植原厂 overlay 中对本机有效且 Android 17 仍存在的资源：
+原厂 `FrameworksResTarget_Vendor` / `VivoFrameworksResRRO` 的导航栏、5G 能力标志、
+蓝牙功耗参数、pinner 文件列表（仅保留 GSI 上存在的 6 项，剔除不存在的
+`boot-QPerformance.oat` / `boot-UxPerformance.oat`）、圆角 `81px`、状态栏高度
+`32dp` 与挖孔路径；原厂 `WifiResTarget_spf` 的 10 个 bool 与 `config_wifi_tcp_buffers`。
+不覆盖 GSI 主题颜色与对话框圆角，不启用原厂 `config_dozeAlwaysOnEnabled=false`、
+`config_useDevInputEventForAudioJack`、`config_biometric_sensors`，也不移植 Android 17
+已缺失的 Wi-Fi 资源（SoftAP beacon protection / OCV、频率增强、quick connect、
+partial scan period）。
 
 ## ims 的取值依据
 
@@ -592,6 +623,15 @@ adb shell cat /sys/class/backlight/panel0-backlight/brightness
 adb shell settings put system screen_brightness_mode 1
 ```
 
+`framework` / `wifi` 刷入后检查：
+
+```bash
+adb shell cmd overlay lookup --user 0 android android:bool/config_telephony5gStandalone
+adb shell cmd overlay lookup --user 0 android android:dimen/status_bar_height
+adb shell cmd overlay lookup --user 0 com.android.wifi.resources \
+  com.android.wifi.resources:bool/config_wifi6ghzSupport
+```
+
 不刷机时可以用 `--runtime` 临时验证某个 overlay（以 power 为例，包名占位符同上）：
 
 ```bash
@@ -607,8 +647,9 @@ adb uninstall io.github.<owner>.<project>.overlay.power.<model>.runtime
 
 - 直接 `adb install` 一个 `targetPackage=android` 的 overlay 会被拒
   （`signed with different certificates, and the overlay lacks
-  <overlay android:targetName>`）。`--runtime` 会加 `android:targetName="public"`
-  绕过证书检查，只用于测试，不要用于正式产物。
+  <overlay android:targetName>`）。`--runtime` 对未显式指定 `target_name` 的 overlay
+  加 `android:targetName="public"` 绕过证书检查；显式指定时（如 `wifi` 的
+  `WifiCustomization`）保留原值。runtime 产物只用于测试，不要用于正式产物。
 - `PowerProfile` 在进程内是静态缓存，已经跑着的 `system_server` 不会立刻换值；
   要观察真实效果，启用后重启一次。
 - 正式产物仍是 `/product/overlay` 下的静态 overlay，开机自动启用。

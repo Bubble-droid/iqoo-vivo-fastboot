@@ -14,6 +14,9 @@ from .errors import GsiAdaptError
 from .fod import diff as diff_fod
 from .fod import read_current as read_fod_current
 from .fod import validate as validate_fod
+from .overlay_resources import diff as diff_overlay_resources
+from .overlay_resources import read_current as read_overlay_resources_current
+from .overlay_resources import validate as validate_overlay_resources
 from .power import PowerProfile, format_value, read_power_profile
 from .props import diff_component as diff_props_component
 
@@ -142,6 +145,12 @@ def probe(
                 if not problems:
                     current = read_fod_current(framework_res, values, arrays)
                     changes = diff_fod(current, values, arrays)
+            elif fmt == "resources":
+                problems = validate_overlay_resources(data)
+                errors.extend(problems)
+                if not problems:
+                    current = read_overlay_resources_current(framework_res, data)
+                    changes = diff_overlay_resources(current, data)
             else:
                 raise GsiAdaptError(
                     f"unknown overlay format {fmt!r} for component {name!r}"

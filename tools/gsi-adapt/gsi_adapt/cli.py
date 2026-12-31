@@ -27,6 +27,10 @@ from .fod import diff as diff_fod
 from .fod import read_current as read_fod_current
 from .fod import validate as validate_fod
 from .log import Log
+from .overlay_resources import diff as diff_overlay_resources
+from .overlay_resources import read_current as read_overlay_resources_current
+from .overlay_resources import render_values_xml as render_overlay_resources_xml
+from .overlay_resources import validate as validate_overlay_resources
 from .patch import write_bytes, write_overrides
 from .power import apply, read_power_profile, render_xml
 from .probe import diff_power_profile, probe
@@ -284,6 +288,8 @@ def _run(args: argparse.Namespace, log: Log) -> int:
                     values_xml=plan["values_xml"],
                     static=not args.runtime,
                     target_sdk=target_sdk,
+                    target_package=plan.get("target_package", "android"),
+                    target_name=plan.get("target_name"),
                 )
                 record = write_overrides(
                     apk, plan["relative"], args.output, args.force
@@ -440,6 +446,7 @@ def _plan_overlay(
     fractions: dict[str, str] = {}
     dimens: dict[str, Any] = {}
     changes: list[Change] = []
+    values_xml: str | None = None
 
     if fmt == "power":
         base = read_power_profile(args.framework_res)
@@ -476,12 +483,21 @@ def _plan_overlay(
         current = read_fod_current(args.framework_res, values, arrays)
         changes += diff_fod(current, values, arrays)
 
+    elif fmt == "resources":
+        problems = validate_overlay_resources(section)
+        if problems:
+            raise GsiAdaptError(
+                f"{name} profile is unsafe: " + "; ".join(problems)
+            )
+        current = read_overlay_resources_current(args.framework_res, section)
+        changes += diff_overlay_resources(current, section)
+        values_xml = render_overlay_resources_xml(section)
+
     else:
         raise GsiAdaptError(
             f"unknown overlay format {fmt!r} for component {name!r}"
         )
 
-    values_xml: str | None = None
     if values or arrays or fractions or dimens:
         values_xml = render_values_xml(values, arrays, fractions, dimens)
 
@@ -490,6 +506,8 @@ def _plan_overlay(
         "domain": name,
         "package": output_package,
         "priority": priority,
+        "target_package": component.get("target_package") or "android",
+        "target_name": component.get("target_name"),
         "relative": relative,
         "target": str(target),
         "changes": changes,

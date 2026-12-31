@@ -1,0 +1,34 @@
+{
+  "values": {
+    "config_bluetooth_idle_cur_ma": 6,
+    "config_bluetooth_operating_voltage_mv": 3700,
+    "config_bluetooth_rx_cur_ma": 28,
+    "config_bluetooth_tx_cur_ma": 36,
+    "config_showNavigationBar": true,
+    "config_telephony5gNonStandalone": true,
+    "config_telephony5gStandalone": true
+  },
+  "strings": {
+    "config_mainBuiltInDisplayCutout": "M -40,0 L -40,116 L 40,116 L 40,0 Z",
+    "config_mainBuiltInDisplayCutoutRectApproximation": "@string/config_mainBuiltInDisplayCutout"
+  },
+  "dimens": {
+    "rounded_corner_radius": "81px",
+    "rounded_corner_radius_bottom": "81px",
+    "rounded_corner_radius_top": "81px",
+    "status_bar_height": "32dp",
+    "status_bar_height_default": "32dp",
+    "status_bar_height_landscape": "32dp",
+    "status_bar_height_portrait": "32dp"
+  },
+  "arrays": {
+    "config_defaultPinnerServiceFiles": [
+      "/system/framework/arm64/boot-framework.oat",
+      "/apex/com.android.media/javalib/updatable-media.jar",
+      "/vendor/lib64/libllvm-qgl.so",
+      "/vendor/lib64/libllvm-glnext.so",
+      "/system/lib64/libhwui.so",
+      "/system/fonts/NotoSansCJK-Regular.ttc"
+    ]
+  }
+}

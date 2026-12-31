@@ -56,6 +56,22 @@
       "priority": 500
     },
     {
+      "type": "overlay",
+      "name": "framework",
+      "format": "resources",
+      "source": "overlay/framework.json",
+      "priority": 500
+    },
+    {
+      "type": "overlay",
+      "name": "wifi",
+      "format": "resources",
+      "source": "overlay/wifi.json",
+      "priority": 500,
+      "target_package": "com.android.wifi.resources",
+      "target_name": "WifiCustomization"
+    },
+    {
       "type": "props",
       "name": "ims",
       "source": "props/ims.json",

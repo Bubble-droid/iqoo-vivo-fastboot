@@ -240,6 +240,20 @@ def _load_components(
                 raise GsiAdaptError(
                     f"overlay {name!r} package must be a non-empty string"
                 )
+            target_package = entry.get("target_package")
+            target_name = entry.get("target_name")
+            for label, value in (
+                ("target_package", target_package),
+                ("target_name", target_name),
+            ):
+                if value is not None and (
+                    not isinstance(value, str)
+                    or not re.match(r"^[A-Za-z0-9_.]+$", value.strip())
+                ):
+                    raise GsiAdaptError(
+                        f"overlay {name!r} {label} must be a package/name "
+                        "with letters, digits, dots or underscores"
+                    )
             components.append(
                 {
                     "type": "overlay",
@@ -249,6 +263,12 @@ def _load_components(
                     "data": data,
                     "priority": priority,
                     "package": package.strip() if package else None,
+                    "target_package": (
+                        target_package.strip() if target_package else None
+                    ),
+                    "target_name": (
+                        target_name.strip() if target_name else None
+                    ),
                 }
             )
             continue

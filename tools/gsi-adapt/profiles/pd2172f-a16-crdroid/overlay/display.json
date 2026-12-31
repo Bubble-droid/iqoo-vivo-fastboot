@@ -3,6 +3,7 @@
     "config_autoBrightnessShortTermModelTimeout": 0,
     "config_automatic_brightness_available": true,
     "config_brightness_ramp_rate_slow": 150,
+    "config_dozeAlwaysOnDisplayAvailable": true,
     "config_screenBrightnessSettingMinimum": 4
   },
   "fractions": {

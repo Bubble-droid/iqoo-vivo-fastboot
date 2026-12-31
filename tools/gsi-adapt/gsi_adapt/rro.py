@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -16,12 +17,14 @@ _MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     android:versionCode="1"
     android:versionName="1.0">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="{target_sdk}" />
-    <overlay android:targetPackage="android"
+    <overlay android:targetPackage="{target_package}"
         android:priority="{priority}"
         android:isStatic="{static}"{target_name} />
     <application android:hasCode="false" />
 </manifest>
 """
+
+_SAFE_ATTR = re.compile(r"^[A-Za-z0-9_.]+$")
 
 
 def require_tools(*, need_keytool: bool = False) -> None:
@@ -102,16 +105,30 @@ def build_rro(
     values_xml: str | None = None,
     static: bool = True,
     target_sdk: int = 36,
+    target_package: str = "android",
+    target_name: str | None = None,
 ) -> Path:
     """Compile resources into a signed overlay APK and return its path.
 
     *files* maps paths below ``res/`` (for example ``xml/power_profile.xml``)
     to their contents.  *values_xml* is written to ``res/values/values.xml``.
+    *target_package* selects the overlay target (``android`` for framework-res
+    or ``com.android.wifi.resources`` for Wi-Fi).  *target_name* sets
+    ``android:targetName``; when omitted, non-static overlays keep the legacy
+    ``public`` target name for runtime testing.
     """
 
     require_tools()
     if not framework_res.is_file():
         raise GsiAdaptError(f"framework-res APK not found: {framework_res}")
+    for label, value in (
+        ("package", package),
+        ("target package", target_package),
+    ):
+        if not _SAFE_ATTR.match(value):
+            raise GsiAdaptError(f"invalid overlay {label}: {value!r}")
+    if target_name is not None and not _SAFE_ATTR.match(target_name):
+        raise GsiAdaptError(f"invalid overlay target name: {target_name!r}")
     keystore = ensure_keystore(keystore)
 
     res = workdir / "res"
@@ -125,13 +142,22 @@ def build_rro(
         path.write_text(values_xml, encoding="utf-8")
     res.mkdir(parents=True, exist_ok=True)
     manifest = workdir / "AndroidManifest.xml"
+    manifest_target_name = target_name
+    if manifest_target_name is None and not static:
+        manifest_target_name = "public"
+    target_name_attr = (
+        f' android:targetName="{manifest_target_name}"'
+        if manifest_target_name
+        else ""
+    )
     manifest.write_text(
         _MANIFEST.format(
             package=package,
             priority=int(priority),
             static="true" if static else "false",
             target_sdk=int(target_sdk),
-            target_name='' if static else ' android:targetName="public"',
+            target_package=target_package,
+            target_name=target_name_attr,
         ),
         encoding="utf-8",
     )
