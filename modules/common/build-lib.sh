@@ -13,6 +13,7 @@
 #   source "$HERE/../../../common/build-lib.sh"
 #   source "$HERE/../../../common/naming.sh"
 #   build_xposed_module "$HERE" EntryFix "Manifest label" scope...
+#   render_kernelsu_service "$STAGE_DIR/service.sh" --label ... --class-name ... --file ...
 #   package_kernelsu_module "$HERE" "$STAGE_DIR" "$OUT_DIR" "$@" rel=>src...
 #
 # build_xposed_module <module-dir> <entry-class> <label> <scope>...
@@ -23,10 +24,17 @@
 #   manifest description is read from module.prop; the feature name and output
 #   prefix come from the module directory and MODEL_SEGMENT.
 #
+# render_kernelsu_service <dest> --label <label> --class-name <class> --file <rel>...
+#   [--log-max-kb <n>] [--wait-path <path> --wait-seconds <n>] [--restore <path=value>]...
+#   Renders modules/common/templates/kernelsu-service.sh.in into <dest> with
+#   executable permissions. --file is repeatable and also forms CLASSPATH.
+#   --restore is repeatable and applied in order on start and exit.
+#
 # package_kernelsu_module <module-dir> <stage-dir> <out-dir> [--no-zip] [file...]
 #   Renders module.prop, computes the version, and packs module.prop,
-#   service.sh, README.md and any extra "rel=>source" files into an installable
-#   KernelSU zip under <out-dir>. With --no-zip it returns after staging.
+#   staged service.sh (from render_kernelsu_service), README.md and any extra
+#   "rel=>source" files into an installable KernelSU zip under <out-dir>. With
+#   --no-zip it returns after staging.
 #
 # Lower-level helpers:
 #
@@ -357,6 +365,28 @@ PY
   printf 'built %s\n' "$out_apk"
 }
 
+# render_kernelsu_service <dest> [options...]
+# Render the shared KernelSU service supervisor template for one module.
+render_kernelsu_service() {
+  (($# >= 1)) || module_die "render_kernelsu_service <dest> [options...]"
+  local dest="$1"
+  shift
+  local -a args=(--output "$dest")
+  while (($#)); do
+    case "$1" in
+    --label | --class-name | --file | --log-max-kb | --wait-path | --wait-seconds | --restore)
+      (($# >= 2)) || module_die "render_kernelsu_service: $1 needs a value"
+      args+=("$1" "$2")
+      shift 2
+      ;;
+    *)
+      module_die "render_kernelsu_service: unknown argument: $1"
+      ;;
+    esac
+  done
+  python3 "$MODULES_ROOT/common/render_service.py" "${args[@]}"
+}
+
 # package_kernelsu_module <module-dir> <stage-dir> <out-dir> [--no-zip] [file...]
 # Package an already-staged KernelSU module zip; files are "rel=>source".
 package_kernelsu_module() {
@@ -386,12 +416,15 @@ package_kernelsu_module() {
   local version
   version="$(sed -n 's/^version=//p' "$module_dir/module.prop" | head -1)"
   [[ -n "$version" ]] || module_die "version missing in $module_dir/module.prop"
+  [[ -f "$stage_dir/service.sh" ]] ||
+    module_die "staged service.sh missing: $stage_dir/service.sh (call render_kernelsu_service first)"
   render_module_prop "$module_dir/module.prop" "$stage_dir/module.prop" "$MODULE_AUTHOR"
 
   mkdir -p "$out_dir"
   local zip="$out_dir/$stem-${version}.zip"
   pack_module_zip "$zip" "$module_dir" \
-    "module.prop=>$stage_dir/module.prop" service.sh README.md \
+    "module.prop=>$stage_dir/module.prop" \
+    "service.sh=>$stage_dir/service.sh" README.md \
     ${extra[@]+"${extra[@]}"}
   printf '  install via KernelSU Manager -> Install from storage\n'
 }

@@ -38,6 +38,17 @@ build_dex_jar "$STAGE_DIR/autoenroll.jar" "$HERE/daemon/AutoEnroll.java"
 cp "$FPUI_SRC" "$STAGE_DIR/fpui.dex"
 printf 'staged %s -> %s\n' "$FPUI_SRC" "$STAGE_DIR/fpui.dex"
 
+render_kernelsu_service "$STAGE_DIR/service.sh" \
+  --label "pd2172f-udfps" \
+  --class-name AutoEnroll \
+  --file dex/autoenroll.jar \
+  --file dex/fpui.dex \
+  --log-max-kb 1024 \
+  --wait-path /dev/input/event4 \
+  --wait-seconds 60 \
+  --restore "/sys/class/vts/vivo_ts/status/lcd_on=1" \
+  --restore "/sys/class/vts/vivo_ts/status/gesture=0"
+
 # --- package installable KernelSU module zip ---------------------------------
 package_kernelsu_module "$HERE" "$STAGE_DIR" \
   "${UDFPS_OUT_DIR:-$OUT_MODULES_ROOT/kernelsu}" "$@" \

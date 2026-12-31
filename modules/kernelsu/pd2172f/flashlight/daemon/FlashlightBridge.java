@@ -83,11 +83,13 @@ public class FlashlightBridge {
         }
     }
 
-    private static void write(String path, String value) {
+    private static boolean write(String path, String value) {
         try (FileWriter w = new FileWriter(path, false)) {
             w.write(value);
+            return true;
         } catch (Throwable t) {
             log("write " + path + "=" + value + " failed: " + t);
+            return false;
         }
     }
 
@@ -108,16 +110,18 @@ public class FlashlightBridge {
         }
     }
 
-    private static void clearNode(String node) {
+    private static boolean clearNode(String node) {
         String trigger = activeTrigger(node);
-        write(LED_ROOT + node + "/brightness", "0");
-        if (trigger == null) return;
-        write(LED_ROOT + node + "/trigger", trigger);
+        boolean ok = write(LED_ROOT + node + "/brightness", "0");
+        if (trigger == null) return ok;
+        if (!write(LED_ROOT + node + "/trigger", trigger)) ok = false;
         String restored = activeTrigger(node);
         if (!trigger.equals(restored)) {
             log("restore trigger " + node + "=" + trigger + " failed (now "
                     + restored + ")");
+            ok = false;
         }
+        return ok;
     }
 
     private static int clampLevel(float ratio) {
@@ -140,17 +144,28 @@ public class FlashlightBridge {
                     Float bright = readFloat("system", SETTING_BRIGHTNESS);
                     int level = clampLevel(bright == null ? 0.5f : bright);
                     if (on != lastOn || (on && level != lastLevel)) {
+                        boolean applied = true;
                         if (on) {
                             int target = Math.round((float) level * TORCH_MAX / MAX_LEVEL);
-                            write(TORCH_0, Integer.toString(target));
-                            write(SWITCH_0, "1");
-                            log("on level=" + level + "/" + MAX_LEVEL + " -> " + target);
+                            boolean torchOk = write(TORCH_0, Integer.toString(target));
+                            boolean switchOk = write(SWITCH_0, "1");
+                            if (torchOk && switchOk) {
+                                log("on level=" + level + "/" + MAX_LEVEL + " -> " + target);
+                            } else {
+                                applied = false;
+                            }
                         } else {
-                            for (String node : OFF_NODES) clearNode(node);
-                            log("off");
+                            for (String node : OFF_NODES) {
+                                if (!clearNode(node)) applied = false;
+                            }
+                            if (applied) log("off");
                         }
-                        lastOn = on;
-                        lastLevel = on ? level : -1;
+                        // Only update cached state after every write succeeds;
+                        // failed writes are retried on the next poll.
+                        if (applied) {
+                            lastOn = on;
+                            lastLevel = on ? level : -1;
+                        }
                     }
                 }
             } catch (Throwable t) {

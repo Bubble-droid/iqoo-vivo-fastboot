@@ -1,6 +1,8 @@
 # 模块构建脚本公共化与去重
 
-日期：2026-12-29 16:31
+日期：2026-12-29 16:31 ~ 2026-12-31 19:31
+
+本文包含同任务线的两个阶段：2026-12-29 模块构建脚本公共化与 2026-12-31 KernelSU service.sh 模板化，按原始时间线排列。
 
 ## 目标
 
@@ -90,3 +92,118 @@
 - 结论：模块公共构建流程统一收敛到 `modules/common/build-lib.sh` 的 `build_xposed_module` 与 `package_kernelsu_module`，模块目录 `build.sh` 仅保留模块特有的 entry class、manifest label、scope 与 KernelSU 输入暂存；调用方式、产物路径、APK 元数据与 KernelSU zip 成员均保持不变。
 - 提交内容：`modules/common/build-lib.sh`、6 个模块 `build.sh`、`modules/README.md`、本记录与 `docs/notes/README.md` 索引，合并为一个提交。
 - 回滚：还原本次提交即可恢复各模块自包含的 `build.sh` 与旧公共库；模块运行时行为未改，无需设备侧操作。
+
+---
+
+## KernelSU service.sh 模板化与 flashlight 补齐
+
+日期：2026-12-31 18:35 ~ 19:31
+
+状态：已完成（开始 2026-12-31 18:35 UTC+8；本地实现与验证完成 18:42 UTC+8；实机验证 19:15 ~ 19:20 UTC+8 完成；用户于 19:31 UTC+8 文字确认完工）
+
+### 目标与边界
+
+- 将三个 KernelSU 模块（display-color、flashlight、udfps）的重复 `service.sh` 抽成 `modules/common/templates/kernelsu-service.sh.in`，构建时按模块配置渲染并打包进 zip。
+- `flashlight` 补齐其余两个模块已有的日志轮转、`crash.log` 4 KiB 上限、`daemon.crashes` 重启计数和模块描述状态详情。
+- 三个模块统一带 `flock` 单实例启动包装。
+- 资产/模块 `module.prop` 不保留运行时状态；清理 `flashlight/module.prop` 的 `[starting]` 残留。
+- 顺带修复 `FlashlightBridge` 写 sysfs 失败仍更新状态导致不重试的问题。
+- 不修改转换器、不刷设备；改动完成后做本地构建与脚本/zip 检查，实机结果由用户确认。
+
+### 初始发现
+
+- `display-color/service.sh`（108 行）与 `udfps/service.sh`（158 行）具备完整 supervisor/status/log/crash 逻辑；`flashlight/service.sh`（81 行）只有基础 supervisor/status，且没有日志轮转、crash 计数、crash.log 截断和退出原因展示。
+- 仅 `flashlight` 有 KernelSU busybox `flock` 单实例包装；另外两个没有。
+- `udfps` 特有两处：等待 `/dev/input/event4`、启动/退出恢复 `/sys/class/vts/vivo_ts/status/lcd_on=1` 与 `gesture=0`。
+- 三个模块都重复了 `MODDIR`/PID/LOG 变量、`DESC_BASE`/`set_description`、dex 检查、`daemon_running`、supervisor 重启、状态轮询和日志截断。
+- `modules/kernelsu/pd2172f/flashlight/module.prop` 的描述当前为 `[starting] ...`，属于运行时状态残留。
+- 构建入口：`modules/common/build-lib.sh` 的 `package_kernelsu_module` 目前直接打包模块目录下的 `service.sh`。`dev/build-modules.sh` 扫描并执行各模块 `build.sh`。
+
+### 初始计划
+
+1. 新增 `modules/common/templates/kernelsu-service.sh.in`，覆盖共同逻辑；用占位符注入 daemon 类、dex 文件列表、日志上限、可选等待节点/恢复节点。
+2. 新增渲染实现（构建库/辅助脚本均可），在各 KernelSU 模块 `build.sh` 中按模块声明配置并生成 `$STAGE_DIR/service.sh`。
+3. 修改 `package_kernelsu_module` 打包生成的 `service.sh`；删除三个模块源码目录下的 `service.sh`。
+4. 清理 `flashlight/module.prop` 运行时状态；修复 `FlashlightBridge` 写失败不重试问题。
+5. 更新模块 README、`modules/README.md`、构建说明中受影响的安装/模板描述。
+6. 本地验证：渲染结果语法检查、三个模块构建、zip 成员与生成脚本核对、相关 Python 单元测试；必要时补充渲染测试。
+7. 更新 worklog 并等待用户确认后再提交；大任务归档规则待完工时处理。
+
+### 实施进展
+
+- 新增 `modules/common/templates/kernelsu-service.sh.in`：统一模板包含 `flock` 单实例包装、状态描述写入、dex/classpath 校验、可选等待节点、可选启动/退出恢复节点、supervisor 重启与崩溃记录（`crash.log` 保留最新 4096 字节、`daemon.crashes` 计数）、状态轮询和 `LOG_MAX_KB` 日志轮转。
+- 新增 `modules/common/render_service.py` 与 `modules/common/build-lib.sh` 的 `render_kernelsu_service`：校验参数并渲染 `service.sh`（`0755`），校验模块内相对文件路径、等待节点和恢复路径，拒绝未替换占位符。
+- `package_kernelsu_module` 改为从暂存目录打包 `service.sh`，未先渲染时明确报错；模块源码目录不再保存 `service.sh`。
+- 三个模块 `build.sh` 声明各自差异：
+  - display-color：`DisplayColor`，`dex/displaycolor.jar`，默认 256 KiB。
+  - flashlight：`FlashlightBridge`，`dex/flashlight.jar`，默认 256 KiB。
+  - udfps：`AutoEnroll`，`dex/autoenroll.jar` 与 `dex/fpui.dex`，1024 KiB，等待 `/dev/input/event4` 60 秒，启动/退出按顺序恢复 `lcd_on=1`、`gesture=0`。
+- 删除三个模块目录下的旧 `service.sh`；生成结果统一获得单实例保护、日志轮转、崩溃记录与状态展示，flashlight 补齐原先缺少的日志/崩溃/状态能力，display-color 与 udfps 补齐 `flock` 保护。
+- 清理 `flashlight/module.prop` 的 `[starting]` 运行时前缀；`module.prop` 源文件只保留静态描述。
+- `FlashlightBridge` 的 `write()`/`clearNode()` 改为返回写入与恢复是否成功；只有所有节点写入成功才更新 `lastOn`/`lastLevel`，失败时下一轮轮询自动重试。
+- 更新 `modules/README.md`、`flashlight/README.md`、`display-color/README.md`、`udfps/README.md`（移除已失效的“复制模块目录手动安装”，补充模板生成与 flashlight 状态/日志说明）。
+- 新增 `tests/test_module_service.py`，覆盖通用渲染、udfps 选项顺序及非法路径/缺少等待节点的参数拒绝。
+
+### 验证结果
+
+- `python3 -m unittest discover -s tests -p 'test_*.py'`：69 项全部通过（含新增 `tests/test_module_service.py` 3 项）。
+- `./dev/build-modules.sh`：全部模块构建成功；三个 KernelSU zip 均已重新生成，zip 内 `service.sh` 权限 `0755`，`module.prop` 无运行时前缀，成员与旧布局一致。
+- 生成脚本通过 `sh -n`；`shellcheck -s sh -S warning` 仅有单文件 `for` 循环（SC2043）与等待计数变量未使用（SC2034）的良性提示。
+- 本地模拟（临时副本替换设备路径并加速 sleep，非实机）：启动时旧 `daemon.log` 转存 `daemon.log.1`；首次 daemon 退出码 7 写入 `crash.log` 且 `daemon.crashes=1`，状态显示 `stopped, <时间> exit=7`；重复执行不增加 supervisor 实例；清理后无残留进程。
+- `git diff --check` 通过。
+
+### 结论与待确认
+
+- 实现与本地构建/单测验证完成；未在真机安装运行，模块开机启动、busybox `flock`、状态刷新与 flashlight 实际 sysfs 重试均未实机验证。
+- 设备行为需用户刷入新 zip 后确认；按约定在用户明确确认完工前不提交、不归档。
+- 待用户确认后计划归档到 `docs/records/kernelsu-service-template/record.md`（或按任务线归并），补 `docs/records/README.md` 索引，再提交为一个原子提交。
+
+### 实机验证进展
+
+- 设备连接正常：`adb devices -l` 显示 `I2022`（PD2172F，Android 17 / SDK 37）。
+- 刷入前只读基线：
+  - KernelSU `ksud 3.3.1 (uapi: 5)`，`/data/adb/ksu/bin/busybox` 支持 `flock [-sxun] FD | { FILE [-c] PROG ARGS }`。
+  - 三个旧模块均启用并在运行：DisplayColor PID 3282、AutoEnroll PID 3294、FlashlightBridge PID 3313（无 `0` 参数）。
+  - 旧 `service.sh` 摘要：display-color `61b4688a...`（3045 B）、flashlight `c92f283d...`（2252 B）、udfps `ffe086f9...`（5854 B）。
+  - 旧模块 `module.prop` 均已带 `[running, PID N]` 运行时前缀；旧日志分别为 232 B、4330 B、40277 B，flashlight 无 `daemon.log.1`/`daemon.crashes`/`crash.log`。
+  - 待刷入新 zip 的生成 `service.sh` 摘要：display-color `cf7de6e2...`、flashlight `bf62cbb4...`、udfps `b6725f84...`。
+
+### 实机验证结果
+
+- 安装与重启：
+  - 用 `ksud module install` 安装三个新 zip（进入 `/data/adb/modules_update/` 后重启生效），重启后 3 个 `service.sh` 的 sha256 与本地构建产物完全一致（`cf7de6e2...` / `bf62cbb4...` / `b6725f84...`）。
+  - 模块列表与运行时 `module.prop` 均正常：`[running, PID 3330]`（display-color）、`[running, PID 3329]`（flashlight）、`[running, PID 3348]`（udfps）。
+  - `app_process` 进程各 1 个：DisplayColor、FlashlightBridge（已带 `0` 参数）、AutoEnroll；`daemon.crashes` 均为 `0`。
+- 单实例与日志：
+  - 三个模块重启后均生成 `daemon.lock`，`busybox flock -n daemon.lock true` 返回 `rc=1`（锁被占用）。
+  - 手动再次执行三个模块的 `service.sh` 均返回 0，随后 PID、`daemon.log` 字节数、`module.prop` 描述、进程数均未变化，未出现双 daemon。
+  - 第二次重启后三个模块上一轮 `daemon.log` 均转存为 `daemon.log.1`，新 `daemon.log` 从启动日志重新开始；旧 `.1` 内容保留。
+- 各模块功能：
+  - display-color：日志显示 `initial display_color_mode=0 -> iris mode=4`，实读 `irisConfig -get 516 1 0` 为 `get 4 4 result: 0`，与设置值一致。
+  - flashlight：
+    - 设置 `flashlight_brightness=0.4`、`flashlight_enabled=1` 后 `torch_0=200`、`switch_0=1`，日志 `on level=4/10 -> 200`；关闭后两者归 `0`，active trigger 仍为 `torch0_trigger` / `switch0_trigger`；测试后已恢复原设置（enabled=0、brightness=1.0）。
+    - 手动 kill daemon（PID 3297）触发崩溃处理：supervisor 记录 `crash.log`（`exit=143`）并重启为新 PID 12213，`daemon.crashes=1`；状态先显示 `[stopped, 2026-12-31 19:17:49 exit=143]`，轮询后显示 `[running, PID 12213, restarted x1]`。第二次重启后计数清零，`crash.log` 保留本次测试记录。
+  - udfps：日志有 `GESTURE normal (startup): lcd_on=1 gesture=0`、`LISTENING forever...`，节点实读 `lcd_on=1`、`gesture=0`（dpms=On）；测试过程中有实际触摸事件成功转发 32534。
+- 设备侧临时文件 `/data/local/tmp/pd2172f-*.zip` 已删除。
+
+### 完工确认
+
+- 此前“未实机验证”的状态已由后续实机验证结果取代；最终结论：本地构建、单元测试、三个模块实机刷入运行与关键行为验证全部通过。
+- 2026-12-31 19:31 UTC+8 用户文字确认完工。
+- 归档合并到 `docs/records/modules-build-shared/record.md`（同任务线续作，更新累计日期区间），更新 `docs/records/README.md` 中该任务累计日期；不新建任务线索引行。
+- 改动、归档记录与索引合并为一个原子提交；提交后删除任务工作目录。
+
+### TODO
+
+- [x] 新增共享 service 模板与渲染逻辑
+- [x] 修改三个 KernelSU 模块 build.sh 并移除源码 service.sh
+- [x] 修复 flashlight 日志/崩溃/状态及 module.prop 残留
+- [x] 修复 FlashlightBridge 写 sysfs 失败重试
+- [x] 更新相关 README 与构建文档
+- [x] 本地构建、语法与产物验证
+- [x] 更新 worklog
+- [x] 刷入三个模块并完成实机验证
+- [x] 用户确认完工
+- [x] 归档到任务记录并更新索引
+- [x] 清理任务工作目录
+- [x] 合并为单个提交

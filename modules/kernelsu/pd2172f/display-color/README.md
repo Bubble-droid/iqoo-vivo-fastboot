@@ -32,7 +32,6 @@ D8=/path/to/android-sdk/build-tools/37.0.0/d8 \
 ```
 
 在 KernelSU Manager 中从存储安装该 zip，然后重启。模块不写分区、不改系统文件。
-手动安装可把模块目录复制到 `/data/adb/modules/pd2172f_display_color_fix/` 并重启。
 
 ## 验证
 

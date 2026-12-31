@@ -19,6 +19,10 @@ module_cleanup_add "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
 
 build_dex_jar "$STAGE_DIR/displaycolor.jar" "$HERE/daemon/DisplayColor.java"
+render_kernelsu_service "$STAGE_DIR/service.sh" \
+  --label "pd2172f-display-color" \
+  --class-name DisplayColor \
+  --file dex/displaycolor.jar
 package_kernelsu_module "$HERE" "$STAGE_DIR" \
   "${DISPLAY_COLOR_OUT_DIR:-$OUT_MODULES_ROOT/kernelsu}" "$@" \
   "dex/displaycolor.jar=>$STAGE_DIR/displaycolor.jar"

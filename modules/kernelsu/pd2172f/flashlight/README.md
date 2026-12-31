@@ -34,6 +34,23 @@ D8=/path/to/d8 modules/kernelsu/pd2172f/flashlight/build.sh
 
 在 KernelSU Manager 中从存储安装该 zip 后重启；模块不修改系统分区。
 
+`service.sh` 由构建脚本从共享模板生成，负责单实例启动、daemon 监管和状态展示。
+
+## 模块状态
+
+daemon 状态会写到 `module.prop` 的 `description` 开头，KernelSU Manager 的模块
+列表可直接看到：
+
+- `[starting]`：开机脚本已运行，daemon 正在拉起；
+- `[running, PID N]`：daemon 在跑；
+- `[stopped, ...]`：daemon 不在，方括号里是最近一次退出的时间与退出码；
+- `, restarted xN`：本次开机以来异常退出并被自动拉起的次数。
+
+daemon 由 supervisor 监管，异常退出后 5 秒自动重启。退出码和最后 20 行日志追加到
+`crash.log`（上限 4 KiB）。`daemon.log` 开机时转存为 `daemon.log.1`，运行中每
+5 分钟检查一次，超过 `LOG_MAX_KB`（默认 256 KiB）时复制到 `daemon.log.1` 并原地
+清空。
+
 实现过程、根因与验证记录见
 [任务记录](../../../../docs/records/pd2172f-flashlight/record.md)。
 
