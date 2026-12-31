@@ -1,6 +1,6 @@
 # PD2172F GSI 自动亮度修复（Xposed / libxposed API 102）
 
-日期：2026-12-10 18:15 ~ 2026-12-28 20:55
+日期：2026-12-10 18:15 ~ 2026-12-31
 
 ## 结论
 
@@ -337,3 +337,231 @@ weight = 1 - |log10(1+lux) - log10(1+userLux)| / 0.5
 - 去平台会改变曲线中段形状，与原厂手感不同。
 - 手动锁定期间即使环境光大幅变化，亮度也保持用户请求值；这是本版目标行为，
   需要恢复自动曲线时关开自动亮度、熄屏再亮屏或重启。
+
+---
+
+## 极暗显示修复（2026-12-31）
+
+日期：2026-12-31
+
+
+日期：2026-12-31
+状态：已完成（0.8.2，实机验证并用户确认）
+
+### 目标与边界
+
+- 定位并修复 PD2172F + crDroid 13.1 / Android 17 GSI 上“极暗显示”（Extra dim /
+  dim_screen）不可用或效果异常的问题。
+- 优先用 gsi-adapt overlay / 静态属性解决；确认不可行后再考虑 Xposed 或 KernelSU。
+- 不修改设备持久化状态前先征得用户明确同意；只读探测与日志抓取无需询问。
+
+### 初始已知事实
+
+- 设备当前 `settings get secure dim_screen=1`，`reduce_bright_colors_activated=0`、
+  `reduce_bright_colors_level=0`。
+- 仓库 `tools/gsi-adapt/README.md` 明确记录当前方案“不引入 Extra dim”；
+  `docs/records/gsi-adapt/record.md` 提到 even-dimmer 需要额外
+  `/product/etc/displayconfig` XML 并会引入 Extra dim，改动面较大，故当时未采用。
+- 现有 `tools/gsi-adapt/profiles/pd2172f-a16-crdroid/overlay/display.json` 使用
+  `config_screenBrightnessBacklight=[4,255]`、`config_screenBrightnessNits=[2.0,800.0]`
+  等亮度映射数组；现有 `modules/xposed/pd2172f/brightness` 只修自动亮度曲线与手动锁定。
+- 尚未确认“极暗显示”具体表现为：开关缺失、开启后亮度不变、亮度降得不够、或开启后
+  与自动亮度/DozeFix 冲突。
+
+### 初始计划
+
+1. 只读检查设备当前极暗显示开关、亮度值、SystemUI/DisplayPowerController 日志、
+   dumpsys display 与相关资源，确认具体故障表现。
+2. 对照 crDroid/AOSP Android 17 的 Extra dim / ReduceBrightColors 实现，定位缺少的
+   资源、displayconfig 或运行时 hook 点。
+3. 评估 overlay/静态资源、displayconfig XML、Xposed 三条路径，选择最小可行方案。
+4. 实现修复并构建验证；需要动设备时先征得用户同意。
+5. 实机验证后更新 README、归档记录并按确认提交。
+
+### 排查进展
+
+#### 2026-12-31：根因定位（极暗矩阵未到达面板）
+
+- 用户确认现象：极暗开关可开、强度可调，但屏幕观感不变暗。
+- 框架链路正常：
+  - 开启极暗后 `ColorDisplayService` 设置 `rbcStrength`，`mStrength` 随
+    `reduce_bright_colors_level` 变化（0 映射到最小值 25，100 钳到 90）。
+  - `DisplayTransformManager: SetColorMatrix level: 250`，
+    `dumpsys SurfaceFlinger` 的 `colorTransformMatrix` 随强度变化
+    （strength 25 → 0.761，strength 90 → 0.140）。
+  - logcat 中 `SDM: ColorManager::ColorMgrSetColorTransform: Success to SetProperty
+    prop ColorTransform:0.761111` 与 `DisplayBuiltIn::SyncColorTransform` 成功。
+- 但显示端颜色变换实际不生效：
+  - 参考已完成任务 `docs/records/display-color/record.md` §2.5.2 / §3.2.2 / §3.7：
+    真机肉眼实测 `display_engine_mode=6`（B 增益 0.549）物理屏完全无变化；
+    SDM 持续报 `StcManager::ProcessModeSwAssets(): Cannot find mode
+    (gamut 255 gamma 255 intent 65535) in mode list`。
+  - 根因链：本机无面板 QDCM 校准文件 → QDCM STC 模式列表为空 → pxlw STC 只有占位
+    `standard` 模式 → `HWCColorModeStc` 模式表只剩 NATIVE + 无效三元组
+    255/255/65535 → `ApplyCurrentColorModeWithRenderIntent` 查表失败直接返回，
+    STC/PostBlendPCC 不输出 → SF 下发的 colorTransformMatrix 不进入 DPU/面板。
+  - 该任务已因此改用 `irisConfig -configure 516 1 <mode>` 直通 Iris 色域切换，
+    但未修复 STC 颜色变换路径。
+- `screencap` 不包含显示端颜色变换（display-color 任务已实测），因此之前
+  “截图 mean 变低”不能作为极暗生效证据；差异来自 UI 内容变化。
+- 本机当前状态复核（只读 + 临时切换极暗，已恢复）：
+  - `screen_brightness_mode=1`（自动亮度）、`screen_brightness=13`、
+    `screen_brightness` 实际背光 `123/2047`。
+  - 临时开启极暗（level=100 → strength 90）后：背光仍为 `123`，
+    `dumpsys display` 中 `mIsRbcActive=true` 但 `mScreenBrightness` 仍为
+    `0.04863682`，`settings screen_brightness` 仍为 `13`；
+    仅 `colorTransformMatrix` 变为 `0.140`。
+  - 已恢复 `reduce_bright_colors_activated=0`、`reduce_bright_colors_level=0`。
+- 补充：`BrightnessFix` 已 hook `getBrightness(F,String,I)` 并返回归一化曲线值，
+  绕过了 `PhysicalMappingStrategy` 的 RBC 调整曲线，因此自动亮度侧不会补偿极暗；
+  极暗唯一生效途径就是已失效的显示端颜色矩阵。
+
+#### 方案评估
+
+- `gsi-adapt` overlay / 静态属性：无法修复 vendor STC/QDCM 颜色变换路径（且
+  `config_evenDimmerEnabled` 也依赖同一 RBC 矩阵），排除。
+- Xposed（system_server）：在最终背光亮度上按 RBC 强度缩放亮度，绕开失效的
+  颜色矩阵，对自动/手动亮度都有效；已有 `pd2172f/brightness` 模块可承载或新建
+  独立模块。优先评估最小改动。
+- KernelSU：daemon 写背光节点会与框架亮度动画/自动亮度互相覆盖，最后考虑。
+
+#### 2026-12-31：设备 framework 核实与修复点选择
+
+- 已拉取设备 `/system/framework/services.jar` 到 `tmp/services.jar`，解包
+  `classes*.dex` 并用 `dexdump -d` 核实本机实际类/方法签名：
+  - `com.android.server.display.DisplayPowerController` 存在
+    `animateScreenBrightness(FFFZ)V`（private）、`animateScreenBrightness(FFF)V`、
+    `clampScreenBrightness(F)F`、`handleRbcChanged()V`、`mCdsi` 字段
+    （`ColorDisplayService$ColorDisplayServiceInternal`）、`mPowerState` 字段。
+  - `ColorDisplayServiceInternal` 有 public
+    `isReduceBrightColorsActivated()Z`、
+    `getReduceBrightColorsAdjustedBrightnessNits(F)F`、
+    `getReduceBrightColorsStrength()I`。
+  - `DisplayPowerState` 有 `getScreenBrightness()F`、`getScreenState()I`。
+  - `RampAnimator.DualRampAnimator.animateTo(FFFZF)Z` 在 target 未变化时返回
+    false，不重置动画；因此重复调用 `animateScreenBrightness` 且缩放后 target
+    相同时是安全的。
+- 选定修复思路（Xposed，system_server）：
+  1. hook `DisplayPowerController.handleRbcChanged()`：从 `mCdsi` 读取当前
+     RBC 激活状态与 factor（`getReduceBrightColorsAdjustedBrightnessNits(1f)`，
+     strength 25→0.761、90→0.14），更新模块缓存；若屏幕处于 `STATE_ON`，
+     用上次逻辑目标亮度强制调用一次 `animateScreenBrightness`，让极暗开关/
+     强度变化立即生效。
+  2. hook `DisplayPowerController.animateScreenBrightness(FFFZ)`：仅对默认
+     显示（`mCdsi != null`）且 `mPowerState.getScreenState() == STATE_ON` 时，
+     把 target/sdrTarget 乘以 RBC factor 后再 proceed；DOZE/OFF 不缩放，避免
+     干扰 DozeFix 的 AOD 亮度。逻辑亮度、设置值、BrightnessEvent 仍保持原值，
+     仅最终 ramp/背光目标被缩放。
+- 说明：RBC 在极低亮度（归一化 brightness=0，背光下限 24/2047）时缩放后仍为 0，
+  无法低于 2 nits 下限；属于此背光缩放方案的已知限制（当前用户亮度 13 约 5%，
+  缩放有效）。
+- 备选（未采用）：修改 vendor `snapdragon_color_libs_config.xml` 让 pxlw 处理
+  ColorTransform，需要 KernelSU 覆盖 vendor 文件并重启，且会让当前
+  `display_engine_mode=4` 的色调矩阵一并生效，风险与影响面更大。
+
+#### 2026-12-31：实现与离线构建
+
+- 复用 `modules/xposed/pd2172f/brightness`（作用域已是 `system`），扩展
+  `BrightnessFix` 而非新建模块，避免重复模块与安装步骤。
+- 实现细节：
+  - 在 `DisplayPowerController.animateScreenBrightness(FFFZ)` hook 中记录逻辑
+    target/sdrTarget/rate（仅 `STATE_ON`），并用
+    `mCdsi.isReduceBrightColorsActivated()` +
+    `getReduceBrightColorsAdjustedBrightnessNits(1f)` 计算因子，缩放 target 与
+    sdrTarget 后 proceed；非 `STATE_ON` 或因子不在 `(0,1)` 时不缩放。
+  - 在 `DisplayPowerController.handleRbcChanged()` proceed 后用记录的逻辑亮度
+    反射调用 `animateScreenBrightness`，解决逻辑亮度未变导致 updatePowerState
+    跳过动画的问题。
+  - 反射只读 `mCdsi`、`mPowerState`，调用 `DisplayPowerState.getScreenState()`；
+    失败时退化为不缩放，不影响原亮度逻辑。
+- 模块版本升至 `0.8.0`（versionCode 15），更新 module.prop、模块 README 与
+  `modules/README.md` 描述。
+- 已运行 `modules/xposed/pd2172f/brightness/build.sh` 与
+  `./dev/build-modules.sh`（仅构建 brightness），产物
+  `build/out/modules/xposed/pd2172f-brightness-0.8.0.apk` 构建成功，APK 签名
+  校验通过，dex 中确认包含新 hook 类/方法引用。
+- 待办：需用户明确同意后 `adb install -r` 安装并实机验证（当前设备已装
+  0.7.2 / versionCode 14）。
+- 已简化 `module.prop` description 并重新构建 `0.8.0` APK。
+
+#### 2026-12-31：实机验证
+
+- 用户确认后安装 `0.8.0`（versionCode 15）并重启，Vector 模块 `enabled`、
+  scope `system/0`；logcat 无 BrightnessFix 警告/错误。
+- 自动亮度模式测试（`screen_brightness_mode=1`，设置值 `14` 保持不变）：
+  - 极暗关闭：背光 `132`，`mScreenBrightness=0.05309058`。
+  - 开启极暗 level 100（strength 90）：背光 `39`，
+    `mScreenBrightness=0.0074326834`（= 0.05309058 × 0.14）。
+  - 开启极暗 level 0（strength 25）：背光 `106`，
+    `mScreenBrightness=0.040407833`（= 0.05309058 × 0.761）。
+  - 关闭极暗：背光恢复 `132`，`mScreenBrightness` 恢复 `0.05309058`。
+- 手动亮度模式测试（`screen_brightness_mode=0`）：
+  - brightness 120、极暗关闭：背光 `972`，`mScreenBrightness=0.46850392`。
+  - 开启极暗 level 100：背光 `157`，`mScreenBrightness=0.06559057`。
+  - 极暗开启时把 brightness 调到 180：背光 `224`，
+    `mScreenBrightness=0.09866145`，`settings screen_brightness=180`，说明
+    极暗开启时基础亮度调节仍正常、设置值未被缩放。
+  - 关闭极暗：背光恢复 `1450`，`mScreenBrightness=0.70472443`。
+- 测试后已恢复：`screen_brightness_mode=1`、`reduce_bright_colors_activated=0`、
+  `reduce_bright_colors_level=0`（自动亮度自行调整 `screen_brightness`）。
+
+#### 2026-12-31：最低亮度下极暗无效的修正
+
+- 用户反馈：手动把亮度调到最低再开极暗没有效果（肉眼与数据均无变化）。
+- 原因：`DisplayDeviceConfig` 把 brightness `0` 映射到面板正常背光下限
+  `24/2047`（`mBacklightMinimum≈0.0118`），原实现只缩放 brightness 目标，乘
+  因子后仍为 `0`，最终背光仍被夹到 `24`；亮度为 0 时缩放后目标也不随强度变化，
+  无法触发刷新。
+- 修改（`0.8.1`，versionCode 16）：
+  - `DisplayPowerController` 在 `STATE_ON` 且极暗激活时记录静态因子；亮度为 0
+    时用 `1e-4 × 因子` 作为非零缩放目标以驱动刷新。
+  - hook `LocalDisplayAdapter$LocalDisplayDevice$1.setDisplayBrightness(FF)`：
+    `STATE_ON` 时设置线程因子。
+  - hook `DisplayDeviceConfig.getBacklightFromBrightness(F)`：设置期间把缩放
+    后亮度除回逻辑值，再把背光映射结果乘以因子，使背光可低于面板正常下限。
+  - `DOZE` / 熄屏不缩放；`BACKLIGHT_FACTOR` 为 `ThreadLocal`，避免影响其他线程。
+- 已构建并安装 `0.8.1`，重启后实机验证：
+  - 手动亮度 `screen_brightness=0`（正常背光下限 `24`）：
+    - 极暗关闭：背光 `24`（逻辑亮度 0）；
+    - 极暗 level 0（strength 25）：背光 `19`；
+    - 极暗 level 100（strength 90）：背光 `3`；
+    - 关闭极暗：背光恢复 `24`；显示状态始终 `ON`。
+  - 手动 brightness 180：极暗关闭背光 `1450`，开启 level 100 后背光 `203`，
+    关闭恢复 `1450`。
+  - 手动 brightness 120：极暗关闭 `972`，开启 level 100 后 `136`。
+  - 已恢复 `screen_brightness_mode=1`、`reduce_bright_colors_activated=0`、
+    `reduce_bright_colors_level=0`。
+- 待用户肉眼确认最低亮度下极暗是否可见变暗。
+
+#### 2026-12-31：最低亮度下极暗滑块过暗/黑屏修正
+
+- 用户反馈：最低亮度开极暗后，滑块前约 30% 有轻微变暗，之后无变化，拉到
+  最强直接完全黑屏。
+- 实测 `0.8.1` 在 `screen_brightness=0` 下 level 0..100 背光从 `19` 连续降到
+  `3`；说明映射正常，但 `3/2047` 已低于面板可见范围（正常下限 `24/2047`）。
+- 修改（`0.8.2`，versionCode 17）：
+  - `DisplayDeviceConfig.getBacklightFromBrightness` hook 在缩放后把结果钳到
+    `mBacklightMinimum * 0.5`（本机 `12/2047`，约 1 nit），避免继续变暗至肉眼
+    全黑；其余亮度（如 180）仍按因子缩放。
+- 已构建、安装 `0.8.2`、重启并验证：
+  - `screen_brightness=0`：极暗关闭背光 `24`；level 0 `19`、20 `16`、
+    40 `12`、60/80/100 均 `12`（钳底，不再变黑）。
+  - brightness 180：极暗关闭 `1450`，level 100 `203`，关闭恢复 `1450`。
+  - 已恢复 `screen_brightness_mode=1`、`reduce_bright_colors_activated=0`、
+    `reduce_bright_colors_level=0`。
+- 待用户肉眼确认最低亮度下极暗观感与不黑屏。
+
+#### 2026-12-31：用户确认
+
+- 用户确认当前效果可接受（“就这样吧，到此为止，归档提交”）；最低亮度下极暗
+  不再全黑，滑块后段无变化为面板低亮下限。
+
+### TODO 清单
+
+- [x] 只读检查设备极暗显示设置、dumpsys 与日志，确认故障表现。
+- [x] 定位 AOSP/crDroid 极暗显示实现与本机缺失配置。
+- [x] 确定最小修复方案并记录取舍（Xposed 缩放背光 vs vendor STC 修复）。
+- [x] 实现修复并离线构建验证。
+- [x] 征得同意后实机验证并记录结果。
+- [x] 最低亮度下极暗效果用户肉眼确认。
+- [x] 更新文档、归档并按确认提交。

@@ -1,6 +1,6 @@
 id=pd2172f_brightness_fix
-name=PD2172F Auto Brightness Fix
-version=0.7.2
-versionCode=14
+name=PD2172F Brightness Fix
+version=0.8.2
+versionCode=17
 author=<owner>
-description=Fixes PD2172F auto-brightness range and curve; holds manual brightness until auto-brightness toggle, screen off, or reboot.
+description=Fixes PD2172F auto-brightness, manual brightness hold, and Extra dim backlight.

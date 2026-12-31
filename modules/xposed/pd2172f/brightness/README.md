@@ -1,9 +1,14 @@
-# PD2172F 自动亮度修复（Xposed 模块）
+# PD2172F 亮度修复（Xposed 模块）
 
-修复 PD2172F 在 GSI 上的自动亮度缺陷：**最低亮度到不了、中间区段不动、拖滑块
-之后亮度被锁死**。方案是 libxposed API（102）hook `system_server` 的亮度映射，
-把用户调节从“插入曲线控制点”改成“手动锁定为用户请求值”，直到关开自动亮度、
-熄屏再亮屏或重启才恢复自动曲线。
+修复 PD2172F 在 GSI 上的亮度缺陷：
+
+- **自动亮度**：最低亮度到不了、中间区段不动、拖滑块之后亮度被锁死。方案是
+  libxposed API（102）hook `system_server` 的亮度映射，把用户调节从“插入曲线
+  控制点”改成“手动锁定为用户请求值”，直到关开自动亮度、熄屏再亮屏或重启才
+  恢复自动曲线。
+- **极暗显示（Extra dim / Reduce Bright Colors）**：本机 vendor STC/QDCM 颜色
+  变换路径无面板校准模式，框架下发的 `colorTransformMatrix` 不会到达面板，开启
+  极暗后屏幕不变暗。模块改为在最终背光目标上按极暗强度缩放亮度。
 
 ## 原理
 
@@ -37,6 +42,23 @@
 手动调节后，`getBrightness` 直接返回用户请求的亮度值，不再随环境光变化；
 关开自动亮度、熄屏再亮屏时由 `setLightSensorEnabled` 的值变化清除锁定，恢复
 自动曲线；重启后策略实例重建，天然恢复自动曲线。
+
+### 极暗显示
+
+hook `DisplayPowerController` 与背光映射链路：
+
+| 方法 | 行为 |
+| --- | --- |
+| `DisplayPowerController.animateScreenBrightness(FFFZ)` | 仅在默认显示 `STATE_ON` 且极暗已激活时，把 `target` / `sdrTarget` 乘以 `mCdsi.getReduceBrightColorsAdjustedBrightnessNits(1f)`（强度 25→0.761，90→0.14）后再 proceed |
+| `DisplayPowerController.handleRbcChanged()` | proceed 后用上次记录的**逻辑**亮度重新调用 `animateScreenBrightness`，使开关或强度变化立即生效 |
+| `DisplayDeviceConfig.getBacklightFromBrightness(F)` | 在 `LocalDisplayDevice` 设置亮度期间把缩放后的亮度除回逻辑值，再把映射得到的背光乘以因子；结果不低于面板正常背光下限的 `0.5` 倍，避免低至肉眼全黑 |
+| `LocalDisplayAdapter$LocalDisplayDevice$1.setDisplayBrightness(FF)` | 仅 `STATE_ON` 时为上述背光缩放设置线程因子 |
+
+缩放只作用于最终背光；逻辑亮度、Settings 值与亮度事件保持原值，自动亮度
+与滑块显示不受影响。`DOZE` / 熄屏状态不缩放，避免干扰 DozeFix 的 AOD 亮度。
+亮度为 0 且极暗开启时使用极小非零目标（`1e-4 × 因子`）驱动刷新，否则强度变化
+不会触发背光更新；该偏移在背光映射前被除回，影响可忽略。缩放因子直接读取框架
+的 `ColorDisplayServiceInternal`，不硬编码强度曲线。
 
 设计取舍与实测依据见 [任务记录](../../../../docs/records/pd2172f-brightness/record.md)。
 
@@ -88,13 +110,16 @@ javac classpath，不进 dex），`aapt2 link -I` 用
 
 ## 验证
 
-1. `adb logcat | grep BrightnessFix`：启动后应有 `hooked 7 methods`；拖动滑块时
+1. `adb logcat | grep BrightnessFix`：启动后应有 `hooked 11 methods`；拖动滑块时
    应有 `user point lux=... brightness=...`。
 2. 拖到某档后，`dumpsys` 里的 `unclampedBrt` 应精确等于请求值；改变环境光后
    仍保持该值不变。
 3. 熄屏再亮屏、关开自动亮度：日志出现 `adjustment cleared ... sensor off`，
    随后亮度恢复随环境光变化。
 4. 重启后恢复正常自动亮度曲线。
+5. 开启极暗并调高强度：`/sys/class/backlight/panel0-backlight/brightness` 应
+   随强度下降，`settings get system screen_brightness` 不变；关闭极暗后恢复原
+   背光。`dumpsys display` 的 `mScreenBrightness` 为缩放后的最终值。
 
 ## 回滚
 
@@ -114,3 +139,6 @@ javac classpath，不进 dex），`aapt2 link -I` 用
   出问题时在 Vector 里禁用本模块后重启即可恢复。
 - `targetApiVersion=102` 下 Vector 会封锁 legacy `de.robv.android.xposed` API；
   本模块全程使用 libxposed API，不依赖 legacy。
+- 极暗显示通过缩放最终背光实现：亮度已在最低（`screen_brightness=0`）时背光会
+  按因子缩放到面板正常下限以下，最低停在正常背光下限的 `0.5` 倍（本机约
+  `12/2047`、1 nit），再低会接近肉眼全黑；极暗不会改变屏幕色彩，只降低背光。

@@ -59,6 +59,11 @@ import io.github.libxposed.api.XposedModuleInterface;
  * mLux/mBrightness arrays, so nothing is hardcoded per device. This also avoids
  * XposedInterface.Invoker, whose Type.ORIGIN is a sealed record upstream and
  * cannot be reproduced by a compile-time stub.
+ *
+ * <p>Extra dim (Reduce Bright Colors) is handled separately: the vendor
+ * color-transform path drops the framework matrix, so the final backlight is
+ * scaled by the framework's RBC factor instead, including below the panel's
+ * normal minimum but clamped at half of it to avoid a black screen.
  */
 public class BrightnessFix extends XposedModule {
     private static final String TAG = "BrightnessFix";
@@ -72,6 +77,46 @@ public class BrightnessFix extends XposedModule {
             "com.android.server.display.BrightnessMappingStrategy";
     private static final String CONTROLLER_CLASS =
             "com.android.server.display.AutomaticBrightnessController";
+    private static final String DISPLAY_POWER_CONTROLLER =
+            "com.android.server.display.DisplayPowerController";
+    private static final String COLOR_DISPLAY_INTERNAL =
+            "com.android.server.display.color.ColorDisplayService$ColorDisplayServiceInternal";
+    private static final String DISPLAY_DEVICE_CONFIG =
+            "com.android.server.display.DisplayDeviceConfig";
+    private static final String LOCAL_DISPLAY_DEVICE =
+            "com.android.server.display.LocalDisplayAdapter$LocalDisplayDevice";
+    private static final String LOCAL_DISPLAY_DEVICE_RUNNABLE =
+            LOCAL_DISPLAY_DEVICE + "$1";
+    private static final int DISPLAY_STATE_ON = 2;
+    /**
+     * Non-zero brightness used while Extra dim is active and the logical
+     * brightness is 0. Without it the scaled target stays 0 at every strength,
+     * so a strength change never reaches the backlight mapping. It is scaled
+     * back to the logical value before the backlight mapping, so the extra
+     * offset is negligible.
+     */
+    private static final float RBC_ZERO_BRIGHTNESS = 1e-4f;
+    /**
+     * Lowest backlight as a fraction of the panel's normal minimum. Below this
+     * the panel looks completely black, so Extra dim stops here instead of
+     * turning the screen off visually.
+     */
+    private static final float RBC_MIN_BACKLIGHT_RATIO = 0.5f;
+
+    /** Last logical brightness passed to animateScreenBrightness, per controller. */
+    private static final Map<Object, Target> TARGETS = new WeakHashMap<>();
+
+    /** Current Extra dim factor for the default display; 1 when inactive. */
+    private static volatile float sRbcFactor = 1f;
+
+    /** Factor applied while LocalDisplayDevice maps brightness to backlight. */
+    private static final ThreadLocal<Float> BACKLIGHT_FACTOR = new ThreadLocal<>();
+
+    private static final class Target {
+        float target;
+        float sdrTarget;
+        float rate;
+    }
     private static final String[] STRATEGY_CLASSES = {
             BASE_CLASS + "$SimpleMappingStrategy",
             BASE_CLASS + "$PhysicalMappingStrategy",
@@ -101,6 +146,16 @@ public class BrightnessFix extends XposedModule {
         }
     }
 
+    private Field mCdsiField;
+    private Field mPowerStateField;
+    private Method mAnimateScreenBrightness;
+    private Method mGetScreenState;
+    private Method mIsRbcActivated;
+    private Method mRbcAdjustedNits;
+    private Field mLocalDeviceField;
+    private Field mLocalStateField;
+    private Field mBacklightMinimumField;
+
     @Override
     public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
         ClassLoader loader = param.getClassLoader();
@@ -116,6 +171,7 @@ public class BrightnessFix extends XposedModule {
                 hooked += hookStrategy(cls);
             }
             hooked += hookController(loader);
+            hooked += hookExtraDim(loader);
             log(LOG_INFO, TAG, "hooked " + hooked + " methods");
         } catch (Throwable t) {
             log(LOG_ERROR, TAG, "hook failed: " + t);
@@ -159,6 +215,220 @@ public class BrightnessFix extends XposedModule {
         } catch (Throwable t) {
             log(LOG_WARN, TAG, "controller hook failed: " + t);
             return 0;
+        }
+    }
+
+    /**
+     * Makes Extra dim (Reduce Bright Colors) work when the vendor color
+     * transform path drops the framework's color matrix.
+     *
+     * <p>The framework still computes the right strength, but this device's
+     * SDM/QDCM STC path has no panel mode entry and never applies
+     * {@code colorTransformMatrix}. Scale the final backlight target instead:
+     * the logical brightness, Settings value and brightness events stay
+     * untouched, so auto-brightness and the slider still see the real value.
+     *
+     * <p>Only {@code STATE_ON} is scaled; doze/AOD keeps its own brightness
+     * (DozeFix). The target is remembered so a toggle or strength change can
+     * re-trigger the ramp even though the logical brightness is unchanged.
+     */
+    private int hookExtraDim(ClassLoader loader) {
+        try {
+            Class<?> cls = Class.forName(DISPLAY_POWER_CONTROLLER, false, loader);
+            mCdsiField = findDeclaredField(cls, "mCdsi");
+            mPowerStateField = findDeclaredField(cls, "mPowerState");
+            mAnimateScreenBrightness = findDeclaredMethod(cls, "animateScreenBrightness",
+                    float.class, float.class, float.class, boolean.class);
+            Method handleRbcChanged = findDeclaredMethod(cls, "handleRbcChanged");
+            if (mCdsiField == null || mPowerStateField == null
+                    || mAnimateScreenBrightness == null || handleRbcChanged == null) {
+                log(LOG_WARN, TAG, "extra dim hooks missing on this build");
+                return 0;
+            }
+
+            Class<?> cdsi = Class.forName(COLOR_DISPLAY_INTERNAL, false, loader);
+            mIsRbcActivated = cdsi.getMethod("isReduceBrightColorsActivated");
+            mRbcAdjustedNits = cdsi.getMethod(
+                    "getReduceBrightColorsAdjustedBrightnessNits", float.class);
+            Class<?> powerState = Class.forName(
+                    "com.android.server.display.DisplayPowerState", false, loader);
+            mGetScreenState = powerState.getMethod("getScreenState");
+
+            int count = 2;
+            hook(handleRbcChanged, chain -> {
+                Object self = chain.getThisObject();
+                Object result = chain.proceed();
+                try {
+                    reapplyAfterRbcChange(self);
+                } catch (Throwable t) {
+                    log(LOG_WARN, TAG, "extra dim reapply failed: " + t);
+                }
+                return result;
+            });
+            hook(mAnimateScreenBrightness, chain -> {
+                Object self = chain.getThisObject();
+                Object[] args = chain.getArgs().toArray();
+                float target = (Float) args[0];
+                float sdrTarget = (Float) args[1];
+                float rate = (Float) args[2];
+                boolean on = isScreenOn(self);
+                if (on) {
+                    rememberTarget(self, target, sdrTarget, rate);
+                }
+                float factor = on ? rbcFactor(self) : 1f;
+                sRbcFactor = factor;
+                if (factor < 1f) {
+                    args[0] = scaledTarget(target, factor);
+                    args[1] = scaledTarget(sdrTarget, factor);
+                }
+                return chain.proceed(args);
+            });
+            count += hookBacklightScale(loader);
+            return count;
+        } catch (Throwable t) {
+            log(LOG_WARN, TAG, "extra dim hook failed: " + t);
+            return 0;
+        }
+    }
+
+    /**
+     * Scales the HAL backlight below the panel's normal minimum while Extra dim
+     * is active. The framework maps brightness 0 to the panel's minimum
+     * backlight (about 2 nits here), so scaling brightness alone cannot go any
+     * lower. Dividing the scaled brightness back out in
+     * getBacklightFromBrightness() and multiplying the resulting backlight by
+     * the factor lowers the floor proportionally.
+     */
+    private int hookBacklightScale(ClassLoader loader) {
+        try {
+            Class<?> configCls = Class.forName(DISPLAY_DEVICE_CONFIG, false, loader);
+            Method getBacklight = configCls.getMethod("getBacklightFromBrightness", float.class);
+            mBacklightMinimumField = findDeclaredField(configCls, "mBacklightMinimum");
+            hook(getBacklight, chain -> {
+                Float factor = BACKLIGHT_FACTOR.get();
+                if (factor == null || factor >= 1f) {
+                    return chain.proceed();
+                }
+                float scaled = (Float) chain.getArg(0);
+                Object original = chain.proceed(new Object[]{scaled / factor});
+                if (!(original instanceof Float)) {
+                    return original;
+                }
+                float result = (Float) original * factor;
+                float min = readBacklightMinimum(chain.getThisObject());
+                if (min > 0f) {
+                    result = Math.max(result, min * RBC_MIN_BACKLIGHT_RATIO);
+                }
+                return result;
+            });
+
+            Class<?> runnableCls = Class.forName(LOCAL_DISPLAY_DEVICE_RUNNABLE, false, loader);
+            mLocalDeviceField = findDeclaredField(runnableCls, "this$1");
+            Method setDisplayBrightness = findDeclaredMethod(runnableCls, "setDisplayBrightness",
+                    float.class, float.class);
+            Class<?> localDeviceCls = Class.forName(LOCAL_DISPLAY_DEVICE, false, loader);
+            mLocalStateField = findDeclaredField(localDeviceCls, "mState");
+            if (mLocalDeviceField == null || mLocalStateField == null
+                    || setDisplayBrightness == null) {
+                log(LOG_WARN, TAG, "backlight scale hooks missing on this build");
+                return 1;
+            }
+            hook(setDisplayBrightness, chain -> {
+                float factor = sRbcFactor;
+                if (factor >= 1f) {
+                    return chain.proceed();
+                }
+                Object device = mLocalDeviceField.get(chain.getThisObject());
+                int state = (Integer) mLocalStateField.get(device);
+                if (state != DISPLAY_STATE_ON) {
+                    return chain.proceed();
+                }
+                BACKLIGHT_FACTOR.set(factor);
+                try {
+                    return chain.proceed();
+                } finally {
+                    BACKLIGHT_FACTOR.remove();
+                }
+            });
+            return 2;
+        } catch (Throwable t) {
+            log(LOG_WARN, TAG, "backlight scale hook failed: " + t);
+            return 0;
+        }
+    }
+
+    private float readBacklightMinimum(Object config) {
+        try {
+            if (mBacklightMinimumField == null) {
+                return 0f;
+            }
+            float value = mBacklightMinimumField.getFloat(config);
+            return Float.isNaN(value) || value <= 0f ? 0f : value;
+        } catch (Throwable t) {
+            return 0f;
+        }
+    }
+
+    private static float scaledTarget(float brightness, float factor) {
+        if (brightness <= 0f) {
+            return RBC_ZERO_BRIGHTNESS * factor;
+        }
+        return brightness * factor;
+    }
+
+    private void reapplyAfterRbcChange(Object controller) throws Throwable {
+        if (!isScreenOn(controller)) {
+            return;
+        }
+        Target target;
+        synchronized (TARGETS) {
+            target = TARGETS.get(controller);
+        }
+        if (target == null) {
+            return;
+        }
+        mAnimateScreenBrightness.invoke(controller, target.target, target.sdrTarget,
+                target.rate, false);
+    }
+
+    private void rememberTarget(Object controller, float target, float sdrTarget, float rate) {
+        synchronized (TARGETS) {
+            Target entry = TARGETS.get(controller);
+            if (entry == null) {
+                entry = new Target();
+                TARGETS.put(controller, entry);
+            }
+            entry.target = target;
+            entry.sdrTarget = sdrTarget;
+            entry.rate = rate;
+        }
+    }
+
+    private boolean isScreenOn(Object controller) {
+        try {
+            Object powerState = mPowerStateField.get(controller);
+            if (powerState == null) {
+                return false;
+            }
+            return (Integer) mGetScreenState.invoke(powerState) == DISPLAY_STATE_ON;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private float rbcFactor(Object controller) {
+        try {
+            Object cdsi = mCdsiField.get(controller);
+            if (cdsi == null || !(Boolean) mIsRbcActivated.invoke(cdsi)) {
+                return 1f;
+            }
+            float factor = (Float) mRbcAdjustedNits.invoke(cdsi, 1f);
+            if (Float.isNaN(factor) || factor <= 0f || factor >= 1f) {
+                return 1f;
+            }
+            return factor;
+        } catch (Throwable t) {
+            return 1f;
         }
     }
 
@@ -395,6 +665,26 @@ public class BrightnessFix extends XposedModule {
     private static Method findMethod(Class<?> cls, String name, Class<?>... params) {
         try {
             return cls.getMethod(name, params);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Field findDeclaredField(Class<?> cls, String name) {
+        try {
+            Field field = cls.getDeclaredField(name);
+            field.setAccessible(true);
+            return field;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Method findDeclaredMethod(Class<?> cls, String name, Class<?>... params) {
+        try {
+            Method method = cls.getDeclaredMethod(name, params);
+            method.setAccessible(true);
+            return method;
         } catch (Throwable t) {
             return null;
         }

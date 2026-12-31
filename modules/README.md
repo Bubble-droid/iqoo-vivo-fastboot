@@ -8,7 +8,7 @@
 | [udfps](kernelsu/pd2172f/udfps/README.md) | KernelSU | 修复屏下指纹录入与解锁，管理熄屏双击手势 | [README](kernelsu/pd2172f/udfps/README.md) |
 | [display-color](kernelsu/pd2172f/display-color/README.md) | KernelSU | 修复显示颜色模式切换 | [README](kernelsu/pd2172f/display-color/README.md) |
 | [flashlight-bridge](kernelsu/pd2172f/flashlight/README.md) | KernelSU | 桥接手电筒亮度档位到 torch sysfs | [README](kernelsu/pd2172f/flashlight/README.md) |
-| [brightness](xposed/pd2172f/brightness/README.md) | Xposed | 修复自动亮度曲线与手动调节 | [README](xposed/pd2172f/brightness/README.md) |
+| [brightness](xposed/pd2172f/brightness/README.md) | Xposed | 修复自动亮度曲线、手动调节与极暗显示 | [README](xposed/pd2172f/brightness/README.md) |
 | [flashlight](xposed/pd2172f/flashlight/README.md) | Xposed | 开放手电筒 10 档亮度并同步 QS/锁屏/熄屏电源长按 | [README](xposed/pd2172f/flashlight/README.md) |
 | [battery](xposed/pd2172f/battery/README.md) | Xposed | 修复双电芯电池容量显示 | [README](xposed/pd2172f/battery/README.md) |
 | [doze](xposed/pd2172f/doze/README.md) | Xposed | 熄屏短时显示指纹图标与 AOD | [README](xposed/pd2172f/doze/README.md) |
