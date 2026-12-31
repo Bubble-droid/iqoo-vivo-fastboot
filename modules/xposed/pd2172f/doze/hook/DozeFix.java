@@ -218,6 +218,7 @@ public class DozeFix extends XposedModule {
                         return chain.proceed();
                     });
                 }
+                PulseUiHider.install(this, loader);
                 sHooked = true;
                 log(LOG_INFO, TAG, "hooked DozeTriggers.transitionTo/destroy, "
                         + "DozeMachine.requestState/transitionTo, dozeBrightnessHook="
@@ -698,6 +699,7 @@ public class DozeFix extends XposedModule {
             if (destroyed || newState == null) {
                 return;
             }
+            PulseUiHider.setActive(owner, newState == states.DOZE_PULSING_AUTH_UI);
             if (states.stopsTriggers(newState)) {
                 active = false;
                 cancelAodTimer();
@@ -1132,6 +1134,7 @@ public class DozeFix extends XposedModule {
         void destroy() {
             destroyed = true;
             active = false;
+            PulseUiHider.setActive(owner, false);
             cancelAodTimer();
             cancelAuthRetry();
             allowMotionAod = false;

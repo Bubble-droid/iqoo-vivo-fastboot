@@ -29,6 +29,12 @@
   `ProxSensor`，因此模块仅在 `DOZE_AOD` 可见期间自行监听 `PROX_1`（type 8）；
   近距时请求 `DOZE_AOD_PAUSING`（随后框架暂停倒计时进入 `DOZE_AOD_PAUSED`），
   远离不自动恢复显示。
+- **认证 pulse 隐藏非认证 UI**：在 `DOZE_PULSING_AUTH_UI` 期间通过
+  `KeyguardRootViewBinder.bind` 捕获 `KeyguardRootView`，用 `OnDrawListener`
+  在绘制前把非认证直接子视图（除 `device_entry_icon_view`、
+  `keyguard_indication_area`）的 alpha 强制为 0，离开状态后恢复为 1。
+  用于避免 crDroid 自然熄屏的 `ClockSizeTransition` 在动画结束时把时钟 alpha
+  写回 1，导致指纹图标与时钟同时显示。
 - **Doze 亮度固定**：hook SystemUI
   `DozeScreenBrightness.clampToDimBrightnessForScreenOff(float)`，固定返回
   `hook/DozeFix.java` 中 `DOZE_BRIGHTNESS` 配置的亮度。
@@ -91,11 +97,14 @@ dex），`aapt2 link -I` 用
 ## 验证
 
 1. `adb logcat -s DozeFix`：SystemUI 启动后应有
+   `hooked KeyguardRootViewBinder.bind`、`captured KeyguardRootView; authIds=...`、
    `hooked DozeTriggers.transitionTo/destroy, DozeMachine.requestState/transitionTo, dozeBrightnessHook=true`；
    进入 doze 时应有
    `motion sensors registered: raiseup=true vivomotion=true amd=true sns_tilt=true sns_smd=true`。
-2. 关闭 AOD：熄屏后抬起/移动，日志出现 `motion(...) in DOZE alwaysOn=false`、
-   `requestPulse(13, false, null)`，屏幕短暂显示指纹图标约 6.7s 后全黑。
+2. 关闭 AOD：自然熄屏后立即抬起/移动，日志出现 `motion(...) in DOZE alwaysOn=false`、
+   `requestPulse(13, false, null)`、`pulse UI hide active`，屏幕只显示指纹图标约
+   6.7s 后全黑；pulse 结束出现 `pulse UI hide stopped`。静默熄灭后再移动同样只显示
+   指纹图标；亮屏后锁屏时钟正常显示。
 3. 开启 AOD：熄屏后抬起/移动，日志出现 `prox clear; request DOZE_AOD`，显示约
    8s 后 `AOD timeout -> DOZE_AOD_PAUSED`；遮挡距离传感器时日志为
    `prox near -> drop`，不亮屏。
@@ -114,9 +123,10 @@ dex），`aapt2 link -I` 用
 
 ## 已知限制
 
-- hook 的是 AOSP `DozeTriggers` / `DozeMachine` 与
-  `DozeScreenBrightness.clampToDimBrightnessForScreenOff`；若 GSI 更新后类被重命名或
-  签名变化，需同步修改 `hook/DozeFix.java`。缺失关键字段或方法时只记录日志并降级
+- hook 的是 AOSP `DozeTriggers` / `DozeMachine`、
+  `DozeScreenBrightness.clampToDimBrightnessForScreenOff` 与
+  `KeyguardRootViewBinder.bind`；若 GSI 更新后类被重命名或签名变化，需同步修改
+  `hook/DozeFix.java` 或 `hook/PulseUiHider.java`。缺失关键字段或方法时只记录日志并降级
   （亮度 hook 失败时日志为 `dozeBrightnessHook=false`，退回 overlay 的默认 Doze
   亮度），不影响 SystemUI 正常流程。
 - 熄屏显示期间亮度固定为模块设定的 Doze 亮度，功耗与烧屏风险高于默认 Doze 亮度；

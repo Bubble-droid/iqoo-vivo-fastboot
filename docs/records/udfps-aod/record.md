@@ -1261,3 +1261,4 @@ DozeFix 控制回到 `DOZE_AOD_PAUSED`/全黑，不新增 SystemUI overlay 或 X
 - AOD 可见期间近距遮挡会先进入 `DOZE_AOD_PAUSING` 并可能显示框架口袋检测提示，
   约 10s 后才进入 `DOZE_AOD_PAUSED`；这是现有 SystemUI 行为，用户已确认接受。
 - 未刷分区、未改 GSI、未动 display overlay 的 Doze 基线与其他模块配置。
+后续修复见续篇：[record-2.md](record-2.md)（2026-12-31，自然熄屏后立即晃动时 AOD 时钟与指纹图标同时出现）。
