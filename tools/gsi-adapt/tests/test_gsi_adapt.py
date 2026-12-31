@@ -85,17 +85,7 @@ E: device (line=20)
         T: '0.1'
 """
 
-PROPS = """\
-[ro.board.platform]: [taro]
-[ro.vndk.version]: [32]
-[ro.build.version.release]: [16]
-[ro.build.version.sdk]: [36]
-[ro.crdroid.version]: [16.0]
-[ro.crdroid.build.version]: [12.12]
-[ro.product.vendor.device]: [2022]
-[ro.product.model]: [I2022]
-[ro.vendor.build.fingerprint]: [iQOO/2022i/2022:12/SP2A.220305.013/compiler250809163527:user/release-keys]
-"""
+from _fixtures import PROPS  # noqa: E402
 
 
 class PowerProfileTest(unittest.TestCase):
@@ -492,11 +482,14 @@ class ProfileTest(unittest.TestCase):
                 ("props", "camera"),
                 ("props", "blur"),
                 ("props", "stock"),
+                ("props", "nfc"),
+                ("files", "nfc"),
                 ("apk", "ims"),
             ],
         )
         for item in raw["components"]:
-            self.assertIn("source", item)
+            if item["type"] != "files":
+                self.assertIn("source", item)
             self.assertNotIn("init_rc", item)
         self.assertEqual(
             component(profile, "overlay", "power")["source"], "overlay/power.json"
@@ -511,8 +504,48 @@ class ProfileTest(unittest.TestCase):
             "props/camera.json",
             "props/blur.json",
             "props/stock.json",
+            "props/nfc.json",
+            "scripts/nfc-unfreeze.sh",
+            "configs/libnfc-nxp.conf",
+            "permissions/android.hardware.nfc.xml",
+            "permissions/android.hardware.nfc.hce.xml",
+            "permissions/android.hardware.nfc.hcef.xml",
+            "permissions/android.hardware.nfc.ese.xml",
+            "permissions/android.hardware.nfc.uicc.xml",
+            "permissions/android.software.nfc.beam.xml",
+            "permissions/com.nxp.mifare.xml",
         ):
             self.assertTrue((directory / relative).is_file(), relative)
+        nfc_files = component(profile, "files", "nfc")["files"]
+        self.assertEqual(len(nfc_files), 8)
+        self.assertIn(
+            {
+                "relative": "system/etc/permissions/android.hardware.nfc.xml",
+                "path": str(
+                    (
+                        directory
+                        / "permissions"
+                        / "android.hardware.nfc.xml"
+                    ).resolve()
+                ),
+                "mode": 0o644,
+            },
+            nfc_files,
+        )
+        self.assertIn(
+            {
+                "relative": "vendor/etc/libnfc-nxp.conf",
+                "path": str(
+                    (directory / "configs" / "libnfc-nxp.conf").resolve()
+                ),
+                "mode": 0o644,
+            },
+            nfc_files,
+        )
+        vendor_conf = (
+            directory / "configs" / "libnfc-nxp.conf"
+        ).read_text(encoding="utf-8")
+        self.assertIn("MIFARE_READER_ENABLE=0x00\n", vendor_conf)
         self.assertFalse((directory / "overlay" / "power_profile.json").exists())
         self.assertFalse((directory / "ims").exists())
         self.assertIn("battery.capacity", component(profile, "overlay", "power")["data"]["values"])
@@ -667,6 +700,7 @@ class ProfileTest(unittest.TestCase):
                 "camera": "props/camera.json",
                 "blur": "props/blur.json",
                 "stock": "props/stock.json",
+                "nfc": "props/nfc.json",
             },
         )
         self.assertEqual(
@@ -679,7 +713,10 @@ class ProfileTest(unittest.TestCase):
             len(component(profile, "props", "blur")["properties"]), 1
         )
         self.assertEqual(
-            len(component(profile, "props", "stock")["properties"]), 304
+            len(component(profile, "props", "stock")["properties"]), 292
+        )
+        self.assertEqual(
+            len(component(profile, "props", "nfc")["properties"]), 12
         )
 
     def test_profile_resolves_relative_property_paths(self) -> None:
@@ -968,11 +1005,13 @@ class ProfileTest(unittest.TestCase):
             for item in profile["components"]
             if item["type"] == "props"
         }
-        self.assertEqual(set(props), {"ims", "camera", "blur", "stock"})
+        self.assertEqual(set(props), {"ims", "camera", "blur", "stock", "nfc"})
         camera = props["camera"]["properties"]
         stock = props["stock"]["properties"]
+        nfc = props["nfc"]["properties"]
         self.assertEqual(len(camera), 33)
-        self.assertEqual(len(stock), 304)
+        self.assertEqual(len(stock), 292)
+        self.assertEqual(len(nfc), 12)
         self.assertEqual(
             camera,
             {
@@ -1035,7 +1074,12 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(stock["persist.vivo.charge.version"], "3")
         self.assertEqual(stock["persist.sys.vivo.support.double.lra"], "1")
         self.assertEqual(stock["ro.vivo.fist.os.version"], "3.0")
-        self.assertEqual(stock["persist.vendor.vivo.nfc.function"], "11010000")
+        self.assertEqual(nfc["persist.vendor.vivo.nfc.function"], "11010000")
+        self.assertEqual(nfc["persist.vendor.vivo.support.ese"], "true")
+        self.assertEqual(nfc["ro.nfc.port"], "I2C")
+        self.assertEqual(nfc["ro.vivo.nfc.function"], "11010000")
+        self.assertNotIn("persist.vendor.vivo.nfc.function", stock)
+        self.assertNotIn("ro.hardware.nfc_share", stock)
         self.assertEqual(stock["persist.vivo.charging_power_max"], "120")
         self.assertEqual(stock["persist.vivo.enable_equalizing_charge"], "1")
         self.assertEqual(stock["persist.vivo.hdr.full_gamut"], "true")
@@ -1182,6 +1226,43 @@ class ProfileTest(unittest.TestCase):
             },
         )
         self.assertEqual(props["stock"]["restore"], {})
+        self.assertEqual(
+            props["nfc"]["properties"],
+            {
+                "persist.vendor.vivo.nfc.autoswitch": "1",
+                "persist.vendor.vivo.nfc.cardreadft": "1",
+                "persist.vendor.vivo.nfc.function": "11010000",
+                "persist.vendor.vivo.nfc.passivelisten": "1",
+                "persist.vendor.vivo.nfc.readerevents": "1",
+                "persist.vendor.vivo.nfc.repeat": "true",
+                "persist.vendor.vivo.nfc.share": "1",
+                "persist.vendor.vivo.support.ese": "true",
+                "persist.vendor.vivo.wallet.nfc.channel": "1",
+                "ro.hardware.nfc_share": "1",
+                "ro.nfc.port": "I2C",
+                "ro.vivo.nfc.function": "11010000",
+            },
+        )
+        self.assertEqual(
+            props["nfc"]["boot_completed"],
+            [
+                {
+                    "seclabel": "u:r:phhsu_daemon:s0",
+                    "user": "root",
+                    "args": ["/product/bin/gsi-adapt-nfc-unfreeze.sh"],
+                }
+            ],
+        )
+        self.assertEqual(
+            props["nfc"]["scripts"],
+            [
+                {
+                    "relative": "product/bin/gsi-adapt-nfc-unfreeze.sh",
+                    "path": str(directory / "scripts" / "nfc-unfreeze.sh"),
+                    "mode": 0o755,
+                }
+            ],
+        )
         self.assertEqual(
             props["blur"]["boot_completed"],
             [
@@ -1827,7 +1908,14 @@ class OverlayPlanTest(unittest.TestCase):
         props = cli._select_components(profile, "props")
         self.assertEqual(
             [item["name"] for item in props],
-            ["ims", "camera", "blur", "stock"],
+            ["ims", "camera", "blur", "stock", "nfc"],
+        )
+        files = cli._select_components(profile, "files")
+        self.assertEqual([item["name"] for item in files], ["nfc"])
+        nfc = cli._select_components(profile, "nfc")
+        self.assertEqual(
+            [(item["type"], item["name"]) for item in nfc],
+            [("props", "nfc"), ("files", "nfc")],
         )
         ims = cli._select_components(profile, "ims")
         self.assertEqual(
@@ -1895,6 +1983,7 @@ class OverlayPlanTest(unittest.TestCase):
                 "product/etc/init/gsi-adapt-camera.rc",
                 "product/etc/init/gsi-adapt-blur.rc",
                 "product/etc/init/gsi-adapt-stock.rc",
+                "product/etc/init/gsi-adapt-nfc.rc",
             },
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -1981,10 +2070,12 @@ class CliTest(unittest.TestCase):
             blur_rc = output / "product/etc/init/gsi-adapt-blur.rc"
             stock_rc = output / "product/etc/init/gsi-adapt-stock.rc"
             ims_rc = output / "product/etc/init/gsi-adapt-ims.rc"
+            nfc_rc = output / "product/etc/init/gsi-adapt-nfc.rc"
             self.assertTrue(camera_rc.is_file())
             self.assertTrue(blur_rc.is_file())
             self.assertTrue(stock_rc.is_file())
             self.assertTrue(ims_rc.is_file())
+            self.assertTrue(nfc_rc.is_file())
             self.assertFalse(
                 (output / "product/etc/init/gsi-adapt-props.rc").exists()
             )
@@ -1992,6 +2083,7 @@ class CliTest(unittest.TestCase):
             blur = blur_rc.read_text(encoding="utf-8")
             stock = stock_rc.read_text(encoding="utf-8")
             ims = ims_rc.read_text(encoding="utf-8")
+            nfc = nfc_rc.read_text(encoding="utf-8")
             self.assertIn("setprop persist.dbg.volte_avail_ovr 1", ims)
             self.assertIn("setprop persist.dbg.allow_ims_off 1", ims)
             self.assertNotIn("persist.debug.wfd.enable", ims)
@@ -2029,6 +2121,25 @@ class CliTest(unittest.TestCase):
                 self.assertTrue(script.stat().st_mode & 0o111)
                 text = script.read_text(encoding="utf-8")
                 self.assertIn("<boolean|string> <key> <value>", text)
+            nfc_script = output / "product/bin/gsi-adapt-nfc-unfreeze.sh"
+            self.assertTrue(nfc_script.is_file())
+            self.assertTrue(nfc_script.stat().st_mode & 0o111)
+            nfc_script_text = nfc_script.read_text(encoding="utf-8")
+            self.assertIn('"$pm" enable --user 0', nfc_script_text)
+            self.assertIn("/data/system/package_cache/*", nfc_script_text)
+            self.assertIn(".NfcBootCompletedReceiver", nfc_script_text)
+            self.assertIn(
+                "setprop persist.vendor.vivo.nfc.function 11010000", nfc
+            )
+            self.assertIn(
+                "setprop ro.nfc.port I2C", nfc
+            )
+            self.assertIn(
+                "on property:sys.boot_completed=1\n"
+                "    exec u:r:phhsu_daemon:s0 root -- "
+                "/product/bin/gsi-adapt-nfc-unfreeze.sh\n",
+                nfc,
+            )
             self.assertIn(
                 "setprop persist.sys.phh.sf.background_blur disabled", blur
             )
@@ -2057,9 +2168,11 @@ class CliTest(unittest.TestCase):
             self.assertIn("setprop persist.debug.wfd.enable 1", stock)
             self.assertIn("setprop persist.vendor.data.mode concurrent", stock)
             self.assertIn("setprop ro.telephony.default_network 33,33", stock)
+            self.assertNotIn("persist.vendor.vivo.nfc.function", stock)
             self.assertNotIn("on property:", stock)
             self.assertFalse((output / "product/overlay").exists())
             self.assertFalse((output / "product/app").exists())
+            self.assertFalse((output / "system").exists())
 
     def test_ims_domain_builds_props_and_apk(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2170,7 +2283,8 @@ class CliTest(unittest.TestCase):
                 display_changes["config_dozeAlwaysOnDisplayAvailable"], "true"
             )
             self.assertEqual(
-                set(result["props"]), {"ims", "camera", "blur", "stock"}
+                set(result["props"]),
+                {"ims", "camera", "blur", "stock", "nfc"},
             )
             changes = {
                 change["key"]: change["target"]

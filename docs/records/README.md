@@ -28,3 +28,4 @@
 | [模块构建脚本公共化与去重](modules-build-shared/record.md) | 抽取 Xposed APK 构建与 KernelSU zip 打包公共函数，模块 build.sh 仅保留特有参数 |
 | [PD2172F GSI 手电筒亮度调节与状态同步（Xposed + KernelSU）](pd2172f-flashlight/record.md) | 开放 10 档亮度、同步三处开关，并修复 LED trigger 解绑导致的相机/手电筒回归 |
 | [最终构建产物与实机环境的异常进程排查](device-audit/record.md) | 解包最终 fastboot 产物与设备运行态交叉比对，确认无原厂监测/上报类驻留组件 |
+| [修复 GSI 系统 NFC 功能](gsi-nfc/record.md) | 补齐 NFC feature 权限、关闭 Mifare reader 并开机自动解冻 NFC 服务 |

@@ -12,7 +12,7 @@ from .errors import GsiAdaptError, ProfileMismatch
 from .props import init_rc_path, read_properties, read_sections
 
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "profiles"
-COMPONENT_TYPES = ("overlay", "props", "apk")
+COMPONENT_TYPES = ("overlay", "props", "apk", "files")
 
 _LEGACY_OVERLAYS = (
     ("power_profile", "power", "power"),
@@ -150,18 +150,22 @@ def _resolve_props(section: dict[str, Any], profile_dir: Path) -> None:
             _resolve_properties(config, profile_dir, f"props.{category}")
 
 
-def _read_scripts(
-    raw_scripts: Any, profile_dir: Path, label: str
+def _read_file_map(
+    raw_files: Any,
+    profile_dir: Path,
+    label: str,
+    field: str,
+    mode: int,
 ) -> list[dict[str, Any]]:
-    """Validate a ``scripts`` map of target path to profile-local source."""
+    """Validate a map of overrides target path to profile-local source."""
 
-    if raw_scripts is None:
+    if raw_files is None:
         return []
-    if not isinstance(raw_scripts, dict) or not raw_scripts:
-        raise GsiAdaptError(f"{label} `scripts` must be a non-empty object")
-    scripts: list[dict[str, Any]] = []
+    if not isinstance(raw_files, dict) or not raw_files:
+        raise GsiAdaptError(f"{label} `{field}` must be a non-empty object")
+    files: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for raw_target, raw_source in raw_scripts.items():
+    for raw_target, raw_source in raw_files.items():
         target = str(raw_target).strip().strip("/")
         if (
             not target
@@ -169,19 +173,35 @@ def _read_scripts(
             or ".." in Path(target).parts
         ):
             raise GsiAdaptError(
-                f"{label} script target must stay inside overrides: "
+                f"{label} {field} target must stay inside overrides: "
                 f"{raw_target!r}"
             )
         if target in seen:
-            raise GsiAdaptError(f"duplicate {label} script {target!r}")
+            raise GsiAdaptError(f"duplicate {label} {field} {target!r}")
         seen.add(target)
         path = _resolve_profile_file(
-            profile_dir, raw_source, f"{label}.scripts[{target}]"
+            profile_dir, raw_source, f"{label}.{field}[{target}]"
         )
-        scripts.append(
-            {"relative": target, "path": str(path), "mode": 0o755}
+        files.append(
+            {"relative": target, "path": str(path), "mode": mode}
         )
-    return scripts
+    return files
+
+
+def _read_scripts(
+    raw_scripts: Any, profile_dir: Path, label: str
+) -> list[dict[str, Any]]:
+    """Validate a ``scripts`` map of target path to profile-local source."""
+
+    return _read_file_map(raw_scripts, profile_dir, label, "scripts", 0o755)
+
+
+def _read_files(
+    raw_files: Any, profile_dir: Path, label: str
+) -> list[dict[str, Any]]:
+    """Validate a ``files`` map of target path to profile-local source."""
+
+    return _read_file_map(raw_files, profile_dir, label, "files", 0o644)
 
 
 def _validate_name(value: Any, kind: str, label: str) -> str:
@@ -301,6 +321,23 @@ def _load_components(
                     )
                 component["init_rc"] = init_rc.strip().strip("/")
             components.append(component)
+            continue
+
+        if kind == "files":
+            raw_files = entry.get("files")
+            if not isinstance(raw_files, dict) or not raw_files:
+                raise GsiAdaptError(
+                    f"files {name!r} needs a non-empty `files` object"
+                )
+            components.append(
+                {
+                    "type": "files",
+                    "name": name,
+                    "files": _read_files(
+                        raw_files, profile_dir, f"files.{name}"
+                    ),
+                }
+            )
             continue
 
         source = entry.get("source")
@@ -455,34 +492,41 @@ def _legacy_components(
 
 
 def _check_component_conflicts(components: list[dict[str, Any]]) -> None:
-    """Reject duplicate init scripts and property names across components."""
+    """Reject duplicate generated outputs and property names."""
 
     seen_files: dict[str, str] = {}
     seen_props: dict[str, str] = {}
     for component in components:
-        if component["type"] != "props":
-            continue
+        kind = component["type"]
         name = component["name"]
-        init_rc = str(
-            component.get("init_rc") or init_rc_path(name)
-        ).strip("/")
-        outputs = [init_rc] + [
-            script["relative"] for script in component.get("scripts", [])
-        ]
+        if kind == "props":
+            init_rc = str(
+                component.get("init_rc") or init_rc_path(name)
+            ).strip("/")
+            outputs = [init_rc] + [
+                script["relative"] for script in component.get("scripts", [])
+            ]
+        elif kind == "files":
+            outputs = [
+                item["relative"] for item in component.get("files", [])
+            ]
+        else:
+            continue
         for relative in outputs:
             if relative in seen_files:
                 raise GsiAdaptError(
-                    f"duplicate props output {relative!r} for "
+                    f"duplicate output {relative!r} for "
                     f"{seen_files[relative]!r} and {name!r}"
                 )
             seen_files[relative] = name
-        for key in component["properties"]:
-            if key in seen_props:
-                raise GsiAdaptError(
-                    f"duplicate props property {key!r} in {seen_props[key]!r} "
-                    f"and {name!r}"
-                )
-            seen_props[key] = name
+        if kind == "props":
+            for key in component["properties"]:
+                if key in seen_props:
+                    raise GsiAdaptError(
+                        f"duplicate props property {key!r} in "
+                        f"{seen_props[key]!r} and {name!r}"
+                    )
+                seen_props[key] = name
 
 
 def _normalize_profile(profile: dict[str, Any], profile_dir: Path) -> None:

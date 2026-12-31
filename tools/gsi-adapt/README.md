@@ -4,9 +4,9 @@
 [`ota2fastboot --overrides`](../../README.md) 的目录。工具只读分析 GSI 与设备快照、
 只写 overrides，不直接修改镜像、GSI 或 OTA。
 
-当前按组件类别组织：`overlay`、`props`、`apk`。同一个功能可以同时出现在不同类别中，
-例如 `ims` 既有 `props` 组件（写 `gsi-adapt-ims.rc`），也有 `apk` 组件（把 IMS APK
-释放到 `product/app`）。
+当前按组件类别组织：`overlay`、`props`、`apk`、`files`。同一个功能可以同时出现在不同
+类别中，例如 `ims` 既有 `props` 组件（写 `gsi-adapt-ims.rc`），也有 `apk` 组件（把
+IMS APK 释放到 `product/app`）。
 
 - `overlay`：改 `framework-res` 资源，按功能各生成一个独立 overlay APK：
   - `power`：`res/xml/power_profile.xml`。GSI 的该文件基本是 AOSP 占位值，会让耗电
@@ -34,6 +34,10 @@
   让“4G Calling / VoLTE”开关一开机就在。APK 来源路径写在 profile 里，默认指向
   `build/input/gsi-adapt/org.codeaurora.ims.apk`（随 `build-inputs` 存档分发，
   不提交进 git），可用 `--ims-apk` 覆盖。
+- `files`：把 profile 内的静态文件按目标路径复制到 overrides（默认 0644）。当前 `nfc`
+  组件把原厂 NFC feature 权限 XML 放到 `system/etc/permissions`，并用
+  `vendor/etc/libnfc-nxp.conf` 关闭 Mifare reader（`MIFARE_READER_ENABLE=0x00`），
+  避免带 Mifare Classic target 的卡片卡在 NDEF 检测。
 
 除 `wifi` 外，各 overlay 改的都是 `framework-res` 资源（`wifi` 改
 `com.android.wifi.resources`），按功能各生成一个 overlay APK，包名格式为
@@ -148,8 +152,8 @@ python3 -m ota2fastboot path/to/PD2172F-...-update-full \
 
 `--framework-res` 必须是**该 GSI** 的 `framework-res.apk`：它同时作为
 `aapt2 link -I` 的 framework，用来保证 overlay 里的资源 ID 与目标一致。
-只构建 `--domain props` 或 `--domain apk`（或 `--domain ims` 这类不含 overlay 的
-组件）时不需要它。
+只构建 `--domain props`、`--domain apk` 或 `--domain files`（或 `--domain ims` 这类
+不含 overlay 的组件）时不需要它。
 
 ## 输出
 
@@ -166,27 +170,39 @@ overrides/
 ├── product/bin/gsi-adapt-camera-prefs.sh
 ├── product/bin/gsi-adapt-blur-prefs.sh
 ├── product/bin/gsi-adapt-ims-prefs.sh
+├── product/bin/gsi-adapt-nfc-unfreeze.sh
 ├── product/etc/init/gsi-adapt-ims.rc
 ├── product/etc/init/gsi-adapt-camera.rc
 ├── product/etc/init/gsi-adapt-blur.rc
-└── product/etc/init/gsi-adapt-stock.rc
+├── product/etc/init/gsi-adapt-stock.rc
+├── product/etc/init/gsi-adapt-nfc.rc
+├── system/etc/permissions/
+│   ├── android.hardware.nfc.xml
+│   ├── android.hardware.nfc.hce.xml
+│   ├── android.hardware.nfc.hcef.xml
+│   ├── android.hardware.nfc.ese.xml
+│   ├── android.hardware.nfc.uicc.xml
+│   ├── android.software.nfc.beam.xml
+│   └── com.nxp.mifare.xml
+└── vendor/etc/libnfc-nxp.conf
 ```
 
 `product/etc/init` 下的脚本跟随 profile 的 `props` 组件分类：内置 profile 的 IMS、
-相机、模糊开关、通用原厂属性各生成一个 rc 文件，互不混写。`props.ims`、
+相机、模糊开关、NFC 与通用原厂属性各生成一个 rc 文件，互不混写。`props.ims`、
 `props.camera`、`props.blur` 的 `scripts` 各发布一份
 `product/bin/gsi-adapt-<name>-prefs.sh`，供对应 rc 在 `sys.boot_completed=1` 后
-更新 TrebleApp 偏好。
+更新 TrebleApp 偏好；`props.nfc` 发布 `product/bin/gsi-adapt-nfc-unfreeze.sh`，
+在开机完成后自动启用 `com.android.nfc` 并处理旧包解析缓存。
 
 静态 overlay 随 `product` 分区开机自动启用，不需要 `cmd overlay`，也不占用户数据。
 包名由 git 推导的 `<owner>.<project>` 与机型、功能段组成（可用
 `--namespace-owner` / `--namespace-project` / `--model` 覆盖），优先级由对应
 overlay 组件的 `priority` 决定。
 
-`build --domain` 的语义：按组件类别或组件名筛选。`overlay` / `props` / `apk` 分别构建
-该类别全部组件；`power` / `display` / `fod` / `framework` / `wifi` 只构建对应
-overlay；`ims` 同时选中 `props.ims` 与 `apk.ims`；`all`（默认）构建 profile 里的全部
-组件。
+`build --domain` 的语义：按组件类别或组件名筛选。`overlay` / `props` / `apk` / `files`
+分别构建该类别全部组件；`power` / `display` / `fod` / `framework` / `wifi` 只构建对应
+overlay；`nfc` 同时构建 NFC 静态文件与解冻脚本；`ims` 同时选中 `props.ims` 与
+`apk.ims`；`all`（默认）构建 profile 里的全部组件。
 
 `--report FILE` 写一份 Markdown 报告（改了哪些键、当前值、目标值、警告）；
 `--json` 让 `probe` / `build --dry-run` 输出机器可读结果。
@@ -209,9 +225,14 @@ profiles/pd2172f-a16-crdroid/
 │   ├── ims.json
 │   ├── camera.json
 │   ├── blur.json
-│   └── stock.json
+│   ├── stock.json
+│   └── nfc.json
+├── configs/
+│   └── libnfc-nxp.conf       # NFC vendor 配置
+├── permissions/             # NFC feature 权限 XML
 └── scripts/
-    └── treble-pref.sh
+    ├── treble-pref.sh
+    └── nfc-unfreeze.sh
 ```
 
 ```jsonc
@@ -232,7 +253,7 @@ profiles/pd2172f-a16-crdroid/
   },
   "components": [             // 按顺序处理；每项用 type 分类、name 标识
     {
-      "type": "overlay",      // overlay / props / apk
+      "type": "overlay",      // overlay / props / apk / files
       "name": "power",        // 同名可出现在不同类别，例如 ims
       "format": "power",      // overlay 渲染格式：power / display / fod / resources
       "source": "overlay/power.json", // 相对 profile 目录的资源文件
@@ -282,6 +303,14 @@ profiles/pd2172f-a16-crdroid/
       "name": "ims",
       "source": "build/input/gsi-adapt/org.codeaurora.ims.apk", // 相对仓库根或绝对路径
       "target": "product/app" // overrides 内释放目录；落到 target/<package>/<package>.apk
+    },
+    {
+      "type": "files",
+      "name": "nfc",
+      "files": {              // overrides 内目标路径 -> profile 内源文件，输出 0644
+        "system/etc/permissions/android.hardware.nfc.xml": "permissions/android.hardware.nfc.xml",
+        "vendor/etc/libnfc-nxp.conf": "configs/libnfc-nxp.conf"
+      }
     }
   ]
 }
@@ -303,15 +332,16 @@ profiles/pd2172f-a16-crdroid/
 路径与校验规则：
 
 - `overlay` / `props` 的 `source` 必须相对 profile 目录且不能越出该目录，目标文件必须
-  是 JSON 对象；`props` 的 `scripts` 源文件同样必须相对 profile 目录且不能越出，目标
-  路径必须留在 overrides 目录内，输出权限固定 0755；`apk` 的 `source` 相对仓库根
-  （绝对路径也可），`target` 必须留在 overrides 目录内。
+  是 JSON 对象；`props` 的 `scripts` 与 `files` 组件的 `files` 源文件同样必须相对
+  profile 目录且不能越出，目标路径必须留在 overrides 目录内；`scripts` 输出权限固定
+  0755，`files` 固定 0644；`apk` 的 `source` 相对仓库根（绝对路径也可），`target`
+  必须留在 overrides 目录内。
 - `props` 组件名动态决定 init rc 落点：`product/etc/init/gsi-adapt-<name>.rc`，无需在
   profile 里硬编码；旧 profile 显式写的 `init_rc` 仍作为覆盖项兼容。
 - 同一 `(type, name)` 重复、未知 `type`、空分类、分类内嵌套对象、跨分类重复属性、重复
-  rc、属性值超过 91 字节（`init` 的 `setprop` 限制，含 NUL 共 92 字节）都会报错；
-  同名不同类别允许（内置 profile 的 `props.ims` 与 `apk.ims` 即如此），`--domain ims`
-  会同时选中它们。
+  输出路径或 rc、属性值超过 91 字节（`init` 的 `setprop` 限制，含 NUL 共 92 字节）都会
+  报错；同名不同类别允许（内置 profile 的 `props.ims` 与 `apk.ims` 即如此），
+  `--domain ims` 会同时选中它们。
 
 旧布局继续兼容：顶层 domain 段、`overlay.resources` / `static` 包装、扁平 `props` 段
 （顶层 `init_rc` + `properties` + `restore`，只生成单个 rc）、内联属性映射以及
@@ -583,6 +613,47 @@ disable_window_blurs 1` 失败；因此 `props.blur` 另配 `boot_completed`，�
 回滚：从 profile 删除对应 `props` 组件或属性，重新构建 overrides。
 详细调研与验证记录见
 [gsi-adapt 属性任务记录](../../docs/records/gsi-adapt-props/record.md)。
+
+## NFC 的取值依据
+
+GSI 缺少 NFC feature 权限 XML，`android.hardware.nfc.any` 不存在。`com.android.nfc`
+的 `NfcApplication.onCreate()` 与 `NfcBootCompletedReceiver.onReceive()` 都会检查该
+feature；缺失时应用不创建 `NfcService`，boot receiver 还会禁用自身。NFC HAL 与
+`com.android.nfcservices` APEX 本身已在设备和 GSI 中，问题只在 feature 声明。
+
+`files.nfc` 从原厂 `PD2172F_EX_A_15.3.19.0.W30.V000L1` 的 `system` 镜像移植 7 个
+权限 XML 到 `system/etc/permissions`：`android.hardware.nfc.xml`（`nfc` 与
+`nfc.any`）、`android.hardware.nfc.hce.xml`、`android.hardware.nfc.hcef.xml`、
+`android.hardware.nfc.ese.xml`、`android.hardware.nfc.uicc.xml`、
+`android.software.nfc.beam.xml`（AOSP 历史拼写 `android.sofware.nfc.beam`）与
+`com.nxp.mifare.xml`。原厂另有 `com.nxp.nfc.xml` 声明
+`/system/framework/com.nxp.nfc.jar`，但 GSI 和设备均无该 jar，暂不移植。
+
+GSI 的 `libnfc-nci` 对同时暴露 ISO-DEP/T4T 与 Mifare Classic 的卡片做 NDEF 检测时，
+会在 `rw_mfc_conn_cback` 错误分支丢失回调，导致 `NfcService` 一直等待、Tag 不派发。
+`files.nfc` 因此用原厂 `vendor/etc/libnfc-nxp.conf` 覆盖并仅改
+`MIFARE_READER_ENABLE=0x00`，让控制器不再发现 Mifare Classic target；代价是系统
+不再暴露 `MifareClassic` 技术，依赖它的 Mifare Classic 卡/应用可能不可用，ISO-DEP
+与 NfcA 不受影响。
+
+`props.nfc` 在 `sys.boot_completed=1` 后运行 `/product/bin/gsi-adapt-nfc-unfreeze.sh`：
+若 `com.android.nfc` 处于禁用列表则 `pm enable --user 0`；若 `dumpsys package`
+的 `flags` 缺 `PERSISTENT`（旧 `/data/system/package_cache` 解析缓存），清理该缓存
+让下次开机重新解析；最后向 `NfcBootCompletedReceiver` 发显式广播以启动进程和
+`NfcService`。首次开机即可用，无需手动 `pm enable` 或重启。
+
+刷入后检查：
+
+```bash
+adb shell pm list features | grep -i -E "nfc|mifare"
+adb shell service check nfc
+adb shell dumpsys package com.android.nfc | grep -E "flags=\\[|User 0:|enabled="
+adb shell cmd package list packages -d | grep -i nfc
+adb shell su -c 'grep MIFARE_READER_ENABLE /vendor/etc/libnfc-nxp.conf'
+```
+
+`service check nfc` 应能找到服务、`com.android.nfc` 进程存在、`flags` 含
+`PERSISTENT`、禁用列表无 NFC，且 vendor 配置为 `MIFARE_READER_ENABLE=0x00`。
 
 ## 不能修的部分
 

@@ -1,0 +1,14 @@
+{
+  "persist.vendor.vivo.nfc.autoswitch": "1",
+  "persist.vendor.vivo.nfc.cardreadft": "1",
+  "persist.vendor.vivo.nfc.function": "11010000",
+  "persist.vendor.vivo.nfc.passivelisten": "1",
+  "persist.vendor.vivo.nfc.readerevents": "1",
+  "persist.vendor.vivo.nfc.repeat": "true",
+  "persist.vendor.vivo.nfc.share": "1",
+  "persist.vendor.vivo.support.ese": "true",
+  "persist.vendor.vivo.wallet.nfc.channel": "1",
+  "ro.hardware.nfc_share": "1",
+  "ro.nfc.port": "I2C",
+  "ro.vivo.nfc.function": "11010000"
+}

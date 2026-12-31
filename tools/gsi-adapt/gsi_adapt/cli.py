@@ -23,6 +23,7 @@ from .display import read_current as read_display_current
 from .display import render_values_xml
 from .display import validate as validate_display
 from .errors import GsiAdaptError, ProfileMismatch
+from .files import plan_component as plan_files_component
 from .fod import diff as diff_fod
 from .fod import read_current as read_fod_current
 from .fod import validate as validate_fod
@@ -60,7 +61,7 @@ def _parser() -> argparse.ArgumentParser:
             "Adapt a GSI build to one device by generating files for "
             "`ota2fastboot --overrides DIR`. Supported components: overlay "
             "APKs (power profile, display brightness and UDFPS geometry), "
-            "APK copies and product init properties."
+            "APK copies, product init properties and static files."
         ),
     )
     parser.add_argument("--version", action="version", version=__version__)
@@ -99,7 +100,8 @@ def _parser() -> argparse.ArgumentParser:
             type=Path,
             help=(
                 "GSI framework-res.apk, also used as the aapt2 -I framework; "
-                "required unless every selected component is `props` or `apk`"
+                "required unless every selected component is `props`, `apk` "
+                "or `files`"
             ),
         )
         child.add_argument(
@@ -127,7 +129,8 @@ def _parser() -> argparse.ArgumentParser:
         "--domain",
         default="all",
         help=(
-            "restrict the build to a component type (`overlay`/`props`/`apk`) "
+            "restrict the build to a component type "
+            "(`overlay`/`props`/`apk`/`files`) "
             "or component name (for example `power` or `ims`); `ims` selects "
             "every component named ims, `all` builds every component in the "
             "profile (default: all)"
@@ -411,6 +414,9 @@ def _plan_component(
         )
         source, explicit = resolve_apk_source(component, override)
         built = plan_apk(component, source, explicit)
+        return _plan_files(kind, component["name"], built, args)
+    if kind == "files":
+        built = plan_files_component(component)
         return _plan_files(kind, component["name"], built, args)
     raise GsiAdaptError(f"unknown component type {kind!r}")
 
